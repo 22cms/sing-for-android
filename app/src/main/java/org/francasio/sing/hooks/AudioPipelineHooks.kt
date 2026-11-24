@@ -5,6 +5,8 @@ import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.reflect.Executable
 import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.WeakHashMap
 
 /** Registers Apple Music eligibility and ExoPlayer audio-pipeline hooks. */
 class AudioPipelineHooks(
@@ -16,6 +18,8 @@ class AudioPipelineHooks(
 ) {
     private val audioProcessor: SingAudioProcessor?
         get() = audioProcessorProvider()
+
+    private val sinkSingState = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
 
     fun install(classLoader: ClassLoader) {
         hookVocalAttenuationState(classLoader)
@@ -156,8 +160,11 @@ class AudioPipelineHooks(
                 ReflectionUtils.findMethod(rendererClass, "onPositionReset", java.lang.Long.TYPE, java.lang.Boolean.TYPE)?.let { m ->
                     hookMethod(m) { chain ->
                         val res = chain.proceed()
-                        logInfo("SVAudioRendererV2.onPositionReset triggered reset")
-                        audioProcessor?.reset()
+                        val processor = audioProcessor
+                        if (processor?.isEnabled == true) {
+                            logInfo("SVAudioRendererV2.onPositionReset triggered reset")
+                            processor.reset()
+                        }
                         res
                     }
                     logInfo("Successfully hooked SVAudioRendererV2.onPositionReset")
@@ -216,6 +223,67 @@ class AudioPipelineHooks(
                     }
                 }
                 logInfo("Successfully hooked DefaultAudioSink constructors")
+
+                ReflectionUtils.findMethod(sinkClass, "setupAudioProcessors")?.let { m ->
+                    hookMethod(m) { chain ->
+                        val res = chain.proceed()
+                        val sinkObj = chain.thisObject
+                        val singEnabled = audioProcessor?.isEnabled == true
+                        sinkSingState[sinkObj] = singEnabled
+                        if (!singEnabled) {
+                            try {
+                                val active = ReflectionUtils.getObjectField(sinkObj, "activeAudioProcessors") as? Array<*>
+                                if (active != null && active.any { it != null && it.javaClass.name.contains("VocalsAudioProcessor") }) {
+                                    val audioProcessorClass = ReflectionUtils.findClass("com.google.android.exoplayer2.audio.AudioProcessor", cl)
+                                    if (audioProcessorClass != null) {
+                                        val kept = active.filter { it != null && !it.javaClass.name.contains("VocalsAudioProcessor") }
+                                        active.filter { it != null && it.javaClass.name.contains("VocalsAudioProcessor") }
+                                            .forEach { ReflectionUtils.callMethod(it!!, "flush") }
+                                        @Suppress("UNCHECKED_CAST")
+                                        val newActive = java.lang.reflect.Array.newInstance(audioProcessorClass, kept.size) as Array<Any>
+                                        kept.forEachIndexed { idx, p -> newActive[idx] = p!! }
+                                        ReflectionUtils.setObjectField(sinkObj, "activeAudioProcessors", newActive)
+                                        ReflectionUtils.setObjectField(sinkObj, "outputBuffers", arrayOfNulls<ByteBuffer>(kept.size))
+                                        ReflectionUtils.callMethod(sinkObj, "flushAudioProcessors")
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                logError("Error filtering VocalsAudioProcessor in setupAudioProcessors", t)
+                            }
+                        }
+                        res
+                    }
+                    logInfo("Successfully hooked DefaultAudioSink.setupAudioProcessors")
+                }
+
+                ReflectionUtils.findMethod(sinkClass, "handleBuffer", ByteBuffer::class.java, java.lang.Long.TYPE)?.let { m ->
+                    hookMethod(m) { chain ->
+                        val sinkObj = chain.thisObject
+                        val singEnabled = audioProcessor?.isEnabled == true
+                        if (sinkSingState[sinkObj] != singEnabled) {
+                            try {
+                                val inputBuf = ReflectionUtils.getObjectField(sinkObj, "inputBuffer")
+                                if (inputBuf == null) {
+                                    var outputBuf = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
+                                    if (outputBuf != null) {
+                                        val ts = chain.getArg(1) as Long
+                                        ReflectionUtils.callMethod(sinkObj, "writeBuffer", outputBuf, ts)
+                                        outputBuf = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
+                                    }
+                                    if (outputBuf != null) {
+                                        return@hookMethod false
+                                    }
+                                    ReflectionUtils.callMethod(sinkObj, "setupAudioProcessors")
+                                    logInfo("Rebuilt activeAudioProcessors on playback thread (singEnabled=$singEnabled)")
+                                }
+                            } catch (t: Throwable) {
+                                logError("Error rebuilding audio processors in handleBuffer", t)
+                            }
+                        }
+                        chain.proceed()
+                    }
+                    logInfo("Successfully hooked DefaultAudioSink.handleBuffer for dynamic processor switching")
+                }
             }
         } catch (e: Throwable) {
             logError("Failed to hook DefaultAudioSink constructors", e)
@@ -285,7 +353,10 @@ class AudioPipelineHooks(
             ReflectionUtils.findMethod(processorClass, "onFlush")?.let { m ->
                 hookMethod(m) { chain ->
                     val res = chain.proceed()
-                    audioProcessor?.reset()
+                    val processor = audioProcessor
+                    if (processor?.isEnabled == true) {
+                        processor.reset()
+                    }
                     res
                 }
             }
@@ -297,7 +368,10 @@ class AudioPipelineHooks(
             ReflectionUtils.findMethod(processorClass, "onQueueEndOfStream")?.let { m ->
                 hookMethod(m) { chain ->
                     val res = chain.proceed()
-                    audioProcessor?.onEndOfStream()
+                    val processor = audioProcessor
+                    if (processor?.isEnabled == true) {
+                        processor.onEndOfStream()
+                    }
                     res
                 }
             }
