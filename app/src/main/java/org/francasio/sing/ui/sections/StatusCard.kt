@@ -1,6 +1,7 @@
 package org.francasio.sing.ui.sections
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -25,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
 import org.francasio.sing.ui.components.GroupedSection
-import org.francasio.sing.ui.components.StatusInfoRow
 import org.francasio.sing.ui.theme.*
 import org.francasio.sing.util.ModelLoader
 
@@ -43,13 +45,14 @@ fun StatusCard(
     modifier: Modifier = Modifier
 ) {
     val isMaterialYou = LocalIsMaterialYou.current
+    val isDarkTheme = LocalIsDarkTheme.current
 
     GroupedSection(title = null, modifier = modifier) {
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -63,7 +66,11 @@ fun StatusCard(
                                 if (isModuleVersionMismatch) {
                                    if (isMaterialYou) DefaultYellowError else DefaultYellowError.copy(alpha = 0.2f)
                                 } else if (isModuleLoaded) {
-                                    if (isMaterialYou) Primary else TextPrimary.copy(alpha = 0.15f)
+                                    if (isMaterialYou) {
+                                        if (isDarkTheme) Primary else MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        TextPrimary.copy(alpha = 0.15f)
+                                    }
                                 } else {
                                     TextSecondary.copy(alpha = 0.15f)
                                 }
@@ -75,9 +82,13 @@ fun StatusCard(
                             else if (isModuleLoaded) painterResource(id = R.drawable.ic_checkmark_circle) else painterResource(id = R.drawable.ic_xmark_circle),
                             contentDescription = null,
                             tint = if (isModuleVersionMismatch) {
-                                if (isMaterialYou) Accent2_900 else DefaultYellowError
+                                if (isMaterialYou) androidx.compose.ui.graphics.Color(0xFF3E2723) else DefaultYellowError
                             } else if (isModuleLoaded) {
-                                if (isMaterialYou) Accent2_900 else TextPrimary
+                                if (isMaterialYou) {
+                                    if (isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    TextPrimary
+                                }
                             } else {
                                 TextSecondary
                             },
@@ -92,8 +103,8 @@ fun StatusCard(
                             text = stringResource(id = if (isModuleVersionMismatch) R.string.module_version_mismatch
                             else if (isModuleLoaded) R.string.status_loaded else R.string.status_not_loaded),
                             color = TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                         if (isModuleLoaded) {
                             Text(
@@ -129,19 +140,59 @@ fun StatusCard(
             }
         }
         item {
-            Column(modifier = Modifier.padding(18.dp)) {
-                StatusInfoRow(
-                    label = stringResource(id = R.string.label_neural_model),
-                    value = when {
-                        selectedModelId.isEmpty() -> stringResource(id = R.string.status_no_model_selected)
-                        currentModel != null -> stringResource(
-                            id = R.string.status_model_format,
-                            "${currentModel.modelDisplayName} (${currentModel.displayName})",
-                            threadCount
-                        )
-                        else -> stringResource(id = R.string.status_model_format, selectedModelId, threadCount)
-                    },
-                    onClick = { onNavigateToModelSelection(true) }
+            val modelSummary = when {
+                selectedModelId.isEmpty() -> stringResource(id = R.string.status_no_model_selected)
+                currentModel != null -> "${currentModel.modelDisplayName}\n${currentModel.displayName}"
+                else -> selectedModelId
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onNavigateToModelSelection(true) }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_neural_network),
+                        contentDescription = null,
+                        tint = TextPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(id = R.string.label_neural_model),
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = modelSummary,
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

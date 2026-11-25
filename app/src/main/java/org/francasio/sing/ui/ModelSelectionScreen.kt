@@ -352,10 +352,7 @@ fun ModelSelectionScreen(
             title = stringResource(id = R.string.title_model_selection),
             subtitle = stringResource(id = R.string.desc_model_selection),
             maxContentWidth = null,
-            navigationIcon = NavigationIcon.Morphing(
-                icon = painterResource(id = R.drawable.ic_ai_models),
-                onBack = onBack
-            )
+            navigationIcon = NavigationIcon.Back(onBack = onBack)
         )
     }
 }

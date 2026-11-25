@@ -116,7 +116,7 @@ fun MainScreen(
 
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
-    val headerLayout = rememberCollapsingTopBarLayout(stringResource(R.string.app_name), apkVersion)
+    val headerLayout = rememberCollapsingTopBarLayout(stringResource(R.string.app_name))
     val progress = rememberCollapsingProgress(scrollState, headerLayout.collapseRange)
 
     val isBenchmarkEnabled = !benchmarkState.isRunning && selectedModelId.isNotEmpty() && currentModel != null
@@ -140,6 +140,8 @@ fun MainScreen(
                     .padding(horizontal = 16.dp)
             ) {
                 CollapsingTopBarContentSpacer(headerLayout)
+
+                Spacer(modifier = Modifier.height(22.dp))
 
                 // 1. Status Card
                 StatusCard(
@@ -228,10 +230,8 @@ fun MainScreen(
         MainTopBar(
             progress = progress,
             openedFromMusic = openedFromMusic,
-            apkVersion = apkVersion,
             onBackFromMusic = onBackFromMusic,
-            onNavigateToInfo = onNavigateToInfo,
-            onOpenFlags = onOpenFlags
+            onNavigateToInfo = onNavigateToInfo
         )
     }
 }

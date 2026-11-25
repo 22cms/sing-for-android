@@ -265,15 +265,8 @@ fun BoxScope.ExpressiveCollapsingTopBar(
         modifier = modifier
             .fillMaxWidth()
             .height(totalPinnedHeight)
-            .background(SurfaceDark.copy(alpha = progress * 0.96f))
-    ) {
-        if (progress > 0.05f) {
-            HorizontalDivider(
-                color = DividerDark.copy(alpha = progress),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
-        }
-    }
+            .background(SurfaceDark.copy(alpha = progress))
+    )
 
     // 2. Navigation Icon
     when (navigationIcon) {
@@ -318,12 +311,14 @@ fun BoxScope.ExpressiveCollapsingTopBar(
             val morphArrowRotation = -180f + (effectiveT * 180f)
             val morphArrowAlpha = effectiveT
 
+            val circleBg = if (LocalIsDarkTheme.current) SurfaceContainerHigh else CardDark
+
             Box(
                 modifier = Modifier
                     .offset(x = circleX, y = circleY)
                     .size(circleSize)
                     .clip(CircleShape)
-                    .background(SurfaceContainerHigh)
+                    .background(circleBg)
                     .hoverable(interactionSource = interactionSource)
                     .clickable(
                         interactionSource = interactionSource,
@@ -352,9 +347,9 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = TextPrimary,
+                        tint = TextPrimary.copy(alpha = 0.78f),
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(24.dp)
                             .graphicsLayer {
                                 alpha = morphArrowAlpha
                                 rotationZ = morphArrowRotation
@@ -368,39 +363,31 @@ fun BoxScope.ExpressiveCollapsingTopBar(
         is NavigationIcon.Back -> {
             // A plain back glyph doesn't need the larger branded-icon circle.
             val circleSize = 40.dp
-            val circleStartX = contentMargin + 20.dp
-            val circleEndX = 16.dp
-            val circleX = circleStartX + (circleEndX - circleStartX) * progress
-            val circleStartY = statusBarTop + 24.dp
-            val circleEndY = statusBarTop + (pinnedTopBarHeight - 40.dp) / 2
-            val circleY = circleStartY + (circleEndY - circleStartY) * progress
-            val arrowScale = 1f
+            val circleX = 16.dp
+            val circleY = statusBarTop + (pinnedTopBarHeight - 40.dp) / 2
+            val circleBg = if (LocalIsDarkTheme.current) SurfaceContainerHigh else CardDark
 
             Box(
                 modifier = Modifier
                     .offset(x = circleX, y = circleY)
                     .size(circleSize)
                     .clip(CircleShape)
-                    .background(SurfaceContainerHigh)
+                    .background(circleBg)
                     .clickable(onClick = navigationIcon.onBack),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = TextPrimary,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer {
-                            scaleX = arrowScale
-                            scaleY = arrowScale
-                        }
+                    tint = TextPrimary.copy(alpha = 0.78f),
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
         is NavigationIcon.Fading -> {
             // Launcher mode icon fading on scroll (MainScreen launcher mode style)
             if (iconAlpha > 0f) {
+                val circleBg = if (LocalIsDarkTheme.current) SurfaceContainerHigh else CardDark
                 Box(
                     modifier = Modifier
                         .offset(x = titleStartX, y = titleStartY - 52.dp - 12.dp)
@@ -411,7 +398,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                             scaleY = iconScale
                         }
                         .clip(CircleShape)
-                        .background(SurfaceContainerHigh),
+                        .background(circleBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -505,7 +492,7 @@ fun BoxScope.TopBarActionButton(
     pinnedTopBarHeight: Dp = CollapsingTopBarDefaults.PinnedTopBarHeight
 ) {
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val currentRightOffset = -8.dp
+    val currentRightOffset = -12.dp
     // Keep the action in the pinned toolbar, like a standard Material toolbar
     // action, instead of animating it down from the expanded header.
     val currentY = statusBarTop + (pinnedTopBarHeight - 48.dp) / 2

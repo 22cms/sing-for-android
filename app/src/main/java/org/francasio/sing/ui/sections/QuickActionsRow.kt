@@ -41,6 +41,11 @@ fun QuickActionsRow(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val buttonContainerColor = if (org.francasio.sing.ui.theme.LocalIsDarkTheme.current) {
+        SurfaceContainerHigh
+    } else {
+        org.francasio.sing.ui.theme.CardDark
+    }
 
     ButtonGroup(
         overflowIndicator = {},
@@ -67,7 +72,7 @@ fun QuickActionsRow(
                         .height(44.dp),
                     interactionSource = interactionSource,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = SurfaceContainerHigh,
+                        containerColor = buttonContainerColor,
                         contentColor = TextPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 6.dp)
@@ -122,7 +127,7 @@ fun QuickActionsRow(
                         .height(44.dp),
                     interactionSource = interactionSource,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = SurfaceContainerHigh,
+                        containerColor = buttonContainerColor,
                         contentColor = TextPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 6.dp)
@@ -173,9 +178,9 @@ fun QuickActionsRow(
                         .height(44.dp),
                     interactionSource = interactionSource,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = SurfaceContainerHigh,
+                        containerColor = buttonContainerColor,
                         contentColor = TextPrimary,
-                        disabledContainerColor = SurfaceContainerHigh.copy(alpha = 0.4f),
+                        disabledContainerColor = buttonContainerColor.copy(alpha = 0.4f),
                         disabledContentColor = TextSecondary.copy(alpha = 0.6f)
                     ),
                     contentPadding = PaddingValues(horizontal = 6.dp)

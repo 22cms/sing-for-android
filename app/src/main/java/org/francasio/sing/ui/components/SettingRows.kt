@@ -15,11 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -47,6 +47,35 @@ import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.theme.*
 
 @Composable
+fun AppSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        thumbContent = if (checked) {
+            {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                )
+            }
+        } else {
+            null
+        },
+        colors = SwitchDefaults.colors(
+            checkedIconColor = MaterialTheme.colorScheme.primary
+        )
+    )
+}
+
+@Composable
 fun SettingSwitchRow(
     icon: Painter,
     title: String,
@@ -56,7 +85,6 @@ fun SettingSwitchRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val isMaterialYou = LocalIsMaterialYou.current
     val contentAlpha = if (enabled) 1f else 0.38f
 
     Row(
@@ -93,35 +121,10 @@ fun SettingSwitchRow(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        Switch(
+        AppSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            thumbContent = {
-                if (checked) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                        tint = if (isMaterialYou) Accent1_200 else PrimaryDark
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                        tint = Color(0xFF2C2C32)
-                    )
-                }
-            },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = if (isMaterialYou) Accent1_900 else Color.White,
-                checkedTrackColor = if (isMaterialYou) Accent1_200 else Primary,
-                checkedBorderColor = Color.Transparent,
-                uncheckedThumbColor = Color(0xFFB0B0B4),
-                uncheckedTrackColor = Color(0xFF2C2C32),
-                uncheckedBorderColor = Color.Transparent
-            )
+            enabled = enabled
         )
     }
 }
@@ -241,8 +244,7 @@ fun SettingHardwareTargetRow(
         }
     }
     val effectiveTarget = if (hardwareTarget in targets) hardwareTarget else SingSettings.TARGET_NPU
-    val isMaterialYou = LocalIsMaterialYou.current
-    val checkedTextColor = if (isMaterialYou) Accent2_900 else Color.White
+    val checkedTextColor = MaterialTheme.colorScheme.onPrimary
 
     Column(
         modifier = modifier
@@ -313,7 +315,7 @@ fun SettingHardwareTargetRow(
                         Text(
                             text = target,
                             fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (isSelected) checkedTextColor else TextSecondary
                         )
                     }
@@ -365,7 +367,7 @@ fun SettingSliderRow(
                 text = stringResource(id = R.string.setting_thread_count_badge_format, value),
                 color = if (isMaterialYou) Primary else TextSecondary,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.End
             )
         }
@@ -380,7 +382,7 @@ fun SettingSliderRow(
             colors = SliderDefaults.colors(
                 thumbColor = Primary,
                 activeTrackColor = Primary,
-                inactiveTrackColor = SurfaceContainerHigh
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             ),
             modifier = Modifier.fillMaxWidth()
         )

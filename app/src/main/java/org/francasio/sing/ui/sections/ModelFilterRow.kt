@@ -19,6 +19,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,9 +64,9 @@ fun ModelFilterRow(
         labelColor = TextPrimary,
         iconColor = TextSecondary,
         selectedContainerColor = if (isMaterialYou) Primary else Primary.copy(alpha = 0.18f),
-        selectedLabelColor = if (isMaterialYou) Accent2_900 else Primary,
-        selectedLeadingIconColor = if (isMaterialYou) Accent2_900 else Primary,
-        selectedTrailingIconColor = if (isMaterialYou) Accent2_900 else Primary
+        selectedLabelColor = if (isMaterialYou) MaterialTheme.colorScheme.onPrimary else Primary,
+        selectedLeadingIconColor = if (isMaterialYou) MaterialTheme.colorScheme.onPrimary else Primary,
+        selectedTrailingIconColor = if (isMaterialYou) MaterialTheme.colorScheme.onPrimary else Primary
     )
 
     Row(

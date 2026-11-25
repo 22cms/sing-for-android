@@ -5,53 +5,53 @@
     <string name="whats_new_version">Versione %1$s</string>
     <string name="whats_new_minor_changes">Cambiamenti minori</string>
     <string name="whats_new_close">Chiudi</string>
-    <string name="update_available_heading">Nuovo Aggiornamento Disponibile</string>
-    <string name="update_available_downloads">Vai ai Download</string>
-    <string name="update_available_later">Più Tardi</string>
+    <string name="update_available_heading">Nuovo aggiornamento disponibile</string>
+    <string name="update_available_downloads">Vai ai download</string>
+    <string name="update_available_later">Più tardi</string>
     <string name="open_apple_music">Apri Apple Music</string>
 
-    <string name="status_loaded">Modulo Caricato</string>
+    <string name="status_loaded">Modulo caricato</string>
     <string name="status_no_model_selected">Nessun modello selezionato</string>
     <string name="label_xposed_manager_name">Manager Xposed</string>
-    <string name="label_neural_model">Modello Neurale</string>
+    <string name="label_neural_model">Modello neurale</string>
     <string name="status_model_format">%1$s • %2$d thread</string>
-    <string name="title_model_selection">Modelli Neurali</string>
+    <string name="title_model_selection">Modelli neurali</string>
     <string name="desc_model_selection">Seleziona e scarica il modello neurale che intendi usare per la modalità Sing.</string>
-    <string name="model_info_title">Hardware, Precisione &amp; Categorie di Modelli</string>
+    <string name="model_info_title">Hardware, precisione e categorie di modelli</string>
     <string name="model_info_desc" formatted="false">• ONNX Runtime (Hexagon HTP NPU &amp; CPU): Consigliato per processori Qualcomm Snapdragon dotati di una NPU Hexagon HTP (FP16), o CPU multithread ad alte prestazioni (FP32).\n\n• Alibaba MNN (OpenCL / Vulkan / NNAPI / CPU): Consigliato per tutti gli altri dispositivi, offre accelerazione hardware multipiattaforma su GPU Qualcomm Adreno, ARM Mali e Samsung Xclipse. L\'accelerazione Qualcomm Hexagon è anch\'essa supportata, ma con prestazioni inferiori rispetto a ONNX (~25% in meno).\n\n• Output Vocale vs Output Strumentale: Un modello con Output Vocale è ottimizzato per isolare ed amplificare le tracce vocali, mentre un modello con Output Strumentale si concentra sulla conservazione e sull\'enhancement degli elementi strumentali di una traccia. Entrambi i tipi di modelli possono essere utilizzati per la modalità Karaoke o Acapella di Sing. I modelli di Output Vocale tendono ad essere più leggeri e a richiedere meno potenza computazionale.\n\n• FP16 vs FP32: L\'FP16 dimezza la larghezza di banda della memoria ed è richiesto per l\'accelerazione NPU. L\'FP32 fornisce la piena precisione ed evita l\'underflow su GPU e CPU potenti. L\'esecuzione di un modello FP32 con accelerazione NPU comporterà solitamente una quantizzazione FP16 al volo, motivo per cui vengono forniti modelli pre-quantizzati.</string>
     <string name="badge_recommended">Consigliato</string>
     <string name="filter_family">Famiglia</string>
     <string name="filter_all_families">Tutte le famiglie di modelli</string>
-    <string name="filter_vocal">Output Vocale</string>
-    <string name="filter_instrumental">Output Strumentale</string>
-    <string name="filter_backing_retention">Conserva Cori</string>
+    <string name="filter_vocal">Output vocale</string>
+    <string name="filter_instrumental">Output strumentale</string>
+    <string name="filter_backing_retention">Conserva cori</string>
     <string name="filter_no_models">Nessun modello corrisponde ai filtri selezionati</string>
     <string name="title_lyrics">Testi</string>
     <string name="title_lyrics_settings">Testi</string>
 
     <string name="title_sing_settings">Impostazioni di Sing</string>
-    <string name="setting_preserve_side_title">Conserva le Voci sui Canali Side</string>
+    <string name="setting_preserve_side_title">Conserva le voci sui canali side</string>
     <string name="desc_preserve_side">Usa un taglio spettrale del centro per conservare cori, riverbero, widening del vocoder ed altri effetti stereo sulle voci.</string>
     <string name="desc_preserve_side_disabled">Questo modello conserva già i cori di accompagnamento.</string>
-    <string name="badge_keeps_backing_vocals">Conserva Cori</string>
-    <string name="setting_two_way_slider_title">Cursore a Due Vie</string>
-    <string name="desc_two_way_slider" formatted="false">Divide il cursore Sing: 0–50% riduce le voci per il Karaoke, mentre 50–100% riduce la base musicale per isolare la voce (acapella).</string>
-    <string name="setting_center_group_lyrics_title">Centra Testi di Gruppo</string>
+    <string name="badge_keeps_backing_vocals">Conserva cori</string>
+    <string name="setting_two_way_slider_title">Cursore a due vie</string>
+    <string name="desc_two_way_slider" formatted="false">Divide il cursore Sing: 0–50% riduce le voci per il Karaoke, mentre 50–100% riduce la strumentale per isolare la voce (acapella).</string>
+    <string name="setting_center_group_lyrics_title">Centra testi di gruppo</string>
     <string name="desc_center_group_lyrics">Centra orizzontalmente i versi cantati da cori o dal gruppo nei brani in duetto.</string>
 
-    <string name="setting_blur_unfocused_lyrics_title">Sfoca Testi Non Attivi</string>
+    <string name="setting_blur_unfocused_lyrics_title">Sfoca testi non attivi</string>
     <string name="desc_blur_unfocused_lyrics">Applica un\'effetto di sfocatura variabile ai versi non attualmente cantati.</string>
-    <string name="setting_english_translation_fallback_title">Ripiega sulla Traduzione Inglese</string>
+    <string name="setting_english_translation_fallback_title">Ripiega sulla traduzione inglese</string>
     <string name="desc_english_translation_fallback">Consente all\'API dei testi Apple di ripiegarsi alla traduzione inglese quando non ne è disponibile una nella lingua di sistema.</string>
-    <string name="setting_full_vocal_mute_title">Rimuovi i Limiti del Cursore</string>
-    <string name="setting_full_vocal_mute_desc" formatted="false">Rimuove il livello minimo di volume sul cursore Sing, e gli consente di impostarlo al 100% senza azionarne la disattivazione.</string>
-    <string name="setting_force_song_eligibility_title">Abilita per Tutti i Brani</string>
+    <string name="setting_full_vocal_mute_title">Rimuovi i limiti del cursore</string>
+    <string name="setting_full_vocal_mute_desc" formatted="false">Rimuove il livello minimo di volume sul cursore Sing, e consente di impostarlo al 100% senza azionarne la disattivazione.</string>
+    <string name="setting_force_song_eligibility_title">Abilita per tutti i brani</string>
     <string name="desc_force_song_eligibility">Ignora le restrizioni lato server e la mancanza di testi sincronizzati per consentire Sing su tutti i brani.</string>
-    <string name="setting_eco_mode_title">Prendi Pause di Raffreddamento</string>
+    <string name="setting_eco_mode_title">Prendi pause di raffreddamento</string>
     <string name="setting_eco_mode_desc" formatted="false">Mette in pausa il processore neurale quando il buffer audio è sufficientemente in anticipo. Potrebbe aiutare a ridurre il carico sulla CPU e le temperature.</string>
-    <string name="setting_force_cpu_title">Forza Inferenza su CPU</string>
+    <string name="setting_force_cpu_title">Forza inferenza su CPU</string>
     <string name="setting_force_cpu_desc">Disabilita l\'accelerazione hardware GPU/NPU e forza XNNPACK multi-thread sulla CPU.</string>
-    <string name="setting_hardware_target_title">Acceleratore Hardware</string>
+    <string name="setting_hardware_target_title">Acceleratore hardware</string>
     <string name="setting_hardware_target_desc">Seleziona target di calcolo: NPU, GPU (OpenCL/Vulkan), NNAPI o CPU multi-thread.</string>
     <string name="hardware_target_npu_desc">La NPU integrata nel tuo System-on-a-Chip (Massima velocità, bassi consumi)</string>
     <string name="hardware_target_gpu_desc">Accelerazione GPU mobile OpenCL / Vulkan</string>
@@ -59,19 +59,19 @@
     <string name="hardware_target_cpu_desc">Esecuzione multi-thread su CPU (Lenta, sempre disponibile)</string>
     <string name="hardware_fallback_badge">Fallback: %1$s</string>
     <string name="hardware_fallback_desc">Attivo: %1$s (Fallback accelerazione hardware)</string>
-    <string name="setting_thread_count_title">Thread per Inferenza</string>
+    <string name="setting_thread_count_title">Thread per inferenza</string>
     <string name="setting_thread_count_badge_format">%1$d thread</string>
     <string name="setting_thread_count_desc">Controlla i core CPU allocati alla separazione vocale.</string>
-    <string name="title_benchmark">Benchmark d\'Inferenza</string>
+    <string name="title_benchmark">Benchmark d\'inferenza</string>
     <string name="desc_benchmark_subtitle">Prova la velocità di separazione in locale per il processing audio in tempo reale.</string>
-    <string name="btn_run_benchmark">Avvia Benchmark d\'Inferenza</string>
+    <string name="btn_run_benchmark">Avvia benchmark d\'inferenza</string>
     <string name="btn_benchmarking">Benchmark in corso...</string>
-    <string name="label_processing_speed">Velocità di Elaborazione</string>
+    <string name="label_processing_speed">Velocità di elaborazione</string>
     <string name="module_version_mismatch">Versione modulo non corrispondente</string>
     <string name="module_version_label">App: %1$s\nModulo: %2$s</string>
     <string name="module_version_unknown">Sconosciuta</string>
     <string name="tip_version_mismatch">Chiudi forzatamente o riapplica la patch all\'app Apple Music per aggiornare il motore in-app.</string>
-    <string name="benchmark_rtf_format">%1$.2fx Tempo Reale</string>
+    <string name="benchmark_rtf_format">%1$.2fx tempo reale</string>
     <string name="benchmark_failed">Benchmark fallito</string>
     <string name="downloading_onnx_runtime">Download ONNX Runtime in corso…</string>
     <string name="extracting_onnx_runtime">Estrazione ONNX Runtime in corso…</string>
@@ -81,21 +81,21 @@
 
     <string name="verdict_fast_enough">Il tuo dispositivo è abbastanza veloce per eseguire la separazione vocale in tempo reale. Preparati a cantare!</string>
     <string name="verdict_too_slow">Il tempo d\'inferenza è più lento della riproduzione in tempo reale. Potrebbero verificarsi degli underrun sull\'audio.</string>
-    <string name="status_not_loaded">Modulo Non Caricato</string>
+    <string name="status_not_loaded">Modulo non caricato</string>
     <string name="tip_not_loaded">Assicurati che il modulo Sing for Android sia abilitato nel tuo manager Xposed Framework.</string>
     <string name="title_performance_settings">Prestazioni</string>
 
     <string name="open_apple_music_short">Musica</string>
     <string name="action_select_model">Modelli</string>
     <string name="action_benchmark">Benchmark</string>
-    <string name="title_engine_details">Dettagli Pipeline &amp; Elaborazione</string>
-    <string name="label_audio_pipeline">Pipeline Audio</string>
-    <string name="label_audio_format">Formato Audio</string>
-    <string name="label_neural_engine">Motore Neurale</string>
+    <string name="title_engine_details">Dettagli pipeline &amp; elaborazione</string>
+    <string name="label_audio_pipeline">Pipeline audio</string>
+    <string name="label_audio_format">Formato audio</string>
+    <string name="label_neural_engine">Motore neurale</string>
     <string name="label_compute_precision">Precisione</string>
-    <string name="label_target_hardware">Hardware Target</string>
-    <string name="label_chunk_latency">Latenza Chunk</string>
-    <string name="label_breakdown">Dettaglio Tempi</string>
+    <string name="label_target_hardware">Hardware target</string>
+    <string name="label_chunk_latency">Latenza chunk</string>
+    <string name="label_breakdown">Dettaglio tempi</string>
 
     <!-- Model Downloader -->
     <string name="btn_download_model">Scarica</string>
@@ -109,18 +109,18 @@
     <!-- Info Screen -->
     <string name="title_info">Info</string>
     <string name="action_info">Info</string>
-    <string name="info_app_subtitle">Attenuazione Vocale in Tempo Reale per Apple Music</string>
-    <string name="info_theming_title">Aspetto e Tema</string>
+    <string name="info_app_subtitle">Attenuazione vocale in tempo reale per Apple Music</string>
+    <string name="info_theming_title">Aspetto e tema</string>
     <string name="info_material_you_title">Tema Material You</string>
     <string name="info_material_you_desc">Palette di colori dinamica generata dallo sfondo di sistema.</string>
     <string name="info_github_title">Repository GitHub</string>
     <string name="info_github_desc">Codice sorgente, segnalazioni e rilasci.</string>
-    <string name="info_third_party_title">Progetti Open Source e di Terze Parti</string>
+    <string name="info_third_party_title">Progetti open source e di terze parti</string>
     <string name="show_more">Mostra altro</string>
     <string name="show_less">Mostra meno</string>
 
     <!-- Qualcomm QNN Unmapped SoC Setup -->
-    <string name="title_qnn_unmapped_soc">SoC Qualcomm Sconosciuto</string>
+    <string name="title_qnn_unmapped_soc">SoC Qualcomm sconosciuto</string>
     <string name="desc_qnn_unmapped_soc">Il tuo processore Qualcomm sembra supportare l\'accelerazione hardware NPU Hexagon, ma il modello specifico non è stato riconosciuto.\n\nPuoi provare a scaricare ONNX Runtime con supporto completo per la NPU (include tutti i profili hardware per la massima compatibilità), oppure andare sul sicuro e usare la versione standard per CPU.</string>
     <string name="btn_qnn_try_all_skeletons">Prova accelerazione NPU</string>
     <string name="btn_qnn_standard_ort">Usa CPU standard</string>

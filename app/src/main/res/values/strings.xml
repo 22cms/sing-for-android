@@ -6,7 +6,7 @@
     <string name="open_apple_music">Launch Apple Music</string>
 
     <!-- Release notes (feature descriptions are English-only; update for each featured release) -->
-    <string name="whats_new_heading">What’s New in Sing for Android</string>
+    <string name="whats_new_heading">What’s new in Sing for Android</string>
     <string name="whats_new_version">Version %1$s</string>
     <!-- Highlighted features for the current release (update for each major release) -->
     <!--
@@ -16,28 +16,28 @@
     <string name="minor_changes" translatable="false" formatted="false">• Improved Qualcomm Hexagon HTP support detection to support more SoCs. The list now also includes:\n    • Snapdragon 6 Gen 1 &amp; 3;\n    • Snapdragon 8s Gen 4;\n    • Snapdragon 8 (Elite) Gen 5;\n    • Snapdragon 8 Elite (Extreme) Gen 6;\n    • Snapdragon X2 Elite;\n    • Niche IoT / Edge AI Flagships (QCS8550, QCM6490, etc.)\n\n• Hide redundant "Recommended" badges in uncollapsed model cards</string>
     <string name="whats_new_minor_changes">Minor changes</string>
     <string name="whats_new_close">Close</string>
-    <string name="update_available_heading">New Update Available</string>
+    <string name="update_available_heading">New update available</string>
     <string name="update_available_version" translatable="false">v%1$s ➔ v%2$s</string>
-    <string name="update_available_downloads">Go to Downloads</string>
+    <string name="update_available_downloads">Go to downloads</string>
     <string name="update_available_later">Later</string>
 
     <!-- Module Status -->
-    <string name="status_loaded">Module Loaded</string>
+    <string name="status_loaded">Module loaded</string>
     <string name="status_no_model_selected">No model selected</string>
-    <string name="label_xposed_manager_name">Xposed Manager</string>
-    <string name="label_neural_model">Neural Model</string>
+    <string name="label_xposed_manager_name">Xposed manager</string>
+    <string name="label_neural_model">Neural model</string>
     <string name="status_model_format">%1$s • %2$d threads</string>
-    <string name="title_model_selection">Neural Models</string>
+    <string name="title_model_selection">Neural models</string>
     <string name="desc_model_selection">Download and select the neural model that you wish to use for Sing</string>
-    <string name="model_info_title">Hardware, Precision &amp; Model Types</string>
+    <string name="model_info_title">Hardware, precision &amp; model types</string>
     <string name="model_info_desc" formatted="false">• ONNX Runtime (NPU &amp; CPU): Recommended for Qualcomm Snapdragon processors equipped with a Hexagon HTP NPU (FP16), or high-performance multi-threaded CPUs (FP32).\n\n• Alibaba MNN (OpenCL / Vulkan / NNAPI / CPU): Recommended for all other devices, providing cross-platform hardware acceleration across Qualcomm Adreno, ARM Mali, and Samsung Xclipse GPUs. Qualcomm Hexagon acceleration is also supported, but with lower performance than ONNX (~25% less).\n\n• Vocal Output vs Instrumental Output: A Vocal Output model is optimized for isolating and boosting vocal tracks, while an Instrumental Output model focuses on preserving and enhancing the instrumental elements of a track. Both kinds of models can be used for Sing\'s Vocal Attenuation or Acapella mode. Vocal Output models tend to be more lightweight and require less computational power.\n\n• FP16 vs FP32: FP16 halves memory bandwidth and is required for NPU acceleration. FP32 provides exact full precision and prevents underflow on GPUs and powerful CPUs. Running an FP32 model under NPU acceleration will usually result in an on-the-fly FP16 quantization, hence prequantized models are provided.</string>
     <string name="badge_recommended">Recommended</string>
     <string name="filter_family">Family</string>
-    <string name="filter_all_families">All Model Families</string>
-    <string name="filter_vocal">Vocal Output</string>
-    <string name="filter_instrumental">Instrumental Output</string>
-    <string name="filter_backing_retention">Backing Retention</string>
-    <string name="badge_keeps_backing_vocals">Backing Vocals Retained</string>
+    <string name="filter_all_families">All model families</string>
+    <string name="filter_vocal">Vocal output</string>
+    <string name="filter_instrumental">Instrumental output</string>
+    <string name="filter_backing_retention">Backing retention</string>
+    <string name="badge_keeps_backing_vocals">Backing vocals retained</string>
     <string name="filter_no_models">No models match the selected filters</string>
 
     <!-- Lyrics Settings -->
@@ -45,33 +45,33 @@
     <string name="title_lyrics_settings">Lyrics</string>
 
     <!-- Sing Settings -->
-    <string name="title_sing_settings">Sing Settings</string>
-    <string name="setting_preserve_side_title">Preserve Vocal Side Channel</string>
+    <string name="title_sing_settings">Sing settings</string>
+    <string name="setting_preserve_side_title">Preserve vocal side channel</string>
     <string name="desc_preserve_side">Uses a spectral center cut to preserve backing vocals, reverb, vocoder widening and other vocal stereo effects.</string>
     <string name="desc_preserve_side_disabled">This model already retains backing vocals.</string>
 
-    <string name="setting_two_way_slider_title">Two-Way Slider Mode</string>
+    <string name="setting_two_way_slider_title">Two-way slider mode</string>
     <string name="desc_two_way_slider" formatted="false">Splits the Sing slider range: 0–50% lowers vocals for Karaoke, while 50–100% lowers instrumentals to isolate vocals (acapella).</string>
 
-    <string name="setting_center_group_lyrics_title">Center Group Lyrics</string>
+    <string name="setting_center_group_lyrics_title">Center group lyrics</string>
     <string name="desc_center_group_lyrics">Horizontally centers collective, ensemble, and choir lyric lines in duet tracks.</string>
 
-    <string name="setting_blur_unfocused_lyrics_title">Blur Unfocused Lyrics</string>
+    <string name="setting_blur_unfocused_lyrics_title">Blur unfocused lyrics</string>
     <string name="desc_blur_unfocused_lyrics">Applies a variable blur effect to lyric lines that are not currently being sung.</string>
-    <string name="setting_english_translation_fallback_title">English Translation Fallback</string>
+    <string name="setting_english_translation_fallback_title">English translation fallback</string>
     <string name="desc_english_translation_fallback">Allows Apple\'s lyrics API to fallback to an english translation when one isn\'t available in the system language.</string>
-    <string name="setting_full_vocal_mute_title">Remove Slider Limits</string>
+    <string name="setting_full_vocal_mute_title">Remove slider limits</string>
     <string name="setting_full_vocal_mute_desc" formatted="false">Unlocks 0% vocal floor (full mute) and allows the slider to be set to 100% without disabling Sing Mode.</string>
 
-    <string name="setting_force_song_eligibility_title">Enable for All Songs</string>
+    <string name="setting_force_song_eligibility_title">Enable for all songs</string>
     <string name="desc_force_song_eligibility">Overrides server-side restrictions and ignores missing lyrics timing to allow Sing on all tracks.</string>
 
-    <string name="setting_eco_mode_title">Allow Thermal Pacing</string>
-    <string name="setting_eco_mode_desc">Pauses neural worker when audio buffer is comfortably ahead, might help reducing CPU load and thermals.</string>
+    <string name="setting_eco_mode_title">Allow thermal pacing</string>
+    <string name="setting_eco_mode_desc">Pauses neural worker when audio buffer is comfortably ahead. Might help reducing CPU load and thermals.</string>
 
-    <string name="setting_force_cpu_title">Force CPU Inference</string>
+    <string name="setting_force_cpu_title">Force CPU inference</string>
     <string name="setting_force_cpu_desc">Disables GPU/NPU hardware acceleration and forces multi-threaded XNNPACK on CPU.</string>
-    <string name="setting_hardware_target_title">Hardware Target</string>
+    <string name="setting_hardware_target_title">Hardware target</string>
     <string name="setting_hardware_target_desc">Select compute target: NPU, GPU (OpenCL/Vulkan), NNAPI, or multi-threaded CPU.</string>
     <string name="hardware_target_npu_desc">Your System-on-a-Chip\'s built-in NPU (Fastest, low power)</string>
     <string name="hardware_target_gpu_desc">OpenCL / Vulkan mobile GPU acceleration</string>
@@ -80,45 +80,45 @@
     <string name="hardware_fallback_badge">Fallback: %1$s</string>
     <string name="hardware_fallback_desc">Active: %1$s (Hardware acceleration fallback)</string>
 
-    <string name="setting_thread_count_title">Inference Threads</string>
+    <string name="setting_thread_count_title">Inference threads</string>
     <string name="setting_thread_count_badge_format">%1$d threads</string>
     <string name="setting_thread_count_desc">Controls CPU core allocation for stem separation.</string>
 
     <!-- Separation Benchmark -->
-    <string name="title_benchmark">Inference Benchmark</string>
+    <string name="title_benchmark">Inference benchmark</string>
     <string name="desc_benchmark_subtitle">Tests on-device separation speed for real-time audio processing.</string>
-    <string name="btn_run_benchmark">Run Speed Benchmark</string>
+    <string name="btn_run_benchmark">Run speed benchmark</string>
     <string name="btn_benchmarking">Benchmarking…</string>
-    <string name="label_processing_speed">Processing Speed</string>
+    <string name="label_processing_speed">Processing speed</string>
     <string name="downloading_onnx_runtime">Downloading ONNX Runtime…</string>
     <string name="extracting_onnx_runtime">Extracting ONNX Runtime…</string>
-    <string name="downloading_qnn_accelerator">Downloading QNN Accelerator…</string>
-    <string name="extracting_qnn_accelerator">Extracting QNN Accelerator…</string>
+    <string name="downloading_qnn_accelerator">Downloading QNN accelerator…</string>
+    <string name="extracting_qnn_accelerator">Extracting QNN accelerator…</string>
     <string name="downloading">Downloading…</string>
     <string name="module_version_mismatch">Module version mismatch</string>
     <string name="module_version_label">App: %1$s\nModule: %2$s</string>
     <string name="module_version_unknown">Unknown</string>
     <string name="tip_version_mismatch">Force-close or repatch the Apple Music app to update the in-app engine.</string>
-    <string name="benchmark_rtf_format">%1$.2fx Real-Time</string>
+    <string name="benchmark_rtf_format">%1$.2fx real-time</string>
     <string name="benchmark_failed">Benchmark failed</string>
     <string name="benchmark_details_format" translatable="false">Chunk Processing: %1$d ms (Audio Window: 5,921 ms) • STFT (KissFFT 6144): %2$d ms • NN Inference (%3$s): %4$d ms • iSTFT Synthesis: %5$d ms</string>
     <string name="verdict_fast_enough">Your device is fast enough for real-time stem separation. Get ready to Sing!</string>
     <string name="verdict_too_slow">Inference is slower than real-time audio playback. Audio underruns may occur.</string>
-    <string name="status_not_loaded">Module Not Loaded</string>
-    <string name="tip_not_loaded">Make sure the Sing for Android module is enabled in the Xposed Framework Manager of your choice.</string>
+    <string name="status_not_loaded">Module not loaded</string>
+    <string name="tip_not_loaded">Make sure the Sing for Android module is enabled in the Xposed Framework manager of your choice.</string>
     <string name="title_performance_settings">Performance</string>
 
     <string name="open_apple_music_short">Music</string>
     <string name="action_select_model">Models</string>
     <string name="action_benchmark">Benchmark</string>
-    <string name="title_engine_details">Processing &amp; Pipeline Details</string>
-    <string name="label_audio_pipeline">Audio Pipeline</string>
-    <string name="label_audio_format">Audio Format</string>
-    <string name="label_neural_engine">Neural Engine</string>
+    <string name="title_engine_details">Processing &amp; pipeline details</string>
+    <string name="label_audio_pipeline">Audio pipeline</string>
+    <string name="label_audio_format">Audio format</string>
+    <string name="label_neural_engine">Neural engine</string>
     <string name="label_compute_precision">Precision</string>
-    <string name="label_target_hardware">Target Hardware</string>
-    <string name="label_chunk_latency">Chunk Latency</string>
-    <string name="label_breakdown">Timing Breakdown</string>
+    <string name="label_target_hardware">Target hardware</string>
+    <string name="label_chunk_latency">Chunk latency</string>
+    <string name="label_breakdown">Timing breakdown</string>
 
     <!-- Model Downloader -->
     <string name="btn_download_model">Download</string>
@@ -132,31 +132,31 @@
     <!-- Info Screen -->
     <string name="title_info">Info</string>
     <string name="action_info">Info</string>
-    <string name="info_app_subtitle">Real-Time Vocal Attenuation for Apple Music</string>
-    <string name="info_theming_title">Appearance &amp; Theme</string>
-    <string name="info_material_you_title">Material You Theme</string>
+    <string name="info_app_subtitle">Real-time vocal attenuation for Apple Music</string>
+    <string name="info_theming_title">Appearance &amp; theme</string>
+    <string name="info_material_you_title">Material You theme</string>
     <string name="info_material_you_desc">Dynamic color palette generated from your system wallpaper.</string>
-    <string name="info_github_title">GitHub Repository</string>
+    <string name="info_github_title">GitHub repository</string>
     <string name="info_github_desc">Source code, issue tracking, and releases.</string>
-    <string name="info_third_party_title">Third-Party &amp; Open Source Projects</string>
+    <string name="info_third_party_title">Third-party &amp; open source projects</string>
     <string name="show_more">Show more</string>
     <string name="show_less">Show less</string>
 
     <!-- Qualcomm QNN Unmapped SoC Setup -->
     <string name="title_qnn_unmapped_soc">Unknown Qualcomm SoC</string>
     <string name="desc_qnn_unmapped_soc">Your Qualcomm processor appears to support Hexagon NPU hardware acceleration, but its specific model wasn\'t recognized.\n\nYou can try downloading ONNX Runtime with full NPU support (includes all hardware profiles for maximum compatibility), or play it safe and use the standard CPU version instead.</string>
-    <string name="btn_qnn_try_all_skeletons">Try NPU Acceleration</string>
-    <string name="btn_qnn_standard_ort">Use Standard CPU</string>
+    <string name="btn_qnn_try_all_skeletons">Try NPU acceleration</string>
+    <string name="btn_qnn_standard_ort">Use standard CPU</string>
     <string name="btn_cancel">Cancel</string>
 
     <!-- Debug Flags Screen -->
-    <string name="title_flags">Debug Flags</string>
+    <string name="title_flags">Debug flags</string>
     <string name="flag_section">Flags</string>
-    <string name="flag_force_no_qnn_soc_title">Force Non-Snapdragon/HTP State</string>
+    <string name="flag_force_no_qnn_soc_title">Force non-Snapdragon/HTP state</string>
     <string name="flag_force_no_qnn_soc_desc">Forces hardware detection to not recognize the SoC as a Snapdragon with Hexagon HTP support.</string>
-    <string name="flag_force_unknown_qcom_soc_title">Force Unknown Qualcomm SoC State</string>
+    <string name="flag_force_unknown_qcom_soc_title">Force unknown Qualcomm SoC state</string>
     <string name="flag_force_unknown_qcom_soc_desc">Forces hardware detection to not recognize the SoC as a known Snapdragon model (and prefers QDQ16 unless Force HTP FP16 Supported is also enabled).</string>
-    <string name="flag_force_htp_fp16_supported_title">Force HTP FP16 Supported</string>
+    <string name="flag_force_htp_fp16_supported_title">Force HTP FP16 supported</string>
     <string name="flag_force_htp_fp16_supported_desc">Forces hardware detection to treat Hexagon HTP FP16 as supported, overriding unknown/QDQ16-only detection.</string>
     <string name="flag_debug_model_fetching_title">Route model and update fetching to localhost</string>
     <string name="flag_debug_model_fetching_desc">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>

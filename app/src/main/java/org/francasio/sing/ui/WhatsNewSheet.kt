@@ -92,7 +92,7 @@ fun ReleaseHighlightsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val appVersion = remember(context) { XposedStatus.getAppVersion(context) }
-    val buttonTextColor = if (LocalIsMaterialYou.current) Accent2_900 else TextPrimary
+    val buttonTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
     var isConfirming by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val update = (mode as? ReleaseSheetMode.UpdateAvailable)?.update
@@ -151,7 +151,7 @@ fun ReleaseHighlightsSheet(
                     },
                     color = TextPrimary,
                     fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     lineHeight = 36.sp,
                     textAlign = TextAlign.Center
                 )
@@ -276,7 +276,7 @@ fun ReleaseHighlightsSheet(
                         ),
                         color = buttonTextColor,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
                 if (update != null) {
@@ -289,7 +289,7 @@ fun ReleaseHighlightsSheet(
                             text = stringResource(R.string.update_available_later),
                             color = TextPrimary,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

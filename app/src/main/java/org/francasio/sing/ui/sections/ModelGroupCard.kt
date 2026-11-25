@@ -89,7 +89,7 @@ fun StatusBadge(
 
     val contentColor = when {
         !isPreferred -> TextSecondary
-        isMaterialYou -> Accent2_900
+        isMaterialYou -> androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
         else -> Primary
     }
 
@@ -104,7 +104,9 @@ fun StatusBadge(
             text = text,
             color = contentColor,
             fontSize = 11.sp,
-            fontWeight = if (isPreferred) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (isPreferred) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -190,15 +192,16 @@ fun ModelGroupCard(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 16.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = modelDef.displayName,
                         color = TextPrimary,
                         fontSize = 17.5.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
 
                     if (modelDef.isDefault) {
@@ -236,21 +239,6 @@ fun ModelGroupCard(
                         StatusBadge(
                             text = stringResource(id = R.string.badge_keeps_backing_vocals),
                             isPreferred = backingRetentionOnly
-                        )
-                    }
-
-                    // Architecture Badge (Neutral)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(SurfaceContainerHigh)
-                            .padding(horizontal = 7.dp, vertical = 2.5.dp)
-                    ) {
-                        Text(
-                            text = if (modelDef.isTimeDomain) "Time-Domain" else if (modelDef.isVr3Band) "VR 3-Band (769 bins)" else "STFT (${modelDef.numBins} bins)",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -350,7 +338,7 @@ fun ModelGroupCard(
                                         else -> engine.uppercase()
                                     },
                                     fontSize = 13.sp,
-                                    fontWeight = if (isTabSelected) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (isTabSelected) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             },
                             selectedContentColor = Primary,
@@ -490,7 +478,7 @@ private fun ModelVersionRow(
                 Text(
                     text = stringResource(id = R.string.title_qnn_unmapped_soc),
                     color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp
                 )
             },
@@ -519,7 +507,7 @@ private fun ModelVersionRow(
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Primary,
-                            contentColor = if (LocalIsMaterialYou.current) Accent2_900 else Color.White
+                            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
                         Text(
@@ -611,7 +599,7 @@ private fun ModelVersionRow(
                     text = modelInfo.displayName,
                     color = if (isDownloaded) TextPrimary else TextPrimary.copy(alpha = 0.85f),
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -727,7 +715,7 @@ private fun ModelVersionRow(
                             text = if (percent > 0) "$percent%" else "...",
                             color = Primary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.End
                         )
                     }

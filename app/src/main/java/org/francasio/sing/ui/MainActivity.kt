@@ -114,10 +114,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES)
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
         openedFromMusicState.value = intent?.getBooleanExtra("from_apple_music", false) ?: false
@@ -518,6 +518,12 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onVersionClick = {
                                     showWhatsNewState.value = true
+                                },
+                                onOpenFlags = {
+                                    backProgress = 0f
+                                    isPredictiveBackActive = false
+                                    closedViaPredictiveBack = false
+                                    currentScreenState.value = AppScreen.FLAGS
                                 },
                                 onBack = {
                                     closedViaPredictiveBack = false

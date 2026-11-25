@@ -85,7 +85,7 @@ fun PipelineDetailsCard(
                             text = stringResource(id = R.string.title_benchmark),
                             color = TextPrimary,
                             fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = stringResource(id = R.string.desc_benchmark_subtitle),
@@ -97,7 +97,7 @@ fun PipelineDetailsCard(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val btnTextColor = if (isMaterialYou) Accent2_900 else TextPrimary
+                val btnTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
 
                 Button(
                     onClick = onRunBenchmark,
@@ -118,7 +118,7 @@ fun PipelineDetailsCard(
                         },
                         color = if (isBenchmarkEnabled) btnTextColor else btnTextColor.copy(alpha = 0.5f),
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
@@ -167,7 +167,7 @@ fun PipelineDetailsCard(
                                 text = if (result.rtf <= 0.0) stringResource(id = R.string.benchmark_failed) else stringResource(id = R.string.benchmark_rtf_format, result.rtf),
                                 color = badgeTextColor,
                                 fontSize = 14.sp,
-                                fontWeight = if (isFast) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (isFast) FontWeight.SemiBold else FontWeight.Medium
                             )
                         }
                     }

@@ -193,7 +193,7 @@ private fun FlagSwitchRow(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = codeName,
-                color = if (isMaterialYou) Primary else Accent1_100,
+                color = Primary,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium
@@ -209,34 +209,9 @@ private fun FlagSwitchRow(
 
         Spacer(modifier = Modifier.width(16.dp))
 
-        Switch(
+        org.francasio.sing.ui.components.AppSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            thumbContent = {
-                if (checked) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                        tint = if (isMaterialYou) Accent1_200 else PrimaryDark
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                        tint = Color(0xFF2C2C32)
-                    )
-                }
-            },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = if (isMaterialYou) Accent1_900 else Color.White,
-                checkedTrackColor = if (isMaterialYou) Accent1_200 else Primary,
-                checkedBorderColor = Color.Transparent,
-                uncheckedThumbColor = Color(0xFFB0B0B4),
-                uncheckedTrackColor = Color(0xFF2C2C32),
-                uncheckedBorderColor = Color.Transparent
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }

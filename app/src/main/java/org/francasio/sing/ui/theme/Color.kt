@@ -39,12 +39,20 @@ val Accent: Color
 val BackgroundDark: Color
     @Composable
     @ReadOnlyComposable
-    get() = MaterialTheme.colorScheme.background
+    get() = if (LocalIsDarkTheme.current) {
+        MaterialTheme.colorScheme.background
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
 val SurfaceDark: Color
     @Composable
     @ReadOnlyComposable
-    get() = MaterialTheme.colorScheme.surface
+    get() = if (LocalIsDarkTheme.current) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
 val SurfaceContainer: Color
     @Composable
@@ -59,7 +67,11 @@ val SurfaceContainerHigh: Color
 val CardDark: Color
     @Composable
     @ReadOnlyComposable
-    get() = MaterialTheme.colorScheme.surfaceContainer
+    get() = if (LocalIsDarkTheme.current) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceBright
+    }
 
 val CardElevated: Color
     @Composable

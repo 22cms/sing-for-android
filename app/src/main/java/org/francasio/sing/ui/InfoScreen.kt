@@ -2,8 +2,10 @@ package org.francasio.sing.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,9 +56,11 @@ import org.francasio.sing.ui.components.SettingActionRow
 import org.francasio.sing.ui.components.SettingSwitchRow
 import org.francasio.sing.ui.components.rememberCollapsingProgress
 import org.francasio.sing.ui.theme.Accent1_100
+import org.francasio.sing.ui.theme.Accent1_700
 import org.francasio.sing.ui.theme.BackgroundDark
 import org.francasio.sing.ui.theme.CardDark
 import org.francasio.sing.ui.theme.DividerDark
+import org.francasio.sing.ui.theme.LocalIsDarkTheme
 import org.francasio.sing.ui.theme.LocalIsMaterialYou
 import org.francasio.sing.ui.theme.Neutral1_800
 import org.francasio.sing.ui.theme.Primary
@@ -71,11 +75,13 @@ private data class ThirdPartyProject(
     val description: String
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InfoScreen(
     materialYou: Boolean,
     onToggleMaterialYou: (Boolean) -> Unit,
     onVersionClick: () -> Unit,
+    onOpenFlags: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -89,6 +95,7 @@ fun InfoScreen(
     val appVersion = DeviceHelper.getAppVersion(context)
 
     val isMaterialYou = LocalIsMaterialYou.current
+    val isDarkTheme = LocalIsDarkTheme.current
 
     val thirdPartyProjects = buildList {
         add(
@@ -167,14 +174,21 @@ fun InfoScreen(
                         Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(Neutral1_800)
+                            .background(
+                                if (isDarkTheme) Neutral1_800
+                                else androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
+                            )
                     } else {
                         Modifier
                             .size(72.dp)
                             .clip(CircleShape)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color(0xFF222123), Color(0xFF101011))
+                                    colors = if (isDarkTheme) {
+                                        listOf(Color(0xFFF2F2F7), Color(0xFFDCDCE2))
+                                    } else {
+                                        listOf(Color(0xFF222123), Color(0xFF101011))
+                                    }
                                 )
                             )
                     },
@@ -183,7 +197,12 @@ fun InfoScreen(
                     Icon(
                         painter = painterResource(id = R.drawable.ic_sing),
                         contentDescription = null,
-                        tint = if (isMaterialYou) Accent1_100 else Color.White,
+                        tint = if (isMaterialYou) {
+                            if (isDarkTheme) Accent1_100
+                            else androidx.compose.material3.MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            if (isDarkTheme) Color(0xFF1C1C1E) else Color.White
+                        },
                         modifier = Modifier.size(42.dp)
                     )
                 }
@@ -194,7 +213,7 @@ fun InfoScreen(
                     text = stringResource(id = R.string.app_name),
                     color = TextPrimary,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -211,8 +230,11 @@ fun InfoScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(SurfaceContainerHigh)
-                        .clickable(onClick = onVersionClick)
+                        .background(if (isDarkTheme) SurfaceContainerHigh else CardDark)
+                        .combinedClickable(
+                            onClick = onVersionClick,
+                            onLongClick = onOpenFlags
+                        )
                         .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -330,10 +352,7 @@ fun InfoScreen(
             progress = progress,
             title = stringResource(id = R.string.title_info),
             maxContentWidth = CollapsingTopBarDefaults.DefaultMaxContentWidth,
-            navigationIcon = NavigationIcon.Morphing(
-                icon = rememberVectorPainter(Icons.Outlined.Info),
-                onBack = onBack
-            )
+            navigationIcon = NavigationIcon.Back(onBack = onBack)
         )
     }
 }
