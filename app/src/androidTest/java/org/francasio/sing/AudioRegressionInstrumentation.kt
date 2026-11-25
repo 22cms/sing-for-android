@@ -8,12 +8,28 @@ import org.junit.runner.JUnitCore
 
 /** Minimal runner: no test-service/UI framework dependency and no real model downloads. */
 class AudioRegressionInstrumentation : Instrumentation() {
+    private var qnnNumerical = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        qnnNumerical = arguments?.getString("qnn_numerical") == "true"
         start()
     }
 
     override fun onStart() {
+        if (qnnNumerical) {
+            val report = Bundle()
+            try {
+                QnnNumericalComparison.run(targetContext)
+                report.putString("stream", "QNN numerical outputs saved in files/qnn_numerical")
+                finish(Activity.RESULT_OK, report)
+            } catch (error: Throwable) {
+                Log.e("SingQnnNumerical", "Comparison failed", error)
+                report.putString("stream", error.stackTraceToString())
+                finish(Activity.RESULT_CANCELED, report)
+            }
+            return
+        }
         System.setProperty("sing.native.tests", "true")
         ProviderAccessTest.appContext = targetContext
         val result = JUnitCore.runClasses(

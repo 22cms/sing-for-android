@@ -11,6 +11,7 @@ import org.gradle.api.tasks.TaskAction
 abstract class GenerateEngineVersion : DefaultTask() {
     @get:Input abstract val versionName: Property<String>
     @get:Input abstract val minorUpdate: Property<Boolean>
+    @get:Input abstract val debuggable: Property<Boolean>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
@@ -26,6 +27,7 @@ abstract class GenerateEngineVersion : DefaultTask() {
             // injected engine so LSPatch reports its embedded build, not the installed app.
             internal const val ENGINE_VERSION = "$escaped"
             internal const val IS_MINOR_UPDATE = $minor
+            internal const val ENGINE_DEBUGGABLE = ${debuggable.get()}
         """.trimIndent() + "\n")
     }
 }
@@ -234,6 +236,7 @@ androidComponents {
         ) {
             versionName.set(android.defaultConfig.versionName!!)
             minorUpdate.set(isMinorUpdate)
+            debuggable.set(variant.debuggable)
             outputDirectory.set(layout.buildDirectory.dir("generated/engineVersion/${variant.name}"))
         }
         kotlin.sourceSets.getByName(variant.name).kotlin.srcDir(generateEngineVersion)

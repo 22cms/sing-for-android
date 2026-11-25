@@ -33,9 +33,11 @@ app/.cxx/
 # Scratch & development artifacts
 scratch/
 artifacts/
-# Local agent testing notes (not public project documentation)
-/docs/TESTING.md
+# Local agent testing notes and docs (not public project documentation)
+/docs/
 *.log
+__pycache__/
+*.py[cod]
 
 # Large weight / model binaries
 *.onnx

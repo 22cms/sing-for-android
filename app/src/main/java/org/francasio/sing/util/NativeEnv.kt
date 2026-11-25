@@ -18,4 +18,5 @@ object NativeEnv {
     external fun setenv(name: String, value: String): Boolean
     external fun chdir(path: String): Boolean
     external fun detectHexagonArch(): String?
+    external fun detectHexagonHmxSupport(): Int
 }

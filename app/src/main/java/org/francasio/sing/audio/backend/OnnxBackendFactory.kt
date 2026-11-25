@@ -482,21 +482,42 @@ object OnnxBackendFactory {
         val isExplicitStandardOrt = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_STANDARD_ORT
         val qnnBackendPath = if (isExplicitStandardOrt) null else findOrExtractQnnBackend(context, moduleApkPath)
         if (qnnBackendPath != null) {
+            // QDQ16 entries are experimental device-test variants. In a debuggable
+            // APK, let QNN accept a partitioned graph so unsupported nodes can run
+            // on CPU and the profiler can reveal what HTP actually takes. Never
+            // change the release policy: release builds still require full QNN
+            // placement unless the existing explicit qnn_debug override is used.
+            // The Context belongs to Apple Music when injected. Use the module's
+            // build flag, not the host application's debuggable flag.
+            val debugQdqMixed = modelInfo.precision.equals("QDQ16", ignoreCase = true) &&
+                org.francasio.sing.provider.ENGINE_DEBUGGABLE
+            // Bit 256 is a diagnostic strict-QNN override, useful to verify that
+            // a QDQ graph is fully placed rather than merely partitioned.
+            val forceStrictQnn = (qnnDebug and 256) != 0
+            val allowCpuFallback = !forceStrictQnn && (debugQdqMixed || (qnnDebug and 16) != 0)
+            // A one-run ORT profile proves actual provider execution. End profiling
+            // before playback so normal inference has no profiling overhead.
+            val placementPrefix = if (debugQdqMixed && allowCpuFallback)
+                File.createTempFile("qnn-placement-", "", context.cacheDir).also { it.delete() } else null
             try {
                 Log.i(TAG, "Trying Qualcomm QNN EP (Hexagon HTP) for ${modelInfo.id} (backend: $qnnBackendPath)...")
                 val opts = OrtSession.SessionOptions().apply {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                     // INFO level floods the per-process log quota (thousands of QNN
                     // validation rows) and drops the lines worth reading, so keep WARNING.
-                    setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING)
+                    setSessionLogLevel(
+                        if ((qnnDebug and 128) != 0) OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE
+                        else OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING
+                    )
                     setLoggerId("AppleSing_ORT")
+                    placementPrefix?.let { enableProfiling(it.absolutePath) }
                     // ORT happily creates a session even when the QNN backend failed to
                     // initialize (e.g. missing vendor libs): every node then silently runs
                     // on the CPU EP, which produced runs mislabeled as "QNN (Hexagon HTP
                     // NPU)". This option makes session creation FAIL unless a non-CPU EP
                     // accepts the whole graph, so the provider name below is always honest.
                     // Debug bit 16 lifts it for experiments with partial offload.
-                    if ((qnnDebug and 16) == 0) {
+                    if (!allowCpuFallback) {
                         addConfigEntry("session.disable_cpu_ep_fallback", "1")
                     }
                     // ONNX models declare dynamic dimensions (e.g. "batch_size" for MDX-Net,
@@ -534,19 +555,50 @@ object OnnxBackendFactory {
                 } finally {
                     opts.close()
                 }
-                if ((qnnDebug and 16) != 0) {
-                    activeProviderShort = "QNN+CPU (mixed, debug)"
-                    activeProviderName = "${modelInfo.precision} via QNN (partial offload, CPU fallback allowed)"
-                    Log.i(TAG, "QNN session created for ${modelInfo.id} (CPU fallback allowed - partial offload, debug mode)")
+                if (allowCpuFallback) {
+                    val placement = if (placementPrefix != null) {
+                        try {
+                            verifyQnnPlacement(env, session, File(modelPath))
+                        } catch (e: Throwable) {
+                            session.close()
+                            throw e
+                        }
+                    } else QnnPlacement.Kind.UNVERIFIED
+                    activeProviderShort = when (placement) {
+                        QnnPlacement.Kind.QNN_ONLY -> "QNN (Hexagon HTP NPU)"
+                        QnnPlacement.Kind.CPU_IO -> "QNN (HTP, CPU I/O conversion)"
+                        QnnPlacement.Kind.MIXED -> "QNN HTP+CPU (mixed compute)"
+                        QnnPlacement.Kind.CPU_ONLY -> "ONNX Runtime CPU (QNN fallback)"
+                        QnnPlacement.Kind.UNVERIFIED -> "QNN requested (placement unverified)"
+                    }
+                    activeProviderName = "${modelInfo.precision} via $activeProviderShort"
+                    Log.i(TAG, "QNN session created for ${modelInfo.id}: placement=$placement, debug QDQ=$debugQdqMixed, provider=$activeProviderShort")
+                    if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                        when (placement) {
+                            QnnPlacement.Kind.QNN_ONLY -> SingSettings.setHtpFp16RuntimeSupported(context, true)
+                            QnnPlacement.Kind.CPU_ONLY -> SingSettings.setHtpFp16RuntimeSupported(context, false)
+                            else -> Unit
+                        }
+                    }
                 } else {
                     activeProviderShort = "QNN (Hexagon HTP NPU)"
                     activeProviderName = "${modelInfo.precision} via QNN (Hexagon HTP NPU)"
                     Log.i(TAG, "QNN accepted the full ${modelInfo.id} graph (no CPU fallback) - running on Hexagon HTP")
+                    if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                        SingSettings.setHtpFp16RuntimeSupported(context, true)
+                    }
                 }
                 return session
             } catch (e: Throwable) {
                 Log.w(TAG, "QNN unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message}) - falling back to CPU EP")
+                if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                    SingSettings.setHtpFp16RuntimeSupported(context, false)
+                }
                 writeQnnErrorReport(context, modelInfo.id, e)
+            } finally {
+                placementPrefix?.let { prefix ->
+                    prefix.parentFile?.listFiles()?.filter { it.name.startsWith(prefix.name) }?.forEach { it.delete() }
+                }
             }
         } else {
             Log.i(TAG, "QNN backend library not found - NPU not available for ${modelInfo.id}")
@@ -554,6 +606,40 @@ object OnnxBackendFactory {
 
         // 2. Fallback to CPU with multi-threading
         return createCpuSession(env, modelPath, threads, modelInfo)
+    }
+
+    private fun verifyQnnPlacement(env: OrtEnvironment, session: OrtSession, modelFile: File): QnnPlacement.Kind {
+        // Current QDQ tests use one FP32 STFT input. Do not invent values/shapes
+        // for other contracts: leave their placement explicitly unverified.
+        val info = session.inputInfo.values.singleOrNull()?.info as? ai.onnxruntime.TensorInfo
+        val shape = info?.shape?.clone()
+        if (info?.type != ai.onnxruntime.OnnxJavaType.FLOAT || shape == null || shape.size != 4) {
+            File(session.endProfiling()).delete()
+            return QnnPlacement.Kind.UNVERIFIED
+        }
+        if (shape[0] <= 0) shape[0] = 1
+        if (shape.any { it <= 0 || it > Int.MAX_VALUE } || shape.fold(1.0) { size, dim -> size * dim } > 16_777_216) {
+            File(session.endProfiling()).delete()
+            return QnnPlacement.Kind.UNVERIFIED
+        }
+        val count = shape.fold(1L) { size, dim -> size * dim }.toInt()
+        ai.onnxruntime.OnnxTensor.createTensor(env, java.nio.FloatBuffer.allocate(count), shape).use { input ->
+            session.run(mapOf(session.inputNames.single() to input)).use { /* warm-up only */ }
+        }
+        val profile = File(session.endProfiling())
+        return try {
+            val boundaries = QnnPlacement.readBoundaries(modelFile)
+            val kernels = QnnPlacement.readProfile(profile)
+            val placement = QnnPlacement.classify(kernels, boundaries)
+            val cpu = kernels.filter { it.provider == "CPUExecutionProvider" }
+            Log.i(TAG, "ORT placement: $placement; QNN kernels=${kernels.count { it.provider == "QNNExecutionProvider" }}; CPU kernels=${cpu.map { "${it.name}:${it.op}" }.distinct()}")
+            placement
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not verify QNN placement; not claiming HTP compute: ${e.message}")
+            QnnPlacement.Kind.UNVERIFIED
+        } finally {
+            profile.delete()
+        }
     }
 
     private fun createCpuSession(

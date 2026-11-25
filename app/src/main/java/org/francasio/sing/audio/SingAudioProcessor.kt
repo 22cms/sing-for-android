@@ -161,7 +161,6 @@ class SingAudioProcessor(
             ModelLoader.currentTarget != target ||
             ModelLoader.currentQnnMode != qnnMode ||
             ModelLoader.currentRuntimeVariant != variant ||
-            (target == SingSettings.TARGET_NPU && ModelLoader.isFallbackActive) ||
             (target != SingSettings.TARGET_NPU && ModelLoader.threadCount != threads)
 
         if (needsRecreation) {

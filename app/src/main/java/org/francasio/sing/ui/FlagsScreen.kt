@@ -74,6 +74,9 @@ fun FlagsScreen(
     var forceUnknownSoc by remember {
         mutableStateOf(SingSettings.getForceUnknownQcomSocState(context))
     }
+    var forceHtpFp16 by remember {
+        mutableStateOf(SingSettings.getForceHtpFp16SupportedState(context))
+    }
     var debugModelFetching by remember {
         mutableStateOf(SingSettings.getDebugModelFetching(context))
     }
@@ -119,6 +122,18 @@ fun FlagsScreen(
                             onCheckedChange = { isChecked ->
                                 forceUnknownSoc = isChecked
                                 SingSettings.setForceUnknownQcomSocState(context, isChecked)
+                            }
+                        )
+                    }
+                    item {
+                        FlagSwitchRow(
+                            title = stringResource(id = R.string.flag_force_htp_fp16_supported_title),
+                            codeName = SingSettings.KEY_FORCE_HTP_FP16_SUPPORTED,
+                            description = stringResource(id = R.string.flag_force_htp_fp16_supported_desc),
+                            checked = forceHtpFp16,
+                            onCheckedChange = { isChecked ->
+                                forceHtpFp16 = isChecked
+                                SingSettings.setForceHtpFp16SupportedState(context, isChecked)
                             }
                         )
                     }

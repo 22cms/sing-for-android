@@ -40,6 +40,8 @@ object SingSettings {
     const val QNN_UNMAPPED_STANDARD_ORT = "standard_ort"
     const val KEY_FORCE_UNKNOWN_QCOM_SOC_STATE = "force_unknown_qcom_soc_state"
     const val KEY_FORCE_NO_HTP_SOC_STATE = "force_no_htp_soc_state"
+    const val KEY_FORCE_HTP_FP16_SUPPORTED = "force_htp_fp16_supported"
+    const val KEY_HTP_FP16_RUNTIME_SUPPORTED = "htp_fp16_runtime_supported"
     const val KEY_DEBUG_MODEL_FETCHING = "debug_model_fetching"
     var isDebugOverride: Boolean? = null
 
@@ -171,6 +173,8 @@ object SingSettings {
         qnnUnmappedSocMode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
         forceUnknownQcomSocState = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
         forceNoQnnSocState = prefs.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, false)
+        forceHtpFp16SupportedState = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
+        htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
         debugModelFetching = if (prefs.contains(KEY_DEBUG_MODEL_FETCHING)) {
             prefs.getBoolean(KEY_DEBUG_MODEL_FETCHING, false)
         } else {
@@ -196,6 +200,55 @@ object SingSettings {
         val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, enabled).apply()
+        broadcastSettings(context)
+        onLocalSettingsChanged?.invoke()
+    }
+
+    @Volatile
+    var forceHtpFp16SupportedState: Boolean = false
+
+    fun getForceHtpFp16SupportedState(context: Context?): Boolean {
+        if (forceHtpFp16SupportedState) return true
+        if (context == null) return forceHtpFp16SupportedState
+        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val value = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
+        forceHtpFp16SupportedState = value
+        return value
+    }
+
+    fun setForceHtpFp16SupportedState(context: Context, enabled: Boolean) {
+        forceHtpFp16SupportedState = enabled
+        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, enabled).apply()
+        broadcastSettings(context)
+        onLocalSettingsChanged?.invoke()
+    }
+
+    @Volatile
+    var htpFp16RuntimeSupported: String = ""
+
+    fun getHtpFp16RuntimeSupported(context: Context?): Boolean? {
+        if (htpFp16RuntimeSupported.isEmpty() && context != null) {
+            val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
+            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
+        }
+        return when (htpFp16RuntimeSupported) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }
+
+    fun setHtpFp16RuntimeSupported(context: Context, supported: Boolean) {
+        val raw = if (supported) "true" else "false"
+        if (htpFp16RuntimeSupported == raw) return
+        htpFp16RuntimeSupported = raw
+        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_HTP_FP16_RUNTIME_SUPPORTED, raw).apply()
         broadcastSettings(context)
         onLocalSettingsChanged?.invoke()
     }
@@ -378,6 +431,7 @@ object SingSettings {
             KEY_BACK_TIP_LEARNED -> backTipLearned = value
             KEY_FORCE_UNKNOWN_QCOM_SOC_STATE -> forceUnknownQcomSocState = value
             KEY_FORCE_NO_HTP_SOC_STATE -> forceNoQnnSocState = value
+            KEY_FORCE_HTP_FP16_SUPPORTED -> forceHtpFp16SupportedState = value
             KEY_DEBUG_MODEL_FETCHING -> debugModelFetching = value
         }
         onLocalSettingsChanged?.invoke()
@@ -461,6 +515,8 @@ object SingSettings {
             putExtra(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
             putExtra(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
             putExtra(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
+            putExtra(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
+            putExtra(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
             putExtra(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
             putExtra("module_apk_path", context.applicationInfo.sourceDir)
             if (modelInfo != null) {
@@ -534,6 +590,8 @@ object SingSettings {
                 qnnUnmappedSocMode = bundle.getString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
                 forceUnknownQcomSocState = bundle.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
                 forceNoQnnSocState = bundle.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
+                forceHtpFp16SupportedState = bundle.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
+                htpFp16RuntimeSupported = bundle.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
                 debugModelFetching = bundle.getBoolean(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
 
                 val apkPath = bundle.getString("module_apk_path")
@@ -561,6 +619,8 @@ object SingSettings {
                         .putString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
                         .putBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
                         .putBoolean(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
+                        .putBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
+                        .putString(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
                         .putBoolean(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
                         .apply()
                 } catch (_: Throwable) {}
@@ -670,6 +730,8 @@ object SingSettings {
             qnnUnmappedSocMode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
             forceUnknownQcomSocState = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
             forceNoQnnSocState = prefs.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, false)
+            forceHtpFp16SupportedState = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
+            htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
             debugModelFetching = prefs.getBoolean(KEY_DEBUG_MODEL_FETCHING, false)
             Log.i(TAG, "Loaded cached settings: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId, allowZeroFloor=$allowZeroFloor, forceSongEligibility=$forceSongEligibility")
         } catch (t: Throwable) {

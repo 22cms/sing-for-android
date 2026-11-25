@@ -119,11 +119,26 @@ fun ModelGroupCard(
     selectedFamilyFilter: String? = null,
     onVersionSelect: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val availableEngines = remember(modelDef.versions) {
         modelDef.versions.map { it.engine.lowercase() }.distinct()
     }
+    val preferQdq16 = remember(
+        SingSettings.forceHtpFp16SupportedState,
+        SingSettings.forceUnknownQcomSocState,
+        SingSettings.htpFp16RuntimeSupported,
+        SingSettings.qnnUnmappedSocMode
+    ) { isQdq16Preferred(context) }
+    val qdq16Version = modelDef.versions.find {
+        it.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) &&
+                it.precision.equals("QDQ16", ignoreCase = true)
+    }
     val selectedVersion = modelDef.versions.find { it.id == selectedModelId }
-    val recommendedVersion = modelDef.versions.find { it.isRecommended } ?: modelDef.versions.firstOrNull()
+    val recommendedVersion = if (preferQdq16 && qdq16Version != null) {
+        qdq16Version
+    } else {
+        modelDef.versions.find { it.isRecommended } ?: modelDef.versions.firstOrNull()
+    }
 
     // Default to the tab containing the selected model (if belonging to this family)
     // or the tab containing the recommended model
@@ -424,13 +439,34 @@ private fun ModelVersionRow(
     val isDownloading = (downloadState is ModelDownloader.DownloadState.Downloading)
 
     val isQualcomm = remember { DeviceHelper.isQualcommWithHexagonHtp }
+    val preferQdq16 = remember(
+        modelInfo.engine,
+        SingSettings.forceHtpFp16SupportedState,
+        SingSettings.forceUnknownQcomSocState,
+        SingSettings.htpFp16RuntimeSupported,
+        SingSettings.qnnUnmappedSocMode
+    ) {
+        modelInfo.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) &&
+                isQdq16Preferred(context)
+    }
+    val isEffectiveRecommended = if (preferQdq16 && isQdq16Precision(modelInfo.precision, modelInfo.precisionBadge)) {
+        true
+    } else if (preferQdq16 && modelInfo.precision.equals("fp16", ignoreCase = true)) {
+        false
+    } else {
+        modelInfo.isRecommended
+    }
     val isEnginePreferred = when {
         modelInfo.isViNNet || modelInfo.engine.equals(SingSettings.ENGINE_NATIVE, ignoreCase = true) -> false
         isQualcomm && ModelLoader.isOnnxRuntimeAvailable -> modelInfo.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)
         else -> modelInfo.engine.equals(SingSettings.ENGINE_MNN, ignoreCase = true)
     }
-    val isPrecisionPreferred = modelInfo.precision.equals("fp16", ignoreCase = true) ||
-            modelInfo.precisionBadge.equals("FP16", ignoreCase = true)
+    val isPrecisionPreferred = if (preferQdq16) {
+        isQdq16Precision(modelInfo.precision, modelInfo.precisionBadge)
+    } else {
+        modelInfo.precision.equals("fp16", ignoreCase = true) ||
+                modelInfo.precisionBadge.equals("FP16", ignoreCase = true)
+    }
 
     var showQnnUnmappedDialog by remember { mutableStateOf(false) }
 
@@ -606,7 +642,7 @@ private fun ModelVersionRow(
                 }
 
                 // Recommended badge on its own line under model format so it never wraps or cuts off
-                if (isExpanded && modelInfo.isRecommended) {
+                if (isExpanded && isEffectiveRecommended) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StatusBadge(
@@ -743,4 +779,14 @@ private fun ModelVersionRow(
         }
     }
 }
+
+private fun isQdq16Preferred(context: android.content.Context): Boolean {
+    if (!DeviceHelper.isQualcommWithHexagonHtp) return false
+    if (SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_STANDARD_ORT) return false
+    return DeviceHelper.getHtpFp16Support(context) != DeviceHelper.HtpFp16Support.SUPPORTED
+}
+
+private fun isQdq16Precision(precision: String, precisionBadge: String): Boolean =
+    precision.equals("QDQ16", ignoreCase = true) ||
+            precisionBadge.equals("QDQ16", ignoreCase = true)
 

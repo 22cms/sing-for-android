@@ -51,6 +51,8 @@ class SingSettingsProvider : ContentProvider() {
                     putString(SingSettings.KEY_QNN_UNMAPPED_SOC_MODE, SingSettings.qnnUnmappedSocMode)
                     putBoolean(SingSettings.KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, SingSettings.forceUnknownQcomSocState)
                     putBoolean(SingSettings.KEY_FORCE_NO_HTP_SOC_STATE, SingSettings.forceNoQnnSocState)
+                    putBoolean(SingSettings.KEY_FORCE_HTP_FP16_SUPPORTED, SingSettings.forceHtpFp16SupportedState)
+                    putString(SingSettings.KEY_HTP_FP16_RUNTIME_SUPPORTED, SingSettings.htpFp16RuntimeSupported)
                     putBoolean(SingSettings.KEY_DEBUG_MODEL_FETCHING, SingSettings.debugModelFetching)
                     // Expose the module APK path over the provider so the host
                     // process can resolve native libs without relying on the

@@ -785,13 +785,15 @@ object ModelLoader {
         val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
 
         val cachedBackend = currentBackend
+        // A CPU fallback is a completed initialization for this request too.
+        // Retrying it on every settings heartbeat repeatedly tears down a ready
+        // engine and recompiles QNN. Changed settings or invalidation can retry.
         if (cachedBackend != null &&
             (hardwareTarget == SingSettings.TARGET_NPU || currentThreadCount == targetThreads) &&
             currentTarget == hardwareTarget &&
             currentModelId == modelInfo.id &&
             currentQnnMode == qnnMode &&
-            currentRuntimeVariant == runtimeVariant &&
-            !isFallbackActive
+            currentRuntimeVariant == runtimeVariant
         ) {
             return cachedBackend
         }
@@ -802,8 +804,7 @@ object ModelLoader {
                 currentTarget == hardwareTarget &&
                 currentModelId == modelInfo.id &&
                 currentQnnMode == qnnMode &&
-                currentRuntimeVariant == runtimeVariant &&
-                !isFallbackActive
+                currentRuntimeVariant == runtimeVariant
             ) {
                 return currentBackend!!
             }
