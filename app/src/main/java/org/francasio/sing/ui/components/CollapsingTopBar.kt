@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -37,10 +38,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -298,18 +305,18 @@ fun BoxScope.ExpressiveCollapsingTopBar(
             val circleStartX = contentMargin + 20.dp
             val circleEndX = 16.dp
             val circleX = circleStartX + (circleEndX - circleStartX) * progress
-            val circleStartY = statusBarTop + 24.dp
+            val circleStartY = titleStartY - 52.dp - 12.dp
             val circleEndY = statusBarTop + (pinnedTopBarHeight - 40.dp) / 2
             val circleY = circleStartY + (circleEndY - circleStartY) * progress
 
             val t = animProgress.value
+            val effectiveT = maxOf(t, progress).coerceIn(0f, 1f)
             val arrowScale = circleSize / 40.dp
-            val morphIconRotation = t * 180f
-            val morphIconAlpha = ((1f - t) * (1f - progress * 2f)).coerceIn(0f, 1f)
+            val morphIconRotation = effectiveT * 180f
+            val morphIconAlpha = (1f - effectiveT).coerceIn(0f, 1f)
 
-            val morphArrowRotation = if (progress > 0.4f) 0f else -180f + (t * 180f)
-            val scrollArrowAlpha = if (progress > 0.4f) ((progress - 0.4f) * 2.5f).coerceIn(0f, 1f) else 0f
-            val morphArrowAlpha = maxOf(t, scrollArrowAlpha).coerceIn(0f, 1f)
+            val morphArrowRotation = -180f + (effectiveT * 180f)
+            val morphArrowAlpha = effectiveT
 
             Box(
                 modifier = Modifier
@@ -347,7 +354,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                         contentDescription = "Back",
                         tint = TextPrimary,
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(22.dp)
                             .graphicsLayer {
                                 alpha = morphArrowAlpha
                                 rotationZ = morphArrowRotation
@@ -383,7 +390,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                     contentDescription = "Back",
                     tint = TextPrimary,
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(22.dp)
                         .graphicsLayer {
                             scaleX = arrowScale
                             scaleY = arrowScale
@@ -396,7 +403,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
             if (iconAlpha > 0f) {
                 Box(
                     modifier = Modifier
-                        .offset(x = titleStartX, y = statusBarTop + 24.dp)
+                        .offset(x = titleStartX, y = titleStartY - 52.dp - 12.dp)
                         .size(52.dp)
                         .graphicsLayer {
                             alpha = iconAlpha
@@ -442,22 +449,48 @@ fun BoxScope.ExpressiveCollapsingTopBar(
         )
     }
 
-    // 4. Large Page Title (glides and shrinks into the pinned top bar)
-    Text(
-        text = title,
-        color = TextPrimary,
-        fontSize = startFontSize.sp,
-        lineHeight = 44.sp,
-        fontWeight = FontWeight.SemiBold,
+    // 4. Keep both text layouts stable while scaling. Reflowing the same Text
+    // during scroll would make words jump between lines instead of fading.
+    val collapsedEndInset = if (trailingAction != null) 64.dp else 24.dp
+    val collapsedTitleWidth = (screenWidth - titleEndX - collapsedEndInset).coerceAtLeast(1.dp)
+    val collapsedScale = endFontSize / startFontSize
+    val titleMeasurer = rememberTextMeasurer()
+    val titleStyle = androidx.compose.material3.LocalTextStyle.current.merge(
+        TextStyle(fontSize = startFontSize.sp, lineHeight = 44.sp, fontWeight = FontWeight.SemiBold)
+    )
+    val density = LocalDensity.current
+    val expandedText = titleMeasurer.measure(
+        AnnotatedString(title),
+        style = titleStyle,
+        constraints = Constraints(maxWidth = with(density) { layout.titleWidth.roundToPx() }.coerceAtLeast(1))
+    )
+    // Measure at the expanded font size, compensating for its final scale, so
+    // the two layers share a baseline and their common prefix stays aligned.
+    val collapsedText = titleMeasurer.measure(
+        AnnotatedString(title),
+        style = titleStyle,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        constraints = Constraints(
+            maxWidth = with(density) { (collapsedTitleWidth / collapsedScale).roundToPx() }.coerceAtLeast(1)
+        )
+    )
+    val visibleTitleWidth = layout.titleWidth + (collapsedTitleWidth - layout.titleWidth) * titleProgress
+    val titleColor = TextPrimary
+    Canvas(
         modifier = Modifier
             .offset(x = currentTitleX, y = currentTitleY)
-            .width(layout.titleWidth)
-            .graphicsLayer {
-                scaleX = titleScale
-                scaleY = titleScale
-                transformOrigin = TransformOrigin(0f, 0f)
+            .size(visibleTitleWidth, layout.titleHeight * titleScale)
+            // One full, untruncated accessibility label for both visual layers.
+            .semantics { text = AnnotatedString(title) }
+    ) {
+        clipRect {
+            scale(titleScale, pivot = Offset.Zero) {
+                drawText(expandedText, color = titleColor, alpha = 1f - titleProgress)
+                drawText(collapsedText, color = titleColor, alpha = titleProgress)
             }
-    )
+        }
+    }
 
     // 5. Trailing Action Slot (pinned like a Material toolbar menu item)
     trailingAction?.invoke(this)
