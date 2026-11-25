@@ -18,14 +18,22 @@ internal object QnnPlacement {
                 )
         }.associate { it.name to it.op }
 
+    private val synthesizedOutputDqRegex = Regex("DequantizeLinear_token_\\d+")
+
     fun classify(kernels: List<Kernel>, boundaries: Map<String, String>): Kind {
         if (kernels.isEmpty() || kernels.any { it.provider !in setOf("QNNExecutionProvider", "CPUExecutionProvider") }) {
             return Kind.UNVERIFIED
         }
-        if (kernels.none { it.provider == "QNNExecutionProvider" }) return Kind.CPU_ONLY
+        val qnnCount = kernels.count { it.provider == "QNNExecutionProvider" }
+        if (qnnCount == 0) return Kind.CPU_ONLY
         val cpu = kernels.filter { it.provider == "CPUExecutionProvider" }
         if (cpu.isEmpty()) return Kind.QNN_ONLY
-        return if (cpu.all { boundaries[it.name] == it.op }) Kind.CPU_IO else Kind.MIXED
+        val hasOutputDqBoundary = boundaries.values.contains("DequantizeLinear")
+        val allBoundaryIo = cpu.all {
+            boundaries[it.name] == it.op ||
+                (qnnCount == 1 && hasOutputDqBoundary && it.op == "DequantizeLinear" && synthesizedOutputDqRegex.matches(it.name))
+        }
+        return if (allBoundaryIo) Kind.CPU_IO else Kind.MIXED
     }
 
     fun readProfile(file: File): List<Kernel> {

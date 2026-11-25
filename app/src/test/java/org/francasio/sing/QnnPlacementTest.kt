@@ -26,6 +26,8 @@ class QnnPlacementTest {
         assertEquals(Kind.MIXED, QnnPlacement.classify(listOf(qnn, cpu("input_Q", "Conv")), boundary))
         assertEquals(Kind.MIXED, QnnPlacement.classify(listOf(qnn, cpu("Conv_0", "Conv")), boundary))
         assertEquals(Kind.MIXED, QnnPlacement.classify(listOf(qnn, cpu("unknown_DQ", "DequantizeLinear")), boundary))
+        assertEquals(Kind.CPU_IO, QnnPlacement.classify(listOf(qnn, cpu("input_Q", "QuantizeLinear"), cpu("DequantizeLinear_token_1140", "DequantizeLinear")), boundary))
+        assertEquals(Kind.MIXED, QnnPlacement.classify(listOf(qnn, qnn, cpu("DequantizeLinear_token_1140", "DequantizeLinear")), boundary))
     }
 
     @Test fun requiresObservedQnnExecution() {

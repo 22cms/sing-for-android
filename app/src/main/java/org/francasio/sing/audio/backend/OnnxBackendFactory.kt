@@ -482,123 +482,30 @@ object OnnxBackendFactory {
         val isExplicitStandardOrt = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_STANDARD_ORT
         val qnnBackendPath = if (isExplicitStandardOrt) null else findOrExtractQnnBackend(context, moduleApkPath)
         if (qnnBackendPath != null) {
-            // QDQ16 entries are experimental device-test variants. In a debuggable
-            // APK, let QNN accept a partitioned graph so unsupported nodes can run
-            // on CPU and the profiler can reveal what HTP actually takes. Never
-            // change the release policy: release builds still require full QNN
-            // placement unless the existing explicit qnn_debug override is used.
-            // The Context belongs to Apple Music when injected. Use the module's
-            // build flag, not the host application's debuggable flag.
             val debugQdqMixed = modelInfo.precision.equals("QDQ16", ignoreCase = true) &&
                 org.francasio.sing.provider.ENGINE_DEBUGGABLE
             // Bit 256 is a diagnostic strict-QNN override, useful to verify that
             // a QDQ graph is fully placed rather than merely partitioned.
             val forceStrictQnn = (qnnDebug and 256) != 0
-            val allowCpuFallback = !forceStrictQnn && (debugQdqMixed || (qnnDebug and 16) != 0)
-            // A one-run ORT profile proves actual provider execution. End profiling
-            // before playback so normal inference has no profiling overhead.
-            val placementPrefix = if (debugQdqMixed && allowCpuFallback)
-                File.createTempFile("qnn-placement-", "", context.cacheDir).also { it.delete() } else null
-            try {
-                Log.i(TAG, "Trying Qualcomm QNN EP (Hexagon HTP) for ${modelInfo.id} (backend: $qnnBackendPath)...")
-                val opts = OrtSession.SessionOptions().apply {
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    // INFO level floods the per-process log quota (thousands of QNN
-                    // validation rows) and drops the lines worth reading, so keep WARNING.
-                    setSessionLogLevel(
-                        if ((qnnDebug and 128) != 0) OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE
-                        else OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING
-                    )
-                    setLoggerId("AppleSing_ORT")
-                    placementPrefix?.let { enableProfiling(it.absolutePath) }
-                    // ORT happily creates a session even when the QNN backend failed to
-                    // initialize (e.g. missing vendor libs): every node then silently runs
-                    // on the CPU EP, which produced runs mislabeled as "QNN (Hexagon HTP
-                    // NPU)". This option makes session creation FAIL unless a non-CPU EP
-                    // accepts the whole graph, so the provider name below is always honest.
-                    // Debug bit 16 lifts it for experiments with partial offload.
-                    if (!allowCpuFallback) {
-                        addConfigEntry("session.disable_cpu_ep_fallback", "1")
-                    }
-                    // ONNX models declare dynamic dimensions (e.g. "batch_size" for MDX-Net,
-                    // "batch" and "time" for VR-Arch). HTP needs static shapes: without an override,
-                    // the QNN EP leaves shape-dependent nodes to the default CPU EP, and session
-                    // creation then fails because CPU fallback is disabled (see above) - which
-                    // silently degraded every run to CPU. The engine always runs batch 1.
-                    val timeFrames = if (modelInfo.isVr3Band && modelInfo.numFrames <= 256) 512L else modelInfo.numFrames.toLong()
-                    try {
-                        setSymbolicDimensionValue("batch_size", 1L)
-                        setSymbolicDimensionValue("batch", 1L)
-                        setSymbolicDimensionValue("time", timeFrames)
-                        Log.i(TAG, "Pinned dynamic dimensions (batch_size=1, batch=1, time=$timeFrames) for QNN (static shapes for HTP)")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Could not pin symbolic dimensions for QNN: ${t.message}")
-                    }
-                    val qnnOptions = mutableMapOf(
-                        "backend_path" to qnnBackendPath,
-                        "htp_performance_mode" to "burst",
-                        "enable_htp_fp16_precision" to "1"
-                    )
-                    if ((qnnDebug and 1) != 0) {
-                        qnnOptions["profiling_level"] = "detailed"
-                        qnnOptions["profiling_file_path"] =
-                            File(File(qnnBackendPath).parentFile, "QnnProfile.csv").absolutePath
-                    }
-                    if ((qnnDebug and 4) != 0) qnnOptions["rpc_control_latency"] = "100"
-                    if ((qnnDebug and 8) != 0) qnnOptions["htp_graph_finalization_optimization_mode"] = "3"
-                    if ((qnnDebug and 32) != 0) qnnOptions["vtcm_mb"] = "8"
-                    if ((qnnDebug and 64) != 0) qnnOptions["htp_performance_mode"] = "sustained_high_performance"
-                    addQnn(qnnOptions)
-                }
-                val session = try {
-                    env.createSession(modelPath, opts)
-                } finally {
-                    opts.close()
-                }
-                if (allowCpuFallback) {
-                    val placement = if (placementPrefix != null) {
-                        try {
-                            verifyQnnPlacement(env, session, File(modelPath))
-                        } catch (e: Throwable) {
-                            session.close()
-                            throw e
-                        }
-                    } else QnnPlacement.Kind.UNVERIFIED
-                    activeProviderShort = when (placement) {
-                        QnnPlacement.Kind.QNN_ONLY -> "QNN (Hexagon HTP NPU)"
-                        QnnPlacement.Kind.CPU_IO -> "QNN (HTP, CPU I/O conversion)"
-                        QnnPlacement.Kind.MIXED -> "QNN HTP+CPU (mixed compute)"
-                        QnnPlacement.Kind.CPU_ONLY -> "ONNX Runtime CPU (QNN fallback)"
-                        QnnPlacement.Kind.UNVERIFIED -> "QNN requested (placement unverified)"
-                    }
-                    activeProviderName = "${modelInfo.precision} via $activeProviderShort"
-                    Log.i(TAG, "QNN session created for ${modelInfo.id}: placement=$placement, debug QDQ=$debugQdqMixed, provider=$activeProviderShort")
-                    if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
-                        when (placement) {
-                            QnnPlacement.Kind.QNN_ONLY -> SingSettings.setHtpFp16RuntimeSupported(context, true)
-                            QnnPlacement.Kind.CPU_ONLY -> SingSettings.setHtpFp16RuntimeSupported(context, false)
-                            else -> Unit
-                        }
-                    }
-                } else {
-                    activeProviderShort = "QNN (Hexagon HTP NPU)"
-                    activeProviderName = "${modelInfo.precision} via QNN (Hexagon HTP NPU)"
-                    Log.i(TAG, "QNN accepted the full ${modelInfo.id} graph (no CPU fallback) - running on Hexagon HTP")
-                    if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
-                        SingSettings.setHtpFp16RuntimeSupported(context, true)
-                    }
-                }
-                return session
-            } catch (e: Throwable) {
-                Log.w(TAG, "QNN unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message}) - falling back to CPU EP")
-                if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
-                    SingSettings.setHtpFp16RuntimeSupported(context, false)
-                }
-                writeQnnErrorReport(context, modelInfo.id, e)
-            } finally {
-                placementPrefix?.let { prefix ->
-                    prefix.parentFile?.listFiles()?.filter { it.name.startsWith(prefix.name) }?.forEach { it.delete() }
-                }
+            val preferPartitionedFirst = !forceStrictQnn && (debugQdqMixed || (qnnDebug and 16) != 0)
+            val attemptModes = when {
+                forceStrictQnn -> listOf(false)
+                preferPartitionedFirst -> listOf(true)
+                else -> listOf(false, true)
+            }
+            for (allowCpuFallback in attemptModes) {
+                val session = tryQnnSession(
+                    env = env,
+                    modelPath = modelPath,
+                    context = context,
+                    modelInfo = modelInfo,
+                    qnnBackendPath = qnnBackendPath,
+                    qnnDebug = qnnDebug,
+                    allowCpuFallback = allowCpuFallback,
+                    verifyPlacement = allowCpuFallback,
+                    isFallbackAttempt = allowCpuFallback && !preferPartitionedFirst
+                )
+                if (session != null) return session
             }
         } else {
             Log.i(TAG, "QNN backend library not found - NPU not available for ${modelInfo.id}")
@@ -606,6 +513,119 @@ object OnnxBackendFactory {
 
         // 2. Fallback to CPU with multi-threading
         return createCpuSession(env, modelPath, threads, modelInfo)
+    }
+
+    private fun tryQnnSession(
+        env: OrtEnvironment,
+        modelPath: String,
+        context: Context,
+        modelInfo: ModelLoader.ModelInfo,
+        qnnBackendPath: String,
+        qnnDebug: Int,
+        allowCpuFallback: Boolean,
+        verifyPlacement: Boolean,
+        isFallbackAttempt: Boolean
+    ): OrtSession? {
+        val placementPrefix = if (verifyPlacement) {
+            File.createTempFile("qnn-placement-", "", context.cacheDir).also { it.delete() }
+        } else null
+        try {
+            if (isFallbackAttempt) {
+                Log.i(TAG, "Retrying Qualcomm QNN EP with partitioned HTP+CPU fallback for ${modelInfo.id}...")
+            } else {
+                Log.i(TAG, "Trying Qualcomm QNN EP (Hexagon HTP) for ${modelInfo.id} (backend: $qnnBackendPath)...")
+            }
+            val opts = OrtSession.SessionOptions().apply {
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setSessionLogLevel(
+                    if ((qnnDebug and 128) != 0) OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE
+                    else OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING
+                )
+                setLoggerId("AppleSing_ORT")
+                placementPrefix?.let { enableProfiling(it.absolutePath) }
+                if (!allowCpuFallback) {
+                    addConfigEntry("session.disable_cpu_ep_fallback", "1")
+                }
+                val timeFrames = if (modelInfo.isVr3Band && modelInfo.numFrames <= 256) 512L else modelInfo.numFrames.toLong()
+                try {
+                    setSymbolicDimensionValue("batch_size", 1L)
+                    setSymbolicDimensionValue("batch", 1L)
+                    setSymbolicDimensionValue("time", timeFrames)
+                    Log.i(TAG, "Pinned dynamic dimensions (batch_size=1, batch=1, time=$timeFrames) for QNN (static shapes for HTP)")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Could not pin symbolic dimensions for QNN: ${t.message}")
+                }
+                val qnnOptions = mutableMapOf(
+                    "backend_path" to qnnBackendPath,
+                    "htp_performance_mode" to "burst",
+                    "enable_htp_fp16_precision" to "1"
+                )
+                if ((qnnDebug and 1) != 0) {
+                    qnnOptions["profiling_level"] = "detailed"
+                    qnnOptions["profiling_file_path"] =
+                        File(File(qnnBackendPath).parentFile, "QnnProfile.csv").absolutePath
+                }
+                if ((qnnDebug and 4) != 0) qnnOptions["rpc_control_latency"] = "100"
+                if ((qnnDebug and 8) != 0) qnnOptions["htp_graph_finalization_optimization_mode"] = "3"
+                if ((qnnDebug and 32) != 0) qnnOptions["vtcm_mb"] = "8"
+                if ((qnnDebug and 64) != 0) qnnOptions["htp_performance_mode"] = "sustained_high_performance"
+                addQnn(qnnOptions)
+            }
+            val session = try {
+                env.createSession(modelPath, opts)
+            } finally {
+                opts.close()
+            }
+            if (allowCpuFallback) {
+                val placement = if (placementPrefix != null) {
+                    try {
+                        verifyQnnPlacement(env, session, File(modelPath))
+                    } catch (e: Throwable) {
+                        session.close()
+                        throw e
+                    }
+                } else QnnPlacement.Kind.UNVERIFIED
+                if (placement == QnnPlacement.Kind.CPU_ONLY) {
+                    Log.w(TAG, "QNN placed 0 kernels on HTP for ${modelInfo.id} (CPU_ONLY) - falling back to CPU EP")
+                    if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                        SingSettings.setHtpFp16RuntimeSupported(context, false)
+                    }
+                    session.close()
+                    return null
+                }
+                activeProviderShort = when (placement) {
+                    QnnPlacement.Kind.QNN_ONLY -> "QNN (Hexagon HTP NPU)"
+                    QnnPlacement.Kind.CPU_IO -> "QNN (HTP, CPU I/O conversion)"
+                    QnnPlacement.Kind.MIXED -> "QNN HTP+CPU (mixed compute)"
+                    QnnPlacement.Kind.CPU_ONLY -> "ONNX Runtime CPU (QNN fallback)"
+                    QnnPlacement.Kind.UNVERIFIED -> "QNN requested (placement unverified)"
+                }
+                activeProviderName = "${modelInfo.precision} via $activeProviderShort"
+                Log.i(TAG, "QNN session created for ${modelInfo.id}: placement=$placement, fallback=$isFallbackAttempt, provider=$activeProviderShort")
+                if (modelInfo.precision.equals("FP16", ignoreCase = true) && placement == QnnPlacement.Kind.QNN_ONLY) {
+                    SingSettings.setHtpFp16RuntimeSupported(context, true)
+                }
+            } else {
+                activeProviderShort = "QNN (Hexagon HTP NPU)"
+                activeProviderName = "${modelInfo.precision} via QNN (Hexagon HTP NPU)"
+                Log.i(TAG, "QNN accepted the full ${modelInfo.id} graph (no CPU fallback) - running on Hexagon HTP")
+                if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                    SingSettings.setHtpFp16RuntimeSupported(context, true)
+                }
+            }
+            return session
+        } catch (e: Throwable) {
+            Log.w(TAG, "QNN attempt (allowCpuFallback=$allowCpuFallback) unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message})")
+            if (!allowCpuFallback && modelInfo.precision.equals("FP16", ignoreCase = true)) {
+                SingSettings.setHtpFp16RuntimeSupported(context, false)
+            }
+            writeQnnErrorReport(context, modelInfo.id, e)
+            return null
+        } finally {
+            placementPrefix?.let { prefix ->
+                prefix.parentFile?.listFiles()?.filter { it.name.startsWith(prefix.name) }?.forEach { it.delete() }
+            }
+        }
     }
 
     private fun verifyQnnPlacement(env: OrtEnvironment, session: OrtSession, modelFile: File): QnnPlacement.Kind {
