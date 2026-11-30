@@ -53,16 +53,81 @@ struct MnnHandle {
     std::string backendTag = "CPU";
 };
 
+static MNN::Session* tryCreateAndVerifyBackend(
+    MNN::Interpreter* interp,
+    const MNN::ScheduleConfig& cfg,
+    int expectedBackend,
+    const char* label,
+    const std::string& cachePrefix,
+    const char* cacheSuffix,
+    bool* outCacheConfigured
+) {
+    if (!interp) return nullptr;
+    std::string cacheFile;
+    if (!cachePrefix.empty() && cacheSuffix) {
+        cacheFile = cachePrefix + "_" + cacheSuffix + ".mnnc";
+    }
+    const int maxAttempts = (!cacheFile.empty() && access(cacheFile.c_str(), F_OK) == 0) ? 2 : 1;
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+        if (!cacheFile.empty()) {
+            interp->setCacheFile(cacheFile.c_str());
+            if (outCacheConfigured) *outCacheConfigured = true;
+        }
+        MNN::Session* sess = nullptr;
+        try {
+            sess = interp->createSession(cfg);
+            if (sess) {
+                int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+                if (interp->getSessionInfo(sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == expectedBackend) {
+                    if (testSession(interp, sess)) {
+                        if (!cacheFile.empty()) {
+                            auto rc = interp->updateCacheFile(sess);
+                            MLOG("MNN %s verified (cache=%s, updateRc=%d)", label, cacheFile.c_str(), (int)rc);
+                        } else {
+                            MLOG("MNN session verified with %s backend", label);
+                        }
+                        return sess;
+                    }
+                    MLOG("MNN %s session test run failed; rejecting", label);
+                } else {
+                    MLOG("MNN %s session creation did not resolve to %s (got backend=%d); rejecting", label, label, backends[0]);
+                }
+                interp->releaseSession(sess);
+                sess = nullptr;
+            }
+        } catch (...) {
+            if (sess) {
+                interp->releaseSession(sess);
+                sess = nullptr;
+            }
+        }
+        if (attempt == 0 && maxAttempts == 2 && !cacheFile.empty()) {
+            MLOG("MNN %s failed with existing cache (%s); deleting stale cache and retrying", label, cacheFile.c_str());
+            unlink(cacheFile.c_str());
+        }
+    }
+    return nullptr;
+}
+
 extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
-    JNIEnv* env, jobject thiz, jstring jpath, jint threads, jint backendPref, jboolean isFp32) {
+    JNIEnv* env, jobject thiz, jstring jpath, jstring jcachePrefix, jint threads, jint backendPref, jboolean isFp32) {
     const char* path = env->GetStringUTFChars(jpath, nullptr);
-    auto* h = new (std::nothrow) MnnHandle();
-    if (!h) { env->ReleaseStringUTFChars(jpath, path); return 0; }
-    h->interp = MNN::Interpreter::createFromFile(path);
+    std::string modelPath = path ? path : "";
     env->ReleaseStringUTFChars(jpath, path);
+
+    std::string cachePrefix;
+    if (jcachePrefix) {
+        const char* cp = env->GetStringUTFChars(jcachePrefix, nullptr);
+        if (cp) cachePrefix = cp;
+        env->ReleaseStringUTFChars(jcachePrefix, cp);
+    }
+
+    auto* h = new (std::nothrow) MnnHandle();
+    if (!h) return 0;
+    h->interp = MNN::Interpreter::createFromFile(modelPath.c_str());
     if (!h->interp) { delete h; return 0; }
     h->threads = threads > 0 ? threads : 4;
     MNN::BackendConfig::PrecisionMode targetPrecision = isFp32 ?
@@ -133,118 +198,77 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
     bool allowOpenCL = (backendPref == 0 || backendPref == 2);
     bool allowVulkan = (backendPref == 0 || backendPref == 2);
     bool allowNnapi = (backendPref == 0 || backendPref == 1 || backendPref == 3);
+    bool cacheConfigured = false;
 
     if (allowQnn && !h->sess) {
         // 1. Try Qualcomm QNN (Hexagon HTP NPU)
-        try {
-            MNN::ScheduleConfig qcfg;
-            qcfg.type = MNN_FORWARD_QNN;
-            qcfg.numThread = h->threads;
-            qcfg.backupType = MNN_FORWARD_CPU;
-            MNN::BackendConfig bcfg;
-            bcfg.precision = MNN::BackendConfig::Precision_Low;
-            bcfg.power = MNN::BackendConfig::Power_High;
+        MNN::ScheduleConfig qcfg;
+        qcfg.type = MNN_FORWARD_QNN;
+        qcfg.numThread = h->threads;
+        qcfg.backupType = MNN_FORWARD_CPU;
+        MNN::BackendConfig bcfg;
+        bcfg.precision = MNN::BackendConfig::Precision_Low;
+        bcfg.power = MNN::BackendConfig::Power_High;
 
-            MNNQnnBackendConfigV1 qnnOpt;
-            memset(&qnnOpt, 0, sizeof(qnnOpt));
-            qnnOpt.structSize = sizeof(MNNQnnBackendConfigV1);
-            qnnOpt.version = MNN_QNN_CONFIG_VERSION;
-            qnnOpt.runtime = MNN_QNN_RUNTIME_HTP;
-            if (activeQnnDir) {
-                qnnOpt.runtimeLibraryDirectory = activeQnnDir;
-            }
-            bcfg.sharedContext = &qnnOpt;
-            qcfg.backendConfig = &bcfg;
+        MNNQnnBackendConfigV1 qnnOpt;
+        memset(&qnnOpt, 0, sizeof(qnnOpt));
+        qnnOpt.structSize = sizeof(MNNQnnBackendConfigV1);
+        qnnOpt.version = MNN_QNN_CONFIG_VERSION;
+        qnnOpt.runtime = MNN_QNN_RUNTIME_HTP;
+        if (activeQnnDir) {
+            qnnOpt.runtimeLibraryDirectory = activeQnnDir;
+        }
+        bcfg.sharedContext = &qnnOpt;
+        qcfg.backendConfig = &bcfg;
 
-            h->sess = h->interp->createSession(qcfg);
-            if (h->sess) {
-                int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-                if (h->interp->getSessionInfo(h->sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == MNN_FORWARD_QNN) {
-                    if (testSession(h->interp, h->sess)) {
-                        h->backendTag = "QNN (Hexagon HTP NPU)";
-                        MLOG("MNN session verified with Qualcomm QNN backend (HTP runtime)");
-                    } else {
-                        MLOG("MNN QNN session test run failed; rejecting");
-                        h->interp->releaseSession(h->sess);
-                        h->sess = nullptr;
-                    }
-                } else {
-                    MLOG("MNN QNN session creation did not resolve to QNN (got backend=%d); rejecting", backends[0]);
-                    h->interp->releaseSession(h->sess);
-                    h->sess = nullptr;
-                }
-            }
-        } catch (...) {
-            h->sess = nullptr;
+        // Upstream MNN 3.6.x QnnRuntime::onSetCache/onGetCache are stubbed out with
+        // "TODO: Fix bug and complete" (returning false/nullptr), so skip caching for QNN.
+        h->sess = tryCreateAndVerifyBackend(
+            h->interp, qcfg, MNN_FORWARD_QNN, "QNN", "", nullptr, nullptr);
+        if (h->sess) {
+            h->backendTag = "QNN (Hexagon HTP NPU)";
         }
     }
 
     // 2. Try OpenCL GPU (Qualcomm Adreno / ARM Mali)
     if (allowOpenCL && !h->sess) {
-        try {
-            MNN::ScheduleConfig clcfg;
-            clcfg.type = MNN_FORWARD_OPENCL;
-            clcfg.mode = MNN_GPU_MEMORY_IMAGE | MNN_GPU_TUNING_FAST;
-            clcfg.backupType = MNN_FORWARD_CPU;
-            MNN::BackendConfig bcfg;
-            bcfg.precision = targetPrecision;
-            bcfg.power = MNN::BackendConfig::Power_High;
-            clcfg.backendConfig = &bcfg;
-            h->sess = h->interp->createSession(clcfg);
-            if (h->sess) {
-                int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-                if (h->interp->getSessionInfo(h->sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == MNN_FORWARD_OPENCL) {
-                    if (testSession(h->interp, h->sess)) {
-                        h->backendTag = "OpenCL GPU";
-                        MLOG("MNN session verified with OpenCL GPU backend");
-                    } else {
-                        MLOG("MNN OpenCL session test run failed; rejecting");
-                        h->interp->releaseSession(h->sess);
-                        h->sess = nullptr;
-                    }
-                } else {
-                    MLOG("MNN OpenCL session creation did not resolve to OpenCL (got backend=%d); rejecting", backends[0]);
-                    h->interp->releaseSession(h->sess);
-                    h->sess = nullptr;
-                }
-            }
-        } catch (...) {
-            h->sess = nullptr;
+        MNN::ScheduleConfig clcfg;
+        clcfg.type = MNN_FORWARD_OPENCL;
+        clcfg.mode = MNN_GPU_MEMORY_IMAGE | MNN_GPU_TUNING_FAST;
+        clcfg.backupType = MNN_FORWARD_CPU;
+        MNN::BackendConfig bcfg;
+        bcfg.precision = targetPrecision;
+        bcfg.power = MNN::BackendConfig::Power_High;
+        clcfg.backendConfig = &bcfg;
+        h->sess = tryCreateAndVerifyBackend(
+            h->interp, clcfg, MNN_FORWARD_OPENCL, "OpenCL GPU", cachePrefix, "opencl", &cacheConfigured);
+        if (h->sess) {
+            h->backendTag = "OpenCL GPU";
         }
     }
 
     // 3. Try Vulkan GPU
     if (allowVulkan && !h->sess) {
-        try {
-            MNN::ScheduleConfig vkcfg;
-            vkcfg.type = MNN_FORWARD_VULKAN;
-            vkcfg.mode = MNN_GPU_TUNING_WIDE | MNN_GPU_RECORD_BATCH;
-            vkcfg.backupType = MNN_FORWARD_CPU;
-            MNN::BackendConfig bcfg;
-            bcfg.precision = targetPrecision;
-            bcfg.power = MNN::BackendConfig::Power_High;
-            vkcfg.backendConfig = &bcfg;
-            h->sess = h->interp->createSession(vkcfg);
-            if (h->sess) {
-                int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-                if (h->interp->getSessionInfo(h->sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == MNN_FORWARD_VULKAN) {
-                    if (testSession(h->interp, h->sess)) {
-                        h->backendTag = "Vulkan GPU";
-                        MLOG("MNN session verified with Vulkan GPU backend");
-                    } else {
-                        MLOG("MNN Vulkan session test run failed; rejecting");
-                        h->interp->releaseSession(h->sess);
-                        h->sess = nullptr;
-                    }
-                } else {
-                    MLOG("MNN Vulkan session creation did not resolve to Vulkan (got backend=%d); rejecting", backends[0]);
-                    h->interp->releaseSession(h->sess);
-                    h->sess = nullptr;
-                }
-            }
-        } catch (...) {
-            h->sess = nullptr;
+        MNN::ScheduleConfig vkcfg;
+        vkcfg.type = MNN_FORWARD_VULKAN;
+        vkcfg.mode = MNN_GPU_TUNING_WIDE | MNN_GPU_RECORD_BATCH;
+        vkcfg.backupType = MNN_FORWARD_CPU;
+        MNN::BackendConfig bcfg;
+        bcfg.precision = targetPrecision;
+        bcfg.power = MNN::BackendConfig::Power_High;
+        vkcfg.backendConfig = &bcfg;
+        h->sess = tryCreateAndVerifyBackend(
+            h->interp, vkcfg, MNN_FORWARD_VULKAN, "Vulkan GPU", cachePrefix, "vulkan", &cacheConfigured);
+        if (h->sess) {
+            h->backendTag = "Vulkan GPU";
         }
+    }
+
+    // Reset interpreter if a GPU/NPU cache path was configured and all failed before NNAPI/CPU.
+    if (!h->sess && cacheConfigured) {
+        delete h->interp;
+        h->interp = MNN::Interpreter::createFromFile(modelPath.c_str());
+        if (!h->interp) { delete h; return 0; }
     }
 
     // 4. Try Android NNAPI

@@ -18,6 +18,8 @@ object NativeLibDownloader {
     private const val MAVEN_BASE = "https://repo1.maven.org/maven2"
     private const val ORT_CACHE_ID_FILE = "ort-runtime-id"
 
+    internal fun qnnCacheVersionKey(): String = "ort${ONNX_RUNTIME_VERSION}_qnn${QNN_RUNTIME_VERSION}"
+
     internal fun runtimeVariant(context: Context): OnnxRuntimeVariant {
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
         if (!abi.startsWith("arm64") || !DeviceHelper.isQualcommWithHexagonHtp) {
