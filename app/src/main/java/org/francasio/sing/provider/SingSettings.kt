@@ -5,11 +5,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.util.Log
+import java.util.concurrent.Executors
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 object SingSettings {
     const val ACTION_SETTINGS_UPDATE = "org.francasio.sing.SETTINGS_UPDATE"
@@ -45,33 +50,7 @@ object SingSettings {
     const val KEY_FORCE_HTP_FP16_SUPPORTED = "force_htp_fp16_supported"
     const val KEY_HTP_FP16_RUNTIME_SUPPORTED = "htp_fp16_runtime_supported"
     const val KEY_DEBUG_MODEL_FETCHING = "debug_model_fetching"
-    var isDebugOverride: Boolean? = null
-
-    fun isDebug(context: Context?): Boolean {
-        isDebugOverride?.let { return it }
-        if (context == null) return debugModelFetching
-        return getDebugModelFetching(context)
-    }
-
-    val isArm64: Boolean
-        get() = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm64") == true
-
-    const val DEFAULT_MODEL_ID = ""
-
-    fun sanitizeModelId(id: String?): String {
-        return when (id) {
-            "apple_sing", "apple_sing_fp16", "apple_sing_onnx_fp16", "apple_sing_onnx_fp32",
-            "apple_sing_tflite", "apple_sing_litert", "apple_sing_litert_fp32" -> "apple_sing_native_fp32"
-            "kim_inst", "kim_inst_fp16" -> "kim_inst_onnx_fp16"
-            "kim_inst_tflite", "kim_inst_litert", "kim_inst_litert_fp32" -> "kim_inst_onnx_fp32"
-            "onnx_fp16", "uvr_mdxnet_fp16", "uvr_mdxnet_mixed" -> "uvr_mdxnet_1_9703_onnx_fp16"
-            "litert_fp32", "uvr_mdxnet_litert", "litert_fp16", "uvr_mdxnet_1_9703_litert_fp32" -> "uvr_mdxnet_1_9703_onnx_fp32"
-            "onnx_fp32", "uvr_mdxnet_fp32" -> "uvr_mdxnet_1_9703_onnx_fp32"
-            "onnx_voc_ft", "onnx_voc_ft_fp32", "litert_voc_ft" -> "apple_sing_native_fp32"
-            null, "" -> ""
-            else -> id
-        }
-    }
+    const val KEY_ACTIVE_PROVIDER = "active_provider"
 
     const val ENGINE_ONNX = "onnx"
     const val ENGINE_LITERT = "litert"
@@ -86,36 +65,162 @@ object SingSettings {
     const val METHOD_SET_SETTING = "setSetting"
     const val METHOD_HEARTBEAT = "heartbeat"
 
+    const val DEFAULT_MODEL_ID = ""
+    private const val MODULE_PACKAGE = "org.francasio.sing"
     private const val PREFS_MODULE = "apple_sing_settings"
     private const val PREFS_CACHE = "apple_sing_cache"
     private const val TAG = "AppleSing_Settings"
 
-    @Volatile
-    var preserveSide: Boolean = false
+    var isDebugOverride: Boolean? = null
 
-    @Volatile
-    var twoWaySlider: Boolean = false
+    fun isDebug(context: Context?): Boolean {
+        isDebugOverride?.let { return it }
+        if (context == null) return debugModelFetching
+        return getDebugModelFetching(context)
+    }
 
-    @Volatile
-    var centerGroupLyrics: Boolean = false
+    val isArm64: Boolean
+        get() = Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm64") == true
 
-    @Volatile
-    var blurUnfocusedLyrics: Boolean = false
+    fun sanitizeModelId(id: String?): String = when (id) {
+        "apple_sing", "apple_sing_fp16", "apple_sing_onnx_fp16", "apple_sing_onnx_fp32",
+        "apple_sing_tflite", "apple_sing_litert", "apple_sing_litert_fp32" -> "apple_sing_native_fp32"
+        "kim_inst", "kim_inst_fp16" -> "kim_inst_onnx_fp16"
+        "kim_inst_tflite", "kim_inst_litert", "kim_inst_litert_fp32" -> "kim_inst_onnx_fp32"
+        "onnx_fp16", "uvr_mdxnet_fp16", "uvr_mdxnet_mixed" -> "uvr_mdxnet_1_9703_onnx_fp16"
+        "litert_fp32", "uvr_mdxnet_litert", "litert_fp16", "uvr_mdxnet_1_9703_litert_fp32" -> "uvr_mdxnet_1_9703_onnx_fp32"
+        "onnx_fp32", "uvr_mdxnet_fp32" -> "uvr_mdxnet_1_9703_onnx_fp32"
+        "onnx_voc_ft", "onnx_voc_ft_fp32", "litert_voc_ft" -> "apple_sing_native_fp32"
+        null, "" -> ""
+        else -> id
+    }
 
-    @Volatile
-    var englishTranslationFallback: Boolean = true
+    // --- Data-driven setting registry ---
 
-    @Volatile
-    var threadCount: Int = 4
+    private sealed class SettingSpec<T>(
+        val key: String,
+        val default: T,
+        val synced: Boolean = true
+    ) : ReadWriteProperty<Any?, T> {
+        @Volatile
+        var value: T = default
 
-    @Volatile
-    var ecoMode: Boolean = true
+        override fun getValue(thisRef: Any?, property: KProperty<*>): T = value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+            this.value = value
+        }
 
-    @Volatile
-    var mnnLowPrecision: Boolean = true
+        abstract fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean)
+        abstract fun writePrefs(editor: SharedPreferences.Editor)
+        abstract fun writeBundle(bundle: Bundle)
+        abstract fun writeIntent(intent: Intent)
+        abstract fun readBundle(bundle: Bundle)
+    }
 
-    @Volatile
-    var hardwareTarget: String = TARGET_NPU
+    private class BoolSpec(
+        key: String,
+        default: Boolean,
+        val cacheDefault: Boolean = default,
+        val dynamicDefault: ((Context) -> Boolean)? = null,
+        synced: Boolean = true
+    ) : SettingSpec<Boolean>(key, default, synced) {
+        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
+            value = if (dynamicDefault != null && context != null && !prefs.contains(key)) {
+                dynamicDefault.invoke(context)
+            } else {
+                prefs.getBoolean(key, if (fromCache) cacheDefault else default)
+            }
+        }
+
+        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putBoolean(key, value) }
+        override fun writeBundle(bundle: Bundle) { bundle.putBoolean(key, value) }
+        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
+        override fun readBundle(bundle: Bundle) { value = bundle.getBoolean(key, value) }
+    }
+
+    private class IntSpec(key: String, default: Int) : SettingSpec<Int>(key, default) {
+        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
+            value = prefs.getInt(key, default)
+        }
+
+        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putInt(key, value) }
+        override fun writeBundle(bundle: Bundle) { bundle.putInt(key, value) }
+        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
+        override fun readBundle(bundle: Bundle) { value = bundle.getInt(key, value) }
+    }
+
+    private class StringSpec(
+        key: String,
+        default: String,
+        val sanitize: (String?) -> String = { it ?: "" }
+    ) : SettingSpec<String>(key, default) {
+        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
+            value = sanitize(prefs.getString(key, default))
+        }
+
+        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putString(key, value) }
+        override fun writeBundle(bundle: Bundle) { bundle.putString(key, value) }
+        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
+        override fun readBundle(bundle: Bundle) { value = sanitize(bundle.getString(key, value)) }
+    }
+
+    private val specs = mutableListOf<SettingSpec<*>>()
+    private val specsByKey = mutableMapOf<String, SettingSpec<*>>()
+
+    private fun <S : SettingSpec<*>> register(spec: S): S {
+        specs.add(spec)
+        specsByKey[spec.key] = spec
+        return spec
+    }
+
+    private fun boolSetting(
+        key: String,
+        default: Boolean,
+        cacheDefault: Boolean = default,
+        dynamicDefault: ((Context) -> Boolean)? = null,
+        synced: Boolean = true
+    ) = register(BoolSpec(key, default, cacheDefault, dynamicDefault, synced))
+
+    private fun intSetting(key: String, default: Int) = register(IntSpec(key, default))
+
+    private fun stringSetting(
+        key: String,
+        default: String = "",
+        sanitize: (String?) -> String = { it ?: "" }
+    ) = register(StringSpec(key, default, sanitize))
+
+    // --- Registered settings (single source of truth) ---
+
+    var preserveSide: Boolean by boolSetting(KEY_PRESERVE_SIDE, false)
+    var twoWaySlider: Boolean by boolSetting(KEY_TWO_WAY_SLIDER, false)
+    var centerGroupLyrics: Boolean by boolSetting(KEY_CENTER_GROUP_LYRICS, false, cacheDefault = true)
+    var blurUnfocusedLyrics: Boolean by boolSetting(KEY_BLUR_UNFOCUSED_LYRICS, false, cacheDefault = true)
+    var englishTranslationFallback: Boolean by boolSetting(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
+    var threadCount: Int by intSetting(KEY_THREAD_COUNT, 4)
+    var ecoMode: Boolean by boolSetting(KEY_ECO_MODE, true)
+    var mnnLowPrecision: Boolean by boolSetting(KEY_MNN_LOW_PRECISION, true)
+    var hardwareTarget: String by stringSetting(KEY_HARDWARE_TARGET, TARGET_NPU)
+    var selectedModelId: String by stringSetting(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID, ::sanitizeModelId)
+    var hasDownloadedModels: Boolean by boolSetting(KEY_HAS_DOWNLOADED_MODELS, false)
+    var allowZeroFloor: Boolean by boolSetting(KEY_ALLOW_ZERO_FLOOR, false)
+    var smoothVocalRamp: Boolean by boolSetting(KEY_SMOOTH_VOCAL_RAMP, true)
+    var forceSongEligibility: Boolean by boolSetting(KEY_FORCE_SONG_ELIGIBILITY, false)
+    var materialYou: Boolean by boolSetting(KEY_MATERIAL_YOU, true, synced = false)
+    var backTipLearned: Boolean by boolSetting(KEY_BACK_TIP_LEARNED, false, synced = false)
+    var qnnUnmappedSocMode: String by stringSetting(KEY_QNN_UNMAPPED_SOC_MODE)
+    var forceUnknownQcomSocState: Boolean by boolSetting(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
+    var forceNoQnnSocState: Boolean by boolSetting(KEY_FORCE_NO_HTP_SOC_STATE, false)
+    var forceHtpFp16SupportedState: Boolean by boolSetting(KEY_FORCE_HTP_FP16_SUPPORTED, false)
+    var htpFp16RuntimeSupported: String by stringSetting(KEY_HTP_FP16_RUNTIME_SUPPORTED)
+    var debugModelFetching: Boolean by boolSetting(
+        KEY_DEBUG_MODEL_FETCHING,
+        default = false,
+        dynamicDefault = { ctx -> (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 }
+    )
+
+    val booleanKeys: Set<String> by lazy {
+        specs.filterIsInstance<BoolSpec>().mapTo(linkedSetOf(KEY_FORCE_CPU)) { it.key }
+    }
 
     var forceCpu: Boolean
         get() = hardwareTarget == TARGET_CPU
@@ -123,126 +228,95 @@ object SingSettings {
             hardwareTarget = if (value) TARGET_CPU else TARGET_NPU
         }
 
-    @Volatile
-    var selectedModelId: String = DEFAULT_MODEL_ID
+    // --- Non-synced / runtime & heartbeat state ---
 
-    @Volatile
-    var hasDownloadedModels: Boolean = false
+    @Volatile var lastHeartbeatTime: Long = 0L
+    @Volatile var lastHeartbeatManager: String? = null
+    @Volatile var resolvedModulePath: String? = null
+    @Volatile var activeProvider: String = ""
+    @Volatile var moduleReachable: Boolean = false
+    @Volatile var moduleVersion: String? = null
 
-    @Volatile
-    var allowZeroFloor: Boolean = false
+    var onLocalSettingsChanged: (() -> Unit)? = null
+    private var onChangeCallback: (() -> Unit)? = null
+    private var settingsSyncRetryCount = 0
+    private val asyncExecutor = Executors.newSingleThreadExecutor()
 
-    @Volatile
-    var smoothVocalRamp: Boolean = true
+    private fun prefsNameFor(context: Context): String =
+        if (context.packageName == MODULE_PACKAGE) PREFS_MODULE else PREFS_CACHE
 
-    @Volatile
-    var forceSongEligibility: Boolean = false
+    private fun resolveTarget(prefs: SharedPreferences, fallbackCpu: Boolean): String =
+        prefs.getString(KEY_HARDWARE_TARGET, null) ?: if (fallbackCpu) TARGET_CPU else TARGET_NPU
 
-    @Volatile
-    var materialYou: Boolean = true
-
-    @Volatile
-    var backTipLearned: Boolean = false
-
-    @Volatile
-    var lastHeartbeatTime: Long = 0L
-
-    @Volatile
-    var lastHeartbeatManager: String? = null
-
-    @Volatile
-    var resolvedModulePath: String? = null
-
-    // Called by MainActivity (module app)
+    // Called by MainActivity (module app) & SingSettingsProvider
     fun loadLocal(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        preserveSide = prefs.getBoolean(KEY_PRESERVE_SIDE, false)
-        twoWaySlider = prefs.getBoolean(KEY_TWO_WAY_SLIDER, false)
-        centerGroupLyrics = prefs.getBoolean(KEY_CENTER_GROUP_LYRICS, false)
-        blurUnfocusedLyrics = prefs.getBoolean(KEY_BLUR_UNFOCUSED_LYRICS, false)
-        englishTranslationFallback = prefs.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
-        threadCount = prefs.getInt(KEY_THREAD_COUNT, 4)
-        ecoMode = prefs.getBoolean(KEY_ECO_MODE, true)
-        mnnLowPrecision = prefs.getBoolean(KEY_MNN_LOW_PRECISION, true)
-        val savedTarget = prefs.getString(KEY_HARDWARE_TARGET, null)
-        hardwareTarget = savedTarget ?: if (prefs.getBoolean(KEY_FORCE_CPU, false)) TARGET_CPU else TARGET_NPU
-        selectedModelId = sanitizeModelId(prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID))
+        for (spec in specs) {
+            spec.readPrefs(prefs, context, fromCache = false)
+        }
+        hardwareTarget = resolveTarget(prefs, prefs.getBoolean(KEY_FORCE_CPU, false))
         if (selectedModelId.isNotEmpty()) {
             org.francasio.sing.util.ModelLoader.loadSelectedModel(context)
         }
-        hasDownloadedModels = prefs.getBoolean(KEY_HAS_DOWNLOADED_MODELS, false)
-        allowZeroFloor = prefs.getBoolean(KEY_ALLOW_ZERO_FLOOR, false)
-        smoothVocalRamp = prefs.getBoolean(KEY_SMOOTH_VOCAL_RAMP, true)
-        forceSongEligibility = prefs.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, false)
-        materialYou = prefs.getBoolean(KEY_MATERIAL_YOU, true)
-        backTipLearned = prefs.getBoolean(KEY_BACK_TIP_LEARNED, false)
         lastHeartbeatTime = prefs.getLong(KEY_HEARTBEAT_TIME, 0L)
         lastHeartbeatManager = prefs.getString(KEY_HEARTBEAT_MANAGER, null)
         moduleVersion = prefs.getString(KEY_HEARTBEAT_ENGINE_VERSION, null)
         activeProvider = prefs.getString(KEY_ACTIVE_PROVIDER, "") ?: ""
-        qnnUnmappedSocMode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
-        forceUnknownQcomSocState = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
-        forceNoQnnSocState = prefs.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, false)
-        forceHtpFp16SupportedState = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
-        htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
-        debugModelFetching = if (prefs.contains(KEY_DEBUG_MODEL_FETCHING)) {
-            prefs.getBoolean(KEY_DEBUG_MODEL_FETCHING, false)
-        } else {
-            (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
+
+    fun loadCached(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
+        for (spec in specs) {
+            if (spec.synced) {
+                spec.readPrefs(prefs, context = null, fromCache = true)
+            }
         }
+        hardwareTarget = resolveTarget(prefs, prefs.getBoolean(KEY_FORCE_CPU, false))
     }
 
-    @Volatile
-    var forceUnknownQcomSocState: Boolean = false
-
-    fun getForceUnknownQcomSocState(context: Context?): Boolean {
-        if (forceUnknownQcomSocState) return true
-        if (context == null) return forceUnknownQcomSocState
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val value = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
-        forceUnknownQcomSocState = value
-        return value
+    private fun readBoolFlag(context: Context?, spec: BoolSpec, stickyTrue: Boolean = true): Boolean {
+        if (stickyTrue && spec.value) return true
+        if (context == null) return spec.value
+        val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+        spec.readPrefs(prefs, context, fromCache = prefsNameFor(context) == PREFS_CACHE)
+        return spec.value
     }
 
-    fun setForceUnknownQcomSocState(context: Context, enabled: Boolean) {
-        forceUnknownQcomSocState = enabled
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, enabled).apply()
+    private fun writeBoolFlag(context: Context, spec: BoolSpec, enabled: Boolean) {
+        spec.value = enabled
+        context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+            .edit().putBoolean(spec.key, enabled).apply()
         broadcastSettings(context)
         onLocalSettingsChanged?.invoke()
     }
 
-    @Volatile
-    var forceHtpFp16SupportedState: Boolean = false
+    fun getForceUnknownQcomSocState(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_FORCE_UNKNOWN_QCOM_SOC_STATE] as BoolSpec)
 
-    fun getForceHtpFp16SupportedState(context: Context?): Boolean {
-        if (forceHtpFp16SupportedState) return true
-        if (context == null) return forceHtpFp16SupportedState
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val value = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
-        forceHtpFp16SupportedState = value
-        return value
-    }
+    fun setForceUnknownQcomSocState(context: Context, enabled: Boolean) =
+        writeBoolFlag(context, specsByKey[KEY_FORCE_UNKNOWN_QCOM_SOC_STATE] as BoolSpec, enabled)
 
-    fun setForceHtpFp16SupportedState(context: Context, enabled: Boolean) {
-        forceHtpFp16SupportedState = enabled
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, enabled).apply()
-        broadcastSettings(context)
-        onLocalSettingsChanged?.invoke()
-    }
+    fun getForceHtpFp16SupportedState(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_FORCE_HTP_FP16_SUPPORTED] as BoolSpec)
 
-    @Volatile
-    var htpFp16RuntimeSupported: String = ""
+    fun setForceHtpFp16SupportedState(context: Context, enabled: Boolean) =
+        writeBoolFlag(context, specsByKey[KEY_FORCE_HTP_FP16_SUPPORTED] as BoolSpec, enabled)
+
+    fun getForceNoQnnSocState(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_FORCE_NO_HTP_SOC_STATE] as BoolSpec)
+
+    fun setForceNoQnnSocState(context: Context, enabled: Boolean) =
+        writeBoolFlag(context, specsByKey[KEY_FORCE_NO_HTP_SOC_STATE] as BoolSpec, enabled)
+
+    fun getDebugModelFetching(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec, stickyTrue = false)
+
+    fun setDebugModelFetching(context: Context, enabled: Boolean) =
+        writeBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec, enabled)
 
     fun getHtpFp16RuntimeSupported(context: Context?): Boolean? {
         if (htpFp16RuntimeSupported.isEmpty() && context != null) {
-            val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
             htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
         }
         return when (htpFp16RuntimeSupported) {
@@ -256,74 +330,21 @@ object SingSettings {
         val raw = if (supported) "true" else "false"
         if (htpFp16RuntimeSupported == raw) return
         htpFp16RuntimeSupported = raw
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_HTP_FP16_RUNTIME_SUPPORTED, raw).apply()
+        context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+            .edit().putString(KEY_HTP_FP16_RUNTIME_SUPPORTED, raw).apply()
         broadcastSettings(context)
         onLocalSettingsChanged?.invoke()
     }
-
-    @Volatile
-    var forceNoQnnSocState: Boolean = false
-
-    fun getForceNoQnnSocState(context: Context?): Boolean {
-        if (forceNoQnnSocState) return true
-        if (context == null) return forceNoQnnSocState
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        val value = prefs.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, false)
-        forceNoQnnSocState = value
-        return value
-    }
-
-    fun setForceNoQnnSocState(context: Context, enabled: Boolean) {
-        forceNoQnnSocState = enabled
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_FORCE_NO_HTP_SOC_STATE, enabled).apply()
-        broadcastSettings(context)
-        onLocalSettingsChanged?.invoke()
-    }
-
-    @Volatile
-    var debugModelFetching: Boolean = false
-
-    fun getDebugModelFetching(context: Context?): Boolean {
-        if (context == null) return debugModelFetching
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        if (!prefs.contains(KEY_DEBUG_MODEL_FETCHING)) {
-            val defaultVal = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            debugModelFetching = defaultVal
-            return defaultVal
-        }
-        val value = prefs.getBoolean(KEY_DEBUG_MODEL_FETCHING, false)
-        debugModelFetching = value
-        return value
-    }
-
-    fun setDebugModelFetching(context: Context, enabled: Boolean) {
-        debugModelFetching = enabled
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_DEBUG_MODEL_FETCHING, enabled).apply()
-        broadcastSettings(context)
-        onLocalSettingsChanged?.invoke()
-    }
-
-    @Volatile
-    var qnnUnmappedSocMode: String = ""
 
     fun getQnnUnmappedSocMode(context: Context): String {
         if (qnnUnmappedSocMode.isNotEmpty()) return qnnUnmappedSocMode
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
         val mode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
         if (mode.isNotEmpty()) {
             qnnUnmappedSocMode = mode
             return mode
         }
-        if (context.packageName != "org.francasio.sing") {
+        if (context.packageName != MODULE_PACKAGE) {
             try {
                 val uri = Uri.parse("content://org.francasio.sing.provider")
                 val bundle = context.contentResolver.call(uri, METHOD_GET_SETTINGS, null, null)
@@ -340,26 +361,13 @@ object SingSettings {
         return ""
     }
 
-    var onLocalSettingsChanged: (() -> Unit)? = null
-
     fun setQnnUnmappedSocMode(context: Context, mode: String) {
         qnnUnmappedSocMode = mode
-        val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_QNN_UNMAPPED_SOC_MODE, mode).apply()
+        context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+            .edit().putString(KEY_QNN_UNMAPPED_SOC_MODE, mode).apply()
         broadcastSettings(context)
         onLocalSettingsChanged?.invoke()
     }
-
-    const val KEY_ACTIVE_PROVIDER = "active_provider"
-    @Volatile
-    var activeProvider: String = ""
-
-    @Volatile
-    var moduleReachable: Boolean = false
-
-    @Volatile
-    var moduleVersion: String? = null
 
     fun saveHeartbeat(
         context: Context,
@@ -370,22 +378,14 @@ object SingSettings {
     ) {
         lastHeartbeatTime = timestamp
         moduleVersion = engineVersion?.takeIf { it.isNotBlank() }
-        if (manager != null) {
-            lastHeartbeatManager = manager
-        }
-        if (!activeProvider.isNullOrEmpty()) {
-            this.activeProvider = activeProvider
-        }
+        if (manager != null) lastHeartbeatManager = manager
+        if (!activeProvider.isNullOrEmpty()) this.activeProvider = activeProvider
         try {
             val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
             val editor = prefs.edit().putLong(KEY_HEARTBEAT_TIME, timestamp)
                 .putString(KEY_HEARTBEAT_ENGINE_VERSION, moduleVersion)
-            if (manager != null) {
-                editor.putString(KEY_HEARTBEAT_MANAGER, manager)
-            }
-            if (!activeProvider.isNullOrEmpty()) {
-                editor.putString(KEY_ACTIVE_PROVIDER, activeProvider)
-            }
+            if (manager != null) editor.putString(KEY_HEARTBEAT_MANAGER, manager)
+            if (!activeProvider.isNullOrEmpty()) editor.putString(KEY_ACTIVE_PROVIDER, activeProvider)
             editor.apply()
         } catch (_: Throwable) {}
     }
@@ -413,67 +413,42 @@ object SingSettings {
             val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
             prefs.getLong(KEY_HEARTBEAT_TIME, 0L)
         }
-        val isRecent = (System.currentTimeMillis() - ts) < 120_000 // 2 minutes
-        return if (isRecent) {
-            "$manager (Active)"
-        } else {
-            manager
-        }
+        return if ((System.currentTimeMillis() - ts) < 120_000) "$manager (Active)" else manager
     }
 
     fun saveLocal(context: Context, key: String, value: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(key, value).apply()
-        when (key) {
-            KEY_PRESERVE_SIDE -> preserveSide = value
-            KEY_TWO_WAY_SLIDER -> twoWaySlider = value
-            KEY_CENTER_GROUP_LYRICS -> centerGroupLyrics = value
-            KEY_BLUR_UNFOCUSED_LYRICS -> blurUnfocusedLyrics = value
-            KEY_ENGLISH_TRANSLATION_FALLBACK -> englishTranslationFallback = value
-            KEY_ECO_MODE -> ecoMode = value
-            KEY_MNN_LOW_PRECISION -> mnnLowPrecision = value
-            KEY_FORCE_CPU -> {
-                forceCpu = value
-                prefs.edit().putString(KEY_HARDWARE_TARGET, hardwareTarget).apply()
-            }
-            KEY_ALLOW_ZERO_FLOOR -> allowZeroFloor = value
-            KEY_SMOOTH_VOCAL_RAMP -> smoothVocalRamp = value
-            KEY_FORCE_SONG_ELIGIBILITY -> forceSongEligibility = value
-            KEY_MATERIAL_YOU -> materialYou = value
-            KEY_BACK_TIP_LEARNED -> backTipLearned = value
-            KEY_FORCE_UNKNOWN_QCOM_SOC_STATE -> forceUnknownQcomSocState = value
-            KEY_FORCE_NO_HTP_SOC_STATE -> forceNoQnnSocState = value
-            KEY_FORCE_HTP_FP16_SUPPORTED -> forceHtpFp16SupportedState = value
-            KEY_DEBUG_MODEL_FETCHING -> debugModelFetching = value
+        if (key == KEY_FORCE_CPU) {
+            forceCpu = value
+            prefs.edit().putString(KEY_HARDWARE_TARGET, hardwareTarget).apply()
+        } else {
+            (specsByKey[key] as? BoolSpec)?.value = value
         }
         onLocalSettingsChanged?.invoke()
     }
 
-    fun setBackTipLearned(context: Context, learned: Boolean = true) {
+    fun setBackTipLearned(context: Context, learned: Boolean = true) =
         saveLocal(context, KEY_BACK_TIP_LEARNED, learned)
-    }
 
-    fun setMaterialYou(context: Context, enabled: Boolean) {
+    fun setMaterialYou(context: Context, enabled: Boolean) =
         saveLocal(context, KEY_MATERIAL_YOU, enabled)
-    }
 
     fun saveLocalString(context: Context, key: String, value: String) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
         prefs.edit().putString(key, value).apply()
+        (specsByKey[key] as? StringSpec)?.let { it.value = it.sanitize(value) }
         when (key) {
             KEY_SELECTED_MODEL -> {
-                selectedModelId = value
                 if (value.isNotEmpty()) {
-                    val info = org.francasio.sing.util.ModelLoader.findCatalogModel(value)
-                    if (info != null) {
-                        org.francasio.sing.util.ModelLoader.saveSelectedModel(context, info)
+                    org.francasio.sing.util.ModelLoader.findCatalogModel(value)?.let {
+                        org.francasio.sing.util.ModelLoader.saveSelectedModel(context, it)
                     }
                 } else {
                     org.francasio.sing.util.ModelLoader.clearSelectedModel(context)
                 }
             }
             KEY_HARDWARE_TARGET -> {
-                hardwareTarget = value
                 prefs.edit().putBoolean(KEY_FORCE_CPU, value == TARGET_CPU).apply()
             }
         }
@@ -483,55 +458,40 @@ object SingSettings {
     fun saveLocalInt(context: Context, key: String, value: Int) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
         prefs.edit().putInt(key, value).apply()
-        when (key) {
-            KEY_THREAD_COUNT -> threadCount = value
-        }
+        (specsByKey[key] as? IntSpec)?.value = value
         onLocalSettingsChanged?.invoke()
     }
 
     fun updateHasDownloadedModels(context: Context): Boolean {
-        val has = if (context.packageName == "org.francasio.sing") {
+        val has = if (context.packageName == MODULE_PACKAGE) {
             org.francasio.sing.util.ModelDownloader.hasAnyModelDownloaded(context)
         } else {
             hasDownloadedModels
         }
         hasDownloadedModels = has
         try {
-            val prefsName = if (context.packageName == "org.francasio.sing") PREFS_MODULE else PREFS_CACHE
-            context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_HAS_DOWNLOADED_MODELS, has).apply()
         } catch (_: Throwable) {}
         return has
     }
 
+    fun writeToBundle(bundle: Bundle, hasModels: Boolean = hasDownloadedModels) {
+        for (spec in specs) {
+            if (spec.synced) spec.writeBundle(bundle)
+        }
+        bundle.putBoolean(KEY_HAS_DOWNLOADED_MODELS, hasModels)
+        bundle.putBoolean(KEY_FORCE_CPU, forceCpu)
+    }
+
     fun createSettingsUpdateIntent(context: Context, targetPackage: String? = null): Intent {
         val modelInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(selectedModelId)
-        val hasModels = hasDownloadedModels
         return Intent(ACTION_SETTINGS_UPDATE).apply {
-            if (targetPackage != null) {
-                setPackage(targetPackage)
+            if (targetPackage != null) setPackage(targetPackage) else setPackage("com.apple.android.music")
+            for (spec in specs) {
+                if (spec.synced) spec.writeIntent(this)
             }
-            putExtra(KEY_HAS_DOWNLOADED_MODELS, hasModels)
-            putExtra(KEY_PRESERVE_SIDE, preserveSide)
-            putExtra(KEY_TWO_WAY_SLIDER, twoWaySlider)
-            putExtra(KEY_CENTER_GROUP_LYRICS, centerGroupLyrics)
-            putExtra(KEY_BLUR_UNFOCUSED_LYRICS, blurUnfocusedLyrics)
-            putExtra(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
-            putExtra(KEY_THREAD_COUNT, threadCount)
-            putExtra(KEY_ECO_MODE, ecoMode)
-            putExtra(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
-            putExtra(KEY_HARDWARE_TARGET, hardwareTarget)
             putExtra(KEY_FORCE_CPU, forceCpu)
-            putExtra(KEY_SELECTED_MODEL, selectedModelId)
-            putExtra(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
-            putExtra(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
-            putExtra(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
-            putExtra(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
-            putExtra(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
-            putExtra(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
-            putExtra(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
-            putExtra(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
-            putExtra(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
             putExtra("module_apk_path", context.applicationInfo.sourceDir)
             if (modelInfo != null) {
                 putExtra("model_target_stem", modelInfo.targetStem)
@@ -555,7 +515,7 @@ object SingSettings {
 
     fun broadcastSettings(context: Context) {
         try {
-            if (context.packageName == "org.francasio.sing") {
+            if (context.packageName == MODULE_PACKAGE) {
                 updateHasDownloadedModels(context)
             }
             val baseUri = Uri.parse("content://org.francasio.sing.provider/")
@@ -567,83 +527,48 @@ object SingSettings {
                 )
             } catch (_: Throwable) {}
 
-            val intent = createSettingsUpdateIntent(context)
-            context.sendBroadcast(intent)
+            context.sendBroadcast(createSettingsUpdateIntent(context))
             val modelInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(selectedModelId)
-            Log.i(TAG, "Broadcasted settings: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, centerGroupLyrics=$centerGroupLyrics, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId (${modelInfo?.fileName ?: "catalog entry not found"}), allowZeroFloor=$allowZeroFloor, forceSongEligibility=$forceSongEligibility")
+            Log.i(TAG, "Broadcasted settings: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, centerGroupLyrics=$centerGroupLyrics, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId (${modelInfo?.fileName ?: "catalog entry not found"}), allowZeroFloor=$allowZeroFloor, smoothVocalRamp=$smoothVocalRamp, forceSongEligibility=$forceSongEligibility")
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to broadcast settings: ${t.message}")
         }
     }
-
-    private val asyncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     fun syncSettingsFromProviderDirect(context: Context): Boolean {
         try {
             val uri = Uri.parse("content://org.francasio.sing.provider")
             val bundle = context.contentResolver.call(uri, METHOD_GET_SETTINGS, null, null)
             if (bundle != null) {
-                hasDownloadedModels = bundle.getBoolean(KEY_HAS_DOWNLOADED_MODELS, hasDownloadedModels)
-                preserveSide = bundle.getBoolean(KEY_PRESERVE_SIDE, preserveSide)
-                twoWaySlider = bundle.getBoolean(KEY_TWO_WAY_SLIDER, twoWaySlider)
-                centerGroupLyrics = bundle.getBoolean(KEY_CENTER_GROUP_LYRICS, centerGroupLyrics)
-                blurUnfocusedLyrics = bundle.getBoolean(KEY_BLUR_UNFOCUSED_LYRICS, blurUnfocusedLyrics)
-                englishTranslationFallback = bundle.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
-                threadCount = bundle.getInt(KEY_THREAD_COUNT, threadCount)
-                ecoMode = bundle.getBoolean(KEY_ECO_MODE, ecoMode)
-                mnnLowPrecision = bundle.getBoolean(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
-                val providerTarget = bundle.getString(KEY_HARDWARE_TARGET)
-                hardwareTarget = providerTarget ?: if (bundle.getBoolean(KEY_FORCE_CPU, forceCpu)) TARGET_CPU else TARGET_NPU
-                selectedModelId = sanitizeModelId(bundle.getString(KEY_SELECTED_MODEL, selectedModelId))
+                for (spec in specs) {
+                    if (spec.synced) spec.readBundle(bundle)
+                }
+                hardwareTarget = bundle.getString(KEY_HARDWARE_TARGET)
+                    ?: if (bundle.getBoolean(KEY_FORCE_CPU, forceCpu)) TARGET_CPU else TARGET_NPU
+
                 bundle.getString("selected_model_json")?.let { json ->
                     org.francasio.sing.util.ModelLoader.registerSelectedModelJson(json)?.let { info ->
                         if (info.id == selectedModelId) org.francasio.sing.util.ModelLoader.saveSelectedModel(context, info)
                     }
                 }
-                allowZeroFloor = bundle.getBoolean(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
-                smoothVocalRamp = bundle.getBoolean(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
-                forceSongEligibility = bundle.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
-                qnnUnmappedSocMode = bundle.getString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
-                forceUnknownQcomSocState = bundle.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
-                forceNoQnnSocState = bundle.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
-                forceHtpFp16SupportedState = bundle.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
-                htpFp16RuntimeSupported = bundle.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
-                debugModelFetching = bundle.getBoolean(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
 
-                val apkPath = bundle.getString("module_apk_path")
-                if (!apkPath.isNullOrBlank() && java.io.File(apkPath).exists()) {
-                    resolvedModulePath = apkPath
-                    Log.i(TAG, "Updated resolvedModulePath from provider: $apkPath")
+                bundle.getString("module_apk_path")?.let { apkPath ->
+                    if (apkPath.isNotBlank() && java.io.File(apkPath).exists()) {
+                        resolvedModulePath = apkPath
+                        Log.i(TAG, "Updated resolvedModulePath from provider: $apkPath")
+                    }
                 }
 
                 try {
-                    val prefs = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-                    prefs.edit()
-                        .putBoolean(KEY_HAS_DOWNLOADED_MODELS, hasDownloadedModels)
-                        .putBoolean(KEY_PRESERVE_SIDE, preserveSide)
-                        .putBoolean(KEY_TWO_WAY_SLIDER, twoWaySlider)
-                        .putBoolean(KEY_CENTER_GROUP_LYRICS, centerGroupLyrics)
-                        .putBoolean(KEY_BLUR_UNFOCUSED_LYRICS, blurUnfocusedLyrics)
-                        .putBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
-                        .putInt(KEY_THREAD_COUNT, threadCount)
-                        .putBoolean(KEY_ECO_MODE, ecoMode)
-                        .putBoolean(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
-                        .putString(KEY_HARDWARE_TARGET, hardwareTarget)
-                        .putBoolean(KEY_FORCE_CPU, forceCpu)
-                        .putString(KEY_SELECTED_MODEL, selectedModelId)
-                        .putBoolean(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
-                        .putBoolean(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
-                        .putBoolean(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
-                        .putString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
-                        .putBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
-                        .putBoolean(KEY_FORCE_NO_HTP_SOC_STATE, forceNoQnnSocState)
-                        .putBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, forceHtpFp16SupportedState)
-                        .putString(KEY_HTP_FP16_RUNTIME_SUPPORTED, htpFp16RuntimeSupported)
-                        .putBoolean(KEY_DEBUG_MODEL_FETCHING, debugModelFetching)
-                        .apply()
+                    val editor = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
+                    for (spec in specs) {
+                        if (spec.synced) spec.writePrefs(editor)
+                    }
+                    editor.putBoolean(KEY_FORCE_CPU, forceCpu)
+                    editor.apply()
                 } catch (_: Throwable) {}
 
-                Log.i(TAG, "Synced settings from provider: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId, allowZeroFloor=$allowZeroFloor, forceSongEligibility=$forceSongEligibility")
+                Log.i(TAG, "Synced settings from provider: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId, allowZeroFloor=$allowZeroFloor, smoothVocalRamp=$smoothVocalRamp, forceSongEligibility=$forceSongEligibility")
                 moduleReachable = true
                 settingsSyncRetryCount = 0
                 return true
@@ -662,7 +587,7 @@ object SingSettings {
             } else if (settingsSyncRetryCount < 3) {
                 settingsSyncRetryCount++
                 try {
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    android.os.Handler(Looper.getMainLooper()).postDelayed({
                         syncSettingsFromProvider(context)
                     }, 2500L * settingsSyncRetryCount)
                 } catch (_: Throwable) {}
@@ -677,12 +602,8 @@ object SingSettings {
                 val extras = Bundle().apply {
                     putLong("timestamp", System.currentTimeMillis())
                     putString("engine_version", ENGINE_VERSION)
-                    if (managerInfo != null) {
-                        putString("manager_info", managerInfo)
-                    }
-                    if (activeProvider != null) {
-                        putString("active_provider", activeProvider)
-                    }
+                    if (managerInfo != null) putString("manager_info", managerInfo)
+                    if (activeProvider != null) putString("active_provider", activeProvider)
                 }
                 context.contentResolver.call(uri, METHOD_HEARTBEAT, null, extras)
                 Log.i(TAG, "Sent heartbeat to org.francasio.sing.provider (activeProvider=$activeProvider)")
@@ -692,27 +613,20 @@ object SingSettings {
 
             try {
                 val req = Intent(ACTION_REQUEST_SETTINGS).apply {
-                    setPackage("org.francasio.sing")
+                    setPackage(MODULE_PACKAGE)
                     putExtra("timestamp", System.currentTimeMillis())
                     putExtra("engine_version", ENGINE_VERSION)
                     putExtra("caller_package", context.packageName)
-                    if (managerInfo != null) {
-                        putExtra("manager_info", managerInfo)
-                    }
-                    if (activeProvider != null) {
-                        putExtra("active_provider", activeProvider)
-                    }
+                    if (managerInfo != null) putExtra("manager_info", managerInfo)
+                    if (activeProvider != null) putExtra("active_provider", activeProvider)
                 }
                 context.sendBroadcast(req)
-                Log.i(TAG, "Sent ACTION_REQUEST_SETTINGS broadcast to org.francasio.sing")
+                Log.i(TAG, "Sent ACTION_REQUEST_SETTINGS broadcast to $MODULE_PACKAGE")
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed to send ACTION_REQUEST_SETTINGS broadcast: ${t.message}")
             }
         }
     }
-
-    private var onChangeCallback: (() -> Unit)? = null
-    private var settingsSyncRetryCount = 0
 
     private fun handleSettingsUpdate(ctx: Context) {
         // A package-targeted broadcast is not authenticated. Ignore its payload
@@ -724,48 +638,22 @@ object SingSettings {
 
     // Called by SingAudioProcessor (inside Apple Music process)
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
-    fun initInAppleMusic(context: Context, managerInfo: String? = null, onChange: () -> Unit) {
-        onChangeCallback = onChange
-        // Send initial heartbeat
-        sendHeartbeat(context, managerInfo)
+    fun initInAppleMusic(context: Context, managerInfo: String? = null, onChanged: () -> Unit) {
+        onChangeCallback = onChanged
 
-        // 1. Read cached settings immediately
         try {
-            val prefs = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-            hasDownloadedModels = prefs.getBoolean(KEY_HAS_DOWNLOADED_MODELS, false)
-            preserveSide = prefs.getBoolean(KEY_PRESERVE_SIDE, false)
-            twoWaySlider = prefs.getBoolean(KEY_TWO_WAY_SLIDER, false)
-            centerGroupLyrics = prefs.getBoolean(KEY_CENTER_GROUP_LYRICS, true)
-            blurUnfocusedLyrics = prefs.getBoolean(KEY_BLUR_UNFOCUSED_LYRICS, true)
-            englishTranslationFallback = prefs.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
-            threadCount = prefs.getInt(KEY_THREAD_COUNT, 4)
-            ecoMode = prefs.getBoolean(KEY_ECO_MODE, true)
-            mnnLowPrecision = prefs.getBoolean(KEY_MNN_LOW_PRECISION, true)
-            val cachedTarget = prefs.getString(KEY_HARDWARE_TARGET, null)
-            hardwareTarget = cachedTarget ?: if (prefs.getBoolean(KEY_FORCE_CPU, false)) TARGET_CPU else TARGET_NPU
-            selectedModelId = sanitizeModelId(prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID))
-            allowZeroFloor = prefs.getBoolean(KEY_ALLOW_ZERO_FLOOR, false)
-            smoothVocalRamp = prefs.getBoolean(KEY_SMOOTH_VOCAL_RAMP, true)
-            forceSongEligibility = prefs.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, false)
-            qnnUnmappedSocMode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
-            forceUnknownQcomSocState = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)
-            forceNoQnnSocState = prefs.getBoolean(KEY_FORCE_NO_HTP_SOC_STATE, false)
-            forceHtpFp16SupportedState = prefs.getBoolean(KEY_FORCE_HTP_FP16_SUPPORTED, false)
-            htpFp16RuntimeSupported = prefs.getString(KEY_HTP_FP16_RUNTIME_SUPPORTED, "") ?: ""
-            debugModelFetching = prefs.getBoolean(KEY_DEBUG_MODEL_FETCHING, false)
-            Log.i(TAG, "Loaded cached settings: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId, allowZeroFloor=$allowZeroFloor, forceSongEligibility=$forceSongEligibility")
+            loadCached(context)
+            Log.i(TAG, "Loaded cached settings: preserveSide=$preserveSide, twoWaySlider=$twoWaySlider, threads=$threadCount, ecoMode=$ecoMode, target=$hardwareTarget (forceCpu=$forceCpu), model=$selectedModelId, allowZeroFloor=$allowZeroFloor, smoothVocalRamp=$smoothVocalRamp, forceSongEligibility=$forceSongEligibility")
         } catch (t: Throwable) {
             Log.w(TAG, "Could not load cached settings: ${t.message}")
         }
 
-        // 2. Query provider synchronously if already in background thread, or asynchronously if on main thread
         if (Looper.myLooper() != Looper.getMainLooper()) {
             syncSettingsFromProviderDirect(context)
         } else {
             syncSettingsFromProvider(context)
         }
 
-        // 3. Register dynamic receiver for live setting updates (offloaded via goAsync to avoid blocking UI)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action == ACTION_SETTINGS_UPDATE) {
@@ -797,16 +685,13 @@ object SingSettings {
             Log.w(TAG, "Failed to register settings BroadcastReceiver: ${t.message}")
         }
 
-        // 4. Request current settings from module
         try {
             val req = Intent(ACTION_REQUEST_SETTINGS).apply {
-                setPackage("org.francasio.sing")
-                if (managerInfo != null) {
-                    putExtra("manager_info", managerInfo)
-                }
+                setPackage(MODULE_PACKAGE)
+                if (managerInfo != null) putExtra("manager_info", managerInfo)
             }
             context.sendBroadcast(req)
-            Log.i(TAG, "Sent REQUEST_SETTINGS to org.francasio.sing")
+            Log.i(TAG, "Sent REQUEST_SETTINGS to $MODULE_PACKAGE")
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to send REQUEST_SETTINGS: ${t.message}")
         }

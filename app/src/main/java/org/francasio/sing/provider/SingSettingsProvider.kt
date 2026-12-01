@@ -35,27 +35,7 @@ class SingSettingsProvider : ContentProvider() {
                 SingSettings.loadLocal(ctx)
                 val hasModels = SingSettings.updateHasDownloadedModels(ctx)
                 Bundle().apply {
-                    putBoolean(SingSettings.KEY_HAS_DOWNLOADED_MODELS, hasModels)
-                    putBoolean(SingSettings.KEY_PRESERVE_SIDE, SingSettings.preserveSide)
-                    putBoolean(SingSettings.KEY_TWO_WAY_SLIDER, SingSettings.twoWaySlider)
-                    putBoolean(SingSettings.KEY_CENTER_GROUP_LYRICS, SingSettings.centerGroupLyrics)
-                    putBoolean(SingSettings.KEY_BLUR_UNFOCUSED_LYRICS, SingSettings.blurUnfocusedLyrics)
-                    putBoolean(SingSettings.KEY_ENGLISH_TRANSLATION_FALLBACK, SingSettings.englishTranslationFallback)
-                    putInt(SingSettings.KEY_THREAD_COUNT, SingSettings.threadCount)
-                    putBoolean(SingSettings.KEY_ECO_MODE, SingSettings.ecoMode)
-                    putBoolean(SingSettings.KEY_MNN_LOW_PRECISION, SingSettings.mnnLowPrecision)
-                    putString(SingSettings.KEY_HARDWARE_TARGET, SingSettings.hardwareTarget)
-                    putBoolean(SingSettings.KEY_FORCE_CPU, SingSettings.forceCpu)
-                    putString(SingSettings.KEY_SELECTED_MODEL, SingSettings.selectedModelId)
-                    putBoolean(SingSettings.KEY_ALLOW_ZERO_FLOOR, SingSettings.allowZeroFloor)
-                    putBoolean(SingSettings.KEY_SMOOTH_VOCAL_RAMP, SingSettings.smoothVocalRamp)
-                    putBoolean(SingSettings.KEY_FORCE_SONG_ELIGIBILITY, SingSettings.forceSongEligibility)
-                    putString(SingSettings.KEY_QNN_UNMAPPED_SOC_MODE, SingSettings.qnnUnmappedSocMode)
-                    putBoolean(SingSettings.KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, SingSettings.forceUnknownQcomSocState)
-                    putBoolean(SingSettings.KEY_FORCE_NO_HTP_SOC_STATE, SingSettings.forceNoQnnSocState)
-                    putBoolean(SingSettings.KEY_FORCE_HTP_FP16_SUPPORTED, SingSettings.forceHtpFp16SupportedState)
-                    putString(SingSettings.KEY_HTP_FP16_RUNTIME_SUPPORTED, SingSettings.htpFp16RuntimeSupported)
-                    putBoolean(SingSettings.KEY_DEBUG_MODEL_FETCHING, SingSettings.debugModelFetching)
+                    SingSettings.writeToBundle(this, hasModels)
                     // Expose the module APK path over the provider so the host
                     // process can resolve native libs without relying on the
                     // (fragile) broadcast reply.
