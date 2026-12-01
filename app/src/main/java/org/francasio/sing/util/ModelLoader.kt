@@ -728,6 +728,7 @@ object ModelLoader {
         private set
     internal var currentRuntimeVariant: OnnxRuntimeVariant? = null
         private set
+    private var currentMnnLowPrecision: Boolean = true
 
     val isFallbackActive: Boolean
         get() {
@@ -783,6 +784,7 @@ object ModelLoader {
 
         val qnnMode = SingSettings.getQnnUnmappedSocMode(context)
         val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
+        val mnnLowPrecision = SingSettings.mnnLowPrecision
 
         val cachedBackend = currentBackend
         // A CPU fallback is a completed initialization for this request too.
@@ -793,7 +795,8 @@ object ModelLoader {
             currentTarget == hardwareTarget &&
             currentModelId == modelInfo.id &&
             currentQnnMode == qnnMode &&
-            currentRuntimeVariant == runtimeVariant
+            currentRuntimeVariant == runtimeVariant &&
+            (modelInfo.engine != SingSettings.ENGINE_MNN || currentMnnLowPrecision == mnnLowPrecision)
         ) {
             return cachedBackend
         }
@@ -804,7 +807,8 @@ object ModelLoader {
                 currentTarget == hardwareTarget &&
                 currentModelId == modelInfo.id &&
                 currentQnnMode == qnnMode &&
-                currentRuntimeVariant == runtimeVariant
+                currentRuntimeVariant == runtimeVariant &&
+                (modelInfo.engine != SingSettings.ENGINE_MNN || currentMnnLowPrecision == mnnLowPrecision)
             ) {
                 return currentBackend!!
             }
@@ -832,7 +836,13 @@ object ModelLoader {
                         Log.w(TAG, "Could not preload vendor/QNN native libraries for MNN: ${t.message}")
                     }
                 }
-                val mnn = MnnInferenceBackend(modelFile, targetThreads, hardwareTarget, modelInfo)
+                val mnn = MnnInferenceBackend(
+                    modelFile = modelFile,
+                    threads = targetThreads,
+                    target = hardwareTarget,
+                    modelInfo = modelInfo,
+                    lowPrecision = mnnLowPrecision
+                )
                 activeProviderShort = mnn.shortProviderName
                 activeProviderName = mnn.providerName
                 mnn
@@ -857,6 +867,7 @@ object ModelLoader {
             currentModelId = modelInfo.id
             currentQnnMode = qnnMode
             currentRuntimeVariant = runtimeVariant
+            currentMnnLowPrecision = mnnLowPrecision
 
             if (oldBackend != null && oldBackend !== backend) {
                 sessionCloser.schedule({

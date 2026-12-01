@@ -73,6 +73,7 @@ fun MainScreen(
     centerGroupLyrics: Boolean,
     englishTranslationFallback: Boolean,
     ecoMode: Boolean,
+    mnnLowPrecision: Boolean,
     hardwareTarget: String,
     selectedModelId: String,
     threadCount: Int,
@@ -85,6 +86,7 @@ fun MainScreen(
     onCenterGroupLyricsChange: (Boolean) -> Unit,
     onEnglishTranslationFallbackChange: (Boolean) -> Unit,
     onEcoModeChange: (Boolean) -> Unit,
+    onMnnLowPrecisionChange: (Boolean) -> Unit,
     onHardwareTargetChange: (String) -> Unit,
     onThreadCountChange: (Int) -> Unit,
     onRunBenchmark: () -> Unit,
@@ -109,7 +111,11 @@ fun MainScreen(
             if (hardwareTarget != SingSettings.TARGET_CPU) {
                 onHardwareTargetChange(SingSettings.TARGET_CPU)
             }
-        } else if (isOnnxModel && hardwareTarget != SingSettings.TARGET_NPU && hardwareTarget != SingSettings.TARGET_CPU) {
+        } else if (isOnnxModel &&
+            hardwareTarget != SingSettings.TARGET_NPU &&
+            hardwareTarget != SingSettings.TARGET_GPU &&
+            hardwareTarget != SingSettings.TARGET_CPU
+        ) {
             onHardwareTargetChange(SingSettings.TARGET_NPU)
         }
     }
@@ -198,11 +204,13 @@ fun MainScreen(
                 // 4. Performance & Hardware Section
                 PerformanceSettingsCard(
                     ecoMode = ecoMode,
+                    mnnLowPrecision = mnnLowPrecision,
                     hardwareTarget = hardwareTarget,
                     isOnnxModel = isOnnxModel,
                     isViNNetModel = isViNNetModel,
                     threadCount = threadCount,
                     onEcoModeChange = onEcoModeChange,
+                    onMnnLowPrecisionChange = onMnnLowPrecisionChange,
                     onHardwareTargetChange = onHardwareTargetChange,
                     onThreadCountChange = onThreadCountChange
                 )
@@ -216,6 +224,7 @@ fun MainScreen(
                     isOnnxModel = isOnnxModel,
                     currentModel = currentModel,
                     hardwareTarget = hardwareTarget,
+                    mnnLowPrecision = mnnLowPrecision,
                     isViNNetModel = isViNNetModel,
                     activeProvider = activeProvider,
                     onRunBenchmark = onRunBenchmark
@@ -250,6 +259,7 @@ fun MainScreenPreview() {
             centerGroupLyrics = true,
             englishTranslationFallback = true,
             ecoMode = true,
+            mnnLowPrecision = true,
             hardwareTarget = SingSettings.TARGET_NPU,
             selectedModelId = "uvr_mdxnet_fp16",
             threadCount = 4,
@@ -273,6 +283,7 @@ fun MainScreenPreview() {
             onCenterGroupLyricsChange = {},
             onEnglishTranslationFallbackChange = {},
             onEcoModeChange = {},
+            onMnnLowPrecisionChange = {},
             onHardwareTargetChange = {},
             onThreadCountChange = {},
             onRunBenchmark = {}

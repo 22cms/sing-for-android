@@ -69,6 +69,9 @@
     <string name="setting_eco_mode_title">Allow thermal pacing</string>
     <string name="setting_eco_mode_desc">Pauses neural worker when audio buffer is comfortably ahead. Might help reducing CPU load and thermals.</string>
 
+    <string name="setting_mnn_low_precision_title">Low Precision</string>
+    <string name="setting_mnn_low_precision_desc">Executes all compute at 16-bit. Doubles processing speed at the cost of audio fidelity.</string>
+
     <string name="setting_force_cpu_title">Force CPU inference</string>
     <string name="setting_force_cpu_desc">Disables GPU/NPU hardware acceleration and forces multi-threaded XNNPACK on CPU.</string>
     <string name="setting_hardware_target_title">Hardware target</string>

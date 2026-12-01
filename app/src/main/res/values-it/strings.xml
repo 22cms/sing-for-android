@@ -49,6 +49,8 @@
     <string name="desc_force_song_eligibility">Ignora le restrizioni lato server e la mancanza di testi sincronizzati per consentire Sing su tutti i brani.</string>
     <string name="setting_eco_mode_title">Prendi pause di raffreddamento</string>
     <string name="setting_eco_mode_desc" formatted="false">Mette in pausa il processore neurale quando il buffer audio è sufficientemente in anticipo. Potrebbe aiutare a ridurre il carico sulla CPU e le temperature.</string>
+    <string name="setting_mnn_low_precision_title">Bassa precisione</string>
+    <string name="setting_mnn_low_precision_desc" formatted="false">Esegue tutti i calcoli a 16-bit. Raddoppia la velocità di elaborazione a scapito della fedeltà audio.</string>
     <string name="setting_force_cpu_title">Forza inferenza su CPU</string>
     <string name="setting_force_cpu_desc">Disabilita l\'accelerazione hardware GPU/NPU e forza XNNPACK multi-thread sulla CPU.</string>
     <string name="setting_hardware_target_title">Acceleratore hardware</string>

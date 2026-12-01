@@ -232,6 +232,7 @@ fun SettingHardwareTargetRow(
         if (isOnnx) {
             listOf(
                 SingSettings.TARGET_NPU,
+                SingSettings.TARGET_GPU,
                 SingSettings.TARGET_CPU
             )
         } else {

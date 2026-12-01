@@ -39,7 +39,7 @@ plugins {
 }
 
 // Mark this release as minor: suppresses the update pop-up while preserving other update mechanisms.
-var isMinorUpdate = true
+var isMinorUpdate = false
 
 android {
     namespace = "org.francasio.sing"
@@ -52,7 +52,7 @@ android {
         minSdk = 30
         targetSdk = 34
         versionCode = 4
-        versionName = "1.2.1"
+        versionName = "1.3"
         testInstrumentationRunner = "org.francasio.sing.AudioRegressionInstrumentation"
 
         ndk {

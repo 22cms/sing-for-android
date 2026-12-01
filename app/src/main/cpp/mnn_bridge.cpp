@@ -113,7 +113,7 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
-    JNIEnv* env, jobject thiz, jstring jpath, jstring jcachePrefix, jint threads, jint backendPref, jboolean isFp32) {
+    JNIEnv* env, jobject thiz, jstring jpath, jstring jcachePrefix, jint threads, jint backendPref, jboolean lowPrecision) {
     const char* path = env->GetStringUTFChars(jpath, nullptr);
     std::string modelPath = path ? path : "";
     env->ReleaseStringUTFChars(jpath, path);
@@ -130,8 +130,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
     h->interp = MNN::Interpreter::createFromFile(modelPath.c_str());
     if (!h->interp) { delete h; return 0; }
     h->threads = threads > 0 ? threads : 4;
-    MNN::BackendConfig::PrecisionMode targetPrecision = isFp32 ?
-        MNN::BackendConfig::Precision_Normal : MNN::BackendConfig::Precision_Low;
+    MNN::BackendConfig::PrecisionMode targetPrecision = lowPrecision ?
+        MNN::BackendConfig::Precision_Low : MNN::BackendConfig::Precision_Normal;
 
     // Ensure ADSP_LIBRARY_PATH is populated for Qualcomm DSP / Hexagon HTP
     const char* activeQnnDir = nullptr;

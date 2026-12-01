@@ -43,6 +43,7 @@ add_library(sing_dsp SHARED
     jni_bridge.cpp
     vinet_jni.cpp
     fastrpc_jni.cpp
+    ort_plugin_bridge.cpp
     ${MNN_BRIDGE}
 )
 

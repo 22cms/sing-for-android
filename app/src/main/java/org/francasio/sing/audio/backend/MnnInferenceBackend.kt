@@ -11,7 +11,7 @@ internal object MnnCachePaths {
     fun buildPrefix(
         modelFile: File,
         modelId: String,
-        isFp32: Boolean,
+        lowPrecision: Boolean,
         buildFingerprint: String = Build.FINGERPRINT ?: ""
     ): String {
         val parent = modelFile.parentFile ?: modelFile.absoluteFile.parentFile ?: return ""
@@ -21,7 +21,7 @@ internal object MnnCachePaths {
             modelId,
             modelFile.length().toString(),
             modelFile.lastModified().toString(),
-            isFp32.toString(),
+            lowPrecision.toString(),
             buildFingerprint
         ).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256").digest(keyInput.toByteArray(Charsets.UTF_8))
@@ -42,7 +42,8 @@ class MnnInferenceBackend(
     threads: Int,
     val target: String,
     override val modelInfo: ModelLoader.ModelInfo,
-    backendPreference: Int = targetToPreference(target)
+    backendPreference: Int = targetToPreference(target),
+    lowPrecision: Boolean = SingSettings.mnnLowPrecision
 ) : InferenceBackend {
 
     companion object {
@@ -76,10 +77,9 @@ class MnnInferenceBackend(
 
     init {
         val pref = if (backendPreference != BACKEND_AUTO) backendPreference else currentBackendPreference
-        val isFp32 = modelInfo.precision.equals("FP32", ignoreCase = true) || modelFile.name.contains("fp32", ignoreCase = true)
-        val cachePrefix = MnnCachePaths.buildPrefix(modelFile, modelInfo.id, isFp32)
-        Log.i(TAG, "Initializing MNN backend (${modelFile.name}, threads=$threads, target=$target, pref=$pref, isFp32=$isFp32)...")
-        handle = nativeCreate(modelFile.absolutePath, cachePrefix, threads, pref, isFp32)
+        val cachePrefix = MnnCachePaths.buildPrefix(modelFile, modelInfo.id, lowPrecision)
+        Log.i(TAG, "Initializing MNN backend (${modelFile.name}, threads=$threads, target=$target, pref=$pref, lowPrecision=$lowPrecision)...")
+        handle = nativeCreate(modelFile.absolutePath, cachePrefix, threads, pref, lowPrecision)
         if (handle == 0L) throw IllegalStateException("MNN failed to load ${modelFile.absolutePath}")
         val backend = nativeBackendName(handle)
         val isHardware = backend != "CPU" && !backend.startsWith("CPU")
@@ -111,7 +111,7 @@ class MnnInferenceBackend(
         if (h != 0L) nativeDestroy(h)
     }
 
-    private external fun nativeCreate(path: String, cachePrefix: String, threads: Int, backendPref: Int, isFp32: Boolean): Long
+    private external fun nativeCreate(path: String, cachePrefix: String, threads: Int, backendPref: Int, lowPrecision: Boolean): Long
     private external fun nativeBackendName(handle: Long): String
     private external fun nativeRun(handle: Long, input: FloatArray, output: FloatArray): Boolean
     private external fun nativeDestroy(handle: Long)

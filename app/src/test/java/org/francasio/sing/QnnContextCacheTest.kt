@@ -154,7 +154,7 @@ class QnnContextCacheTest {
         val prefix1 = MnnCachePaths.buildPrefix(
             modelFile = model,
             modelId = "mdx_mnn",
-            isFp32 = false,
+            lowPrecision = true,
             buildFingerprint = "fp1"
         )
         val staleFile = File("${prefix1}_opencl.mnnc").apply { writeBytes(byteArrayOf(1, 2, 3)) }
@@ -162,8 +162,8 @@ class QnnContextCacheTest {
         val prefix2 = MnnCachePaths.buildPrefix(
             modelFile = model,
             modelId = "mdx_mnn",
-            isFp32 = false,
-            buildFingerprint = "fp2"
+            lowPrecision = false,
+            buildFingerprint = "fp1"
         )
         assertNotEquals(prefix1, prefix2)
         assertFalse(staleFile.exists())

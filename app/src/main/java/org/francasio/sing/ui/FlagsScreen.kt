@@ -103,6 +103,18 @@ fun FlagsScreen(
                 GroupedSection(title = stringResource(id = R.string.flag_section)) {
                     item {
                         FlagSwitchRow(
+                            title = stringResource(id = R.string.flag_debug_model_fetching_title),
+                            codeName = SingSettings.KEY_DEBUG_MODEL_FETCHING,
+                            description = stringResource(id = R.string.flag_debug_model_fetching_desc),
+                            checked = debugModelFetching,
+                            onCheckedChange = { isChecked ->
+                                debugModelFetching = isChecked
+                                SingSettings.setDebugModelFetching(context, isChecked)
+                            }
+                        )
+                    }
+                    item {
+                        FlagSwitchRow(
                             title = stringResource(id = R.string.flag_force_no_qnn_soc_title),
                             codeName = SingSettings.KEY_FORCE_NO_HTP_SOC_STATE,
                             description = stringResource(id = R.string.flag_force_no_qnn_soc_desc),
@@ -134,18 +146,6 @@ fun FlagsScreen(
                             onCheckedChange = { isChecked ->
                                 forceHtpFp16 = isChecked
                                 SingSettings.setForceHtpFp16SupportedState(context, isChecked)
-                            }
-                        )
-                    }
-                    item {
-                        FlagSwitchRow(
-                            title = stringResource(id = R.string.flag_debug_model_fetching_title),
-                            codeName = SingSettings.KEY_DEBUG_MODEL_FETCHING,
-                            description = stringResource(id = R.string.flag_debug_model_fetching_desc),
-                            checked = debugModelFetching,
-                            onCheckedChange = { isChecked ->
-                                debugModelFetching = isChecked
-                                SingSettings.setDebugModelFetching(context, isChecked)
                             }
                         )
                     }

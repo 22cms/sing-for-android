@@ -25,6 +25,7 @@ class SettingsValidationTest {
         assertFalse(SettingsValidation.isValidSetting(SingSettings.KEY_SELECTED_MODEL, "../x"))
         assertTrue(SettingsValidation.isValidSetting(SingSettings.KEY_THREAD_COUNT, 4))
         assertTrue(SettingsValidation.isValidSetting(SingSettings.KEY_ECO_MODE, false))
+        assertTrue(SettingsValidation.isValidSetting(SingSettings.KEY_MNN_LOW_PRECISION, false))
         assertTrue(SettingsValidation.isValidSetting(SingSettings.KEY_SELECTED_MODEL, ""))
     }
 }

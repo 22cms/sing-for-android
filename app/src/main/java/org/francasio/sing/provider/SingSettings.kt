@@ -22,6 +22,7 @@ object SingSettings {
     const val KEY_ENGLISH_TRANSLATION_FALLBACK = "english_translation_fallback"
     const val KEY_THREAD_COUNT = "thread_count"
     const val KEY_ECO_MODE = "eco_mode"
+    const val KEY_MNN_LOW_PRECISION = "mnn_low_precision"
     const val KEY_HARDWARE_TARGET = "hardware_target"
     const val KEY_FORCE_CPU = "force_cpu"
     const val KEY_SELECTED_MODEL = "selected_model"
@@ -110,6 +111,9 @@ object SingSettings {
     var ecoMode: Boolean = true
 
     @Volatile
+    var mnnLowPrecision: Boolean = true
+
+    @Volatile
     var hardwareTarget: String = TARGET_NPU
 
     var forceCpu: Boolean
@@ -155,6 +159,7 @@ object SingSettings {
         englishTranslationFallback = prefs.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
         threadCount = prefs.getInt(KEY_THREAD_COUNT, 4)
         ecoMode = prefs.getBoolean(KEY_ECO_MODE, true)
+        mnnLowPrecision = prefs.getBoolean(KEY_MNN_LOW_PRECISION, true)
         val savedTarget = prefs.getString(KEY_HARDWARE_TARGET, null)
         hardwareTarget = savedTarget ?: if (prefs.getBoolean(KEY_FORCE_CPU, false)) TARGET_CPU else TARGET_NPU
         selectedModelId = sanitizeModelId(prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID))
@@ -421,6 +426,7 @@ object SingSettings {
             KEY_BLUR_UNFOCUSED_LYRICS -> blurUnfocusedLyrics = value
             KEY_ENGLISH_TRANSLATION_FALLBACK -> englishTranslationFallback = value
             KEY_ECO_MODE -> ecoMode = value
+            KEY_MNN_LOW_PRECISION -> mnnLowPrecision = value
             KEY_FORCE_CPU -> {
                 forceCpu = value
                 prefs.edit().putString(KEY_HARDWARE_TARGET, hardwareTarget).apply()
@@ -507,6 +513,7 @@ object SingSettings {
             putExtra(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
             putExtra(KEY_THREAD_COUNT, threadCount)
             putExtra(KEY_ECO_MODE, ecoMode)
+            putExtra(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
             putExtra(KEY_HARDWARE_TARGET, hardwareTarget)
             putExtra(KEY_FORCE_CPU, forceCpu)
             putExtra(KEY_SELECTED_MODEL, selectedModelId)
@@ -577,6 +584,7 @@ object SingSettings {
                 englishTranslationFallback = bundle.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
                 threadCount = bundle.getInt(KEY_THREAD_COUNT, threadCount)
                 ecoMode = bundle.getBoolean(KEY_ECO_MODE, ecoMode)
+                mnnLowPrecision = bundle.getBoolean(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
                 val providerTarget = bundle.getString(KEY_HARDWARE_TARGET)
                 hardwareTarget = providerTarget ?: if (bundle.getBoolean(KEY_FORCE_CPU, forceCpu)) TARGET_CPU else TARGET_NPU
                 selectedModelId = sanitizeModelId(bundle.getString(KEY_SELECTED_MODEL, selectedModelId))
@@ -611,6 +619,7 @@ object SingSettings {
                         .putBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, englishTranslationFallback)
                         .putInt(KEY_THREAD_COUNT, threadCount)
                         .putBoolean(KEY_ECO_MODE, ecoMode)
+                        .putBoolean(KEY_MNN_LOW_PRECISION, mnnLowPrecision)
                         .putString(KEY_HARDWARE_TARGET, hardwareTarget)
                         .putBoolean(KEY_FORCE_CPU, forceCpu)
                         .putString(KEY_SELECTED_MODEL, selectedModelId)
@@ -722,6 +731,7 @@ object SingSettings {
             englishTranslationFallback = prefs.getBoolean(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
             threadCount = prefs.getInt(KEY_THREAD_COUNT, 4)
             ecoMode = prefs.getBoolean(KEY_ECO_MODE, true)
+            mnnLowPrecision = prefs.getBoolean(KEY_MNN_LOW_PRECISION, true)
             val cachedTarget = prefs.getString(KEY_HARDWARE_TARGET, null)
             hardwareTarget = cachedTarget ?: if (prefs.getBoolean(KEY_FORCE_CPU, false)) TARGET_CPU else TARGET_NPU
             selectedModelId = sanitizeModelId(prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID))

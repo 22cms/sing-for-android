@@ -12,13 +12,73 @@ import java.util.zip.ZipFile
 object NativeLibDownloader {
     private const val TAG = "AppleSing_NativeLibDownloader"
 
-    private const val ONNX_RUNTIME_VERSION = "1.29.0"
-    private const val ONNX_RUNTIME_CPU_VERSION = "1.30.0"
-    private const val QNN_RUNTIME_VERSION = "2.51.0"
+    private const val ONNX_RUNTIME_VERSION = "1.31.0"
+    private const val QNN_EP_PLUGIN_VERSION = "2.8.0"
+    private const val QNN_RUNTIME_VERSION = "2.52.0"
     private const val MAVEN_BASE = "https://repo1.maven.org/maven2"
     private const val ORT_CACHE_ID_FILE = "ort-runtime-id"
+    private const val QNN_CACHE_ID_FILE = "qnn-runtime-id"
+    private const val QNN_PLUGIN_LIB = "libonnxruntime_providers_qnn.so"
+    private const val WEBGPU_PLUGIN_LIB = "libonnxruntime_providers_webgpu.so"
+    private const val WEBGPU_CACHE_ID_FILE = "webgpu-ep-id"
+    private const val WEBGPU_PLUGIN_VERSION = "ort1.31.0-r1"
+    private const val HUGGINGFACE_RUNTIMES_BASE_URL =
+        "https://huggingface.co/Francasio/sing-android-weights-db/resolve/main/runtimes"
 
-    internal fun qnnCacheVersionKey(): String = "ort${ONNX_RUNTIME_VERSION}_qnn${QNN_RUNTIME_VERSION}"
+    private fun webGpuPluginUrls(context: Context, abiDir: String): List<String> {
+        val hfUrl = "$HUGGINGFACE_RUNTIMES_BASE_URL/$abiDir/$WEBGPU_PLUGIN_LIB"
+        return if (org.francasio.sing.provider.SingSettings.isDebug(context)) {
+            listOf(
+                "http://127.0.0.1:18200/runtimes/$abiDir/$WEBGPU_PLUGIN_LIB",
+                "http://localhost:18200/runtimes/$abiDir/$WEBGPU_PLUGIN_LIB",
+                "http://127.0.0.1:18200/$WEBGPU_PLUGIN_LIB",
+                "http://localhost:18200/$WEBGPU_PLUGIN_LIB",
+                "http://10.0.2.2:18200/runtimes/$abiDir/$WEBGPU_PLUGIN_LIB",
+                hfUrl
+            )
+        } else {
+            listOf(hfUrl)
+        }
+    }
+
+    internal fun ensureWebGpuPlugin(
+        context: Context,
+        onProgress: (String, Float) -> Unit = { _, _ -> }
+    ): File? {
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        val dirName = if (abi.startsWith("arm64")) "arm64-v8a" else if (abi.startsWith("x86_64")) "x86_64" else abi
+        val dir = File(context.cacheDir, "ort_libs_$dirName").apply { mkdirs() }
+        val target = File(dir, WEBGPU_PLUGIN_LIB)
+        val cachedId = try {
+            File(dir, WEBGPU_CACHE_ID_FILE).readText().trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (target.exists() && target.length() > 0L && cachedId == WEBGPU_PLUGIN_VERSION) {
+            return target
+        }
+        val tmp = File(dir, "$WEBGPU_PLUGIN_LIB.tmp")
+        for (url in webGpuPluginUrls(context, dirName)) {
+            tmp.delete()
+            Log.i(TAG, "Fetching WebGPU plugin EP from $url...")
+            if (downloadFile(url, tmp) { p -> onProgress("Downloading WebGPU EP...", p) } && tmp.length() > 0L) {
+                if (tmp.renameTo(target) || (tmp.copyTo(target, overwrite = true).let { tmp.delete(); true })) {
+                    try { target.setExecutable(true, false) } catch (_: Throwable) {}
+                    try { File(dir, WEBGPU_CACHE_ID_FILE).writeText(WEBGPU_PLUGIN_VERSION) } catch (_: Throwable) {}
+                    Log.i(TAG, "Cached WebGPU plugin EP (${target.length()} bytes): ${target.absolutePath}")
+                    return target
+                }
+            }
+        }
+        tmp.delete()
+        Log.w(TAG, "WebGPU plugin EP unavailable")
+        return null
+    }
+
+    internal fun qnnCacheVersionKey(): String =
+        "ort${ONNX_RUNTIME_VERSION}_qnnEp${QNN_EP_PLUGIN_VERSION}_qnn${QNN_RUNTIME_VERSION}"
+
+    private fun qnnCacheId(): String = "qnn-$QNN_EP_PLUGIN_VERSION-$QNN_RUNTIME_VERSION"
 
     internal fun runtimeVariant(context: Context): OnnxRuntimeVariant {
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
@@ -36,15 +96,12 @@ object NativeLibDownloader {
         }
     }
 
-    private fun runtimeCacheId(variant: OnnxRuntimeVariant): String = when (variant) {
-        OnnxRuntimeVariant.QNN -> "qnn-$ONNX_RUNTIME_VERSION"
-        OnnxRuntimeVariant.STANDARD -> "standard-$ONNX_RUNTIME_CPU_VERSION"
-    }
+    private fun runtimeCacheId(): String = "ort-$ONNX_RUNTIME_VERSION"
 
     private val ONNX_AAR_URL =
-        "$MAVEN_BASE/com/microsoft/onnxruntime/onnxruntime-android-qnn/$ONNX_RUNTIME_VERSION/onnxruntime-android-qnn-$ONNX_RUNTIME_VERSION.aar"
-    private val ONNX_CPU_AAR_URL =
-        "$MAVEN_BASE/com/microsoft/onnxruntime/onnxruntime-android/$ONNX_RUNTIME_CPU_VERSION/onnxruntime-android-$ONNX_RUNTIME_CPU_VERSION.aar"
+        "$MAVEN_BASE/com/microsoft/onnxruntime/onnxruntime-android/$ONNX_RUNTIME_VERSION/onnxruntime-android-$ONNX_RUNTIME_VERSION.aar"
+    private val QNN_EP_PLUGIN_AAR_URL =
+        "$MAVEN_BASE/com/qualcomm/qti/onnxruntime-android-qnn/$QNN_EP_PLUGIN_VERSION/onnxruntime-android-qnn-$QNN_EP_PLUGIN_VERSION.aar"
     private val QNN_AAR_URL =
         "$MAVEN_BASE/com/qualcomm/qti/qnn-runtime/$QNN_RUNTIME_VERSION/qnn-runtime-$QNN_RUNTIME_VERSION.aar"
 
@@ -76,7 +133,7 @@ object NativeLibDownloader {
         } catch (_: Throwable) {
             return false
         }
-        if (cachedId != runtimeCacheId(runtimeVariant(context))) return false
+        if (cachedId != runtimeCacheId()) return false
         // Invalidate stale caches (e.g. arm64 libs left on an x86_64 device).
         val wantMachine =
             if ((android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "").startsWith("arm64")) 0x00B7 else 0x003E
@@ -98,7 +155,13 @@ object NativeLibDownloader {
 
     fun isQnnRuntimeInstalled(context: Context): Boolean {
         val dir = getLibsDir(context)
-        return File(dir, "libQnnHtp.so").exists()
+        if (!File(dir, "libQnnHtp.so").exists() || !File(dir, QNN_PLUGIN_LIB).exists()) return false
+        val cachedId = try {
+            File(dir, QNN_CACHE_ID_FILE).readText().trim()
+        } catch (_: Throwable) {
+            return false
+        }
+        return cachedId == qnnCacheId()
     }
 
     fun mapSocToSkeleton(soc: String): String? {
@@ -135,7 +198,7 @@ object NativeLibDownloader {
         }
     }
 
-    val KNOWN_SKELETONS = setOf("V68", "V69", "V73", "V75", "V79", "V81")
+    val KNOWN_SKELETONS = setOf("V68", "V69", "V73", "V75", "V79", "V81", "V85")
 
     fun isUnmappedQualcommHtp(context: Context): Boolean {
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
@@ -294,13 +357,8 @@ object NativeLibDownloader {
         currentLabel = safeGetString(context, R.string.downloading_onnx_runtime, "Downloading ONNX Runtime...")
         val dir = getLibsDir(context)
         val variant = runtimeVariant(context)
-        val (url, tmpName) = if (variant == OnnxRuntimeVariant.QNN) {
-            ONNX_AAR_URL to "onnxruntime-android-qnn.aar.tmp"
-        } else {
-            ONNX_CPU_AAR_URL to "onnxruntime-android.aar.tmp"
-        }
-        val tmpAar = File(context.cacheDir, tmpName)
-        val ok = downloadFile(url, tmpAar) { p ->
+        val tmpAar = File(context.cacheDir, "onnxruntime-android.aar.tmp")
+        val ok = downloadFile(ONNX_AAR_URL, tmpAar) { p ->
             currentProgress = p * 0.7f
             onProgress(currentLabel, currentProgress)
         }
@@ -321,9 +379,11 @@ object NativeLibDownloader {
             return false
         }
         if (variant == OnnxRuntimeVariant.STANDARD) {
-            dir.listFiles { _, name -> name.startsWith("libQnn") }?.forEach { it.delete() }
+            dir.listFiles { _, name ->
+                name.startsWith("libQnn") || name == QNN_PLUGIN_LIB || name == QNN_CACHE_ID_FILE
+            }?.forEach { it.delete() }
         }
-        File(dir, ORT_CACHE_ID_FILE).writeText(runtimeCacheId(variant))
+        File(dir, ORT_CACHE_ID_FILE).writeText(runtimeCacheId())
         currentProgress = 1f
         onProgress(currentLabel, currentProgress)
         currentLabel = ""
@@ -339,9 +399,29 @@ object NativeLibDownloader {
 
         currentLabel = safeGetString(context, R.string.downloading_qnn_accelerator, "Downloading QNN Accelerator...")
         val dir = getLibsDir(context)
+        File(dir, QNN_CACHE_ID_FILE).delete()
+
+        val tmpPluginAar = File(context.cacheDir, "onnxruntime-android-qnn-plugin.aar.tmp")
+        val pluginOk = downloadFile(QNN_EP_PLUGIN_AAR_URL, tmpPluginAar) { p ->
+            currentProgress = p * 0.15f
+            onProgress(currentLabel, currentProgress)
+        }
+        if (!pluginOk) {
+            tmpPluginAar.delete()
+            currentLabel = ""
+            return false
+        }
+        val pluginExtracted = extractEntries(tmpPluginAar, dir, setOf(QNN_PLUGIN_LIB))
+        tmpPluginAar.delete()
+        if (QNN_PLUGIN_LIB !in pluginExtracted || File(dir, QNN_PLUGIN_LIB).length() == 0L) {
+            Log.w(TAG, "QNN plugin archive did not contain $QNN_PLUGIN_LIB")
+            currentLabel = ""
+            return false
+        }
+
         val tmpAar = File(context.cacheDir, "qnn-runtime.aar.tmp")
         val ok = downloadFile(QNN_AAR_URL, tmpAar) { p ->
-            currentProgress = p * 0.6f
+            currentProgress = 0.15f + p * 0.55f
             onProgress(currentLabel, currentProgress)
         }
         if (!ok) {
@@ -349,7 +429,7 @@ object NativeLibDownloader {
             return false
         }
         currentLabel = safeGetString(context, R.string.extracting_qnn_accelerator, "Extracting QNN Accelerator...")
-        currentProgress = 0.65f
+        currentProgress = 0.75f
         onProgress(currentLabel, currentProgress)
 
         val wanted = mutableSetOf(
@@ -369,10 +449,14 @@ object NativeLibDownloader {
             File(dir, "libdl_android_stub.so").copyTo(File(dir, "libdl_android.so"), overwrite = true)
         }
         tmpAar.delete()
+        val installed = File(dir, "libQnnHtp.so").exists() && File(dir, QNN_PLUGIN_LIB).exists()
+        if (installed) {
+            File(dir, QNN_CACHE_ID_FILE).writeText(qnnCacheId())
+        }
         currentProgress = 1f
         onProgress(currentLabel, currentProgress)
         currentLabel = ""
-        return File(dir, "libQnnHtp.so").exists()
+        return installed
     }
 
     fun ensureOnnxRuntime(context: Context, onProgress: (String, Float) -> Unit): Boolean {

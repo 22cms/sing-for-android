@@ -43,6 +43,7 @@ class SingSettingsProvider : ContentProvider() {
                     putBoolean(SingSettings.KEY_ENGLISH_TRANSLATION_FALLBACK, SingSettings.englishTranslationFallback)
                     putInt(SingSettings.KEY_THREAD_COUNT, SingSettings.threadCount)
                     putBoolean(SingSettings.KEY_ECO_MODE, SingSettings.ecoMode)
+                    putBoolean(SingSettings.KEY_MNN_LOW_PRECISION, SingSettings.mnnLowPrecision)
                     putString(SingSettings.KEY_HARDWARE_TARGET, SingSettings.hardwareTarget)
                     putBoolean(SingSettings.KEY_FORCE_CPU, SingSettings.forceCpu)
                     putString(SingSettings.KEY_SELECTED_MODEL, SingSettings.selectedModelId)

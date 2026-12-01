@@ -45,7 +45,8 @@ object OnnxBackendFactory {
         modelInfo: ModelLoader.ModelInfo,
         moduleApkPath: String
     ): InferenceBackend {
-        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath)
+        val requireQnn = target != SingSettings.TARGET_CPU && target != SingSettings.TARGET_GPU
+        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = requireQnn)
 
         // Make the extracted cache dir visible to the classloader's native library
         // search path so ONNX Runtime's static initializer (which calls
@@ -167,7 +168,12 @@ object OnnxBackendFactory {
         }
     }
 
-    fun ensureOnnxNativeLibrariesLoaded(context: Context, moduleApkPath: String = "", onProgress: (String, Float) -> Unit = { _, _ -> }) {
+    fun ensureOnnxNativeLibrariesLoaded(
+        context: Context,
+        moduleApkPath: String = "",
+        requireQnn: Boolean = true,
+        onProgress: (String, Float) -> Unit = { _, _ -> }
+    ) {
         if (onnxNativeLibsLoaded) return
         synchronized(this) {
             if (onnxNativeLibsLoaded) return
@@ -212,7 +218,7 @@ object OnnxBackendFactory {
                 Log.i(TAG, "ONNX Runtime native libs missing - attempting download")
                 NativeLibDownloader.downloadOnnxRuntime(context, onProgress)
             }
-            if (NativeLibDownloader.runtimeVariant(context) == org.francasio.sing.util.OnnxRuntimeVariant.QNN && !NativeLibDownloader.isQnnRuntimeInstalled(context)) {
+            if (requireQnn && NativeLibDownloader.runtimeVariant(context) == org.francasio.sing.util.OnnxRuntimeVariant.QNN && !NativeLibDownloader.isQnnRuntimeInstalled(context)) {
                 Log.i(TAG, "QNN runtime native libs missing - attempting download")
                 NativeLibDownloader.downloadQnnRuntime(context, onProgress)
             }
@@ -402,19 +408,20 @@ object OnnxBackendFactory {
         } catch (_: Throwable) {}
     }
 
-    private fun findOrExtractQnnBackend(context: Context, moduleApkPath: String): String? {
+    private fun findQnnLibrary(context: Context, moduleApkPath: String, libName: String): String? {
         if (!SingSettings.isArm64) return null
-        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath)
+        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = true)
+        ensureVendorNativeLibrariesLoaded(context, moduleApkPath)
 
         val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
         val abiDirName = if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
 
         // 1. Direct check in applicationInfo.nativeLibraryDir
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val directHtp = File(nativeDir, "libQnnHtp.so")
-        if (directHtp.exists() && directHtp.canRead()) {
-            Log.i(TAG, "Found libQnnHtp.so in nativeLibraryDir: ${directHtp.absolutePath}")
-            return directHtp.absolutePath
+        val directLib = File(nativeDir, libName)
+        if (directLib.exists() && directLib.canRead()) {
+            Log.i(TAG, "Found $libName in nativeLibraryDir: ${directLib.absolutePath}")
+            return directLib.absolutePath
         }
 
         // 2. Direct check in module APK's sibling lib directory (for Xposed / LSPatch)
@@ -422,23 +429,23 @@ object OnnxBackendFactory {
         for (apkPath in candidatePaths) {
             if (apkPath.isNotEmpty()) {
                 val moduleLibDir = File(File(apkPath).parentFile, "lib/$abiDirName")
-                val moduleHtp = File(moduleLibDir, "libQnnHtp.so")
-                if (moduleHtp.exists() && moduleHtp.canRead()) {
-                    Log.i(TAG, "Found libQnnHtp.so in module lib dir: ${moduleHtp.absolutePath}")
-                    return moduleHtp.absolutePath
+                val moduleLib = File(moduleLibDir, libName)
+                if (moduleLib.exists() && moduleLib.canRead()) {
+                    Log.i(TAG, "Found $libName in module lib dir: ${moduleLib.absolutePath}")
+                    return moduleLib.absolutePath
                 }
             }
         }
 
         // 3. Fallback to cacheDir/ort_libs_$primaryAbi
         val qnnDir = File(context.cacheDir, "ort_libs_$primaryAbi")
-        val cachedHtp = File(qnnDir, "libQnnHtp.so")
-        if (cachedHtp.exists() && cachedHtp.length() > 0) {
-            Log.i(TAG, "Found libQnnHtp.so in cacheDir: ${cachedHtp.absolutePath}")
-            return cachedHtp.absolutePath
+        val cachedLib = File(qnnDir, libName)
+        if (cachedLib.exists() && cachedLib.length() > 0) {
+            Log.i(TAG, "Found $libName in cacheDir: ${cachedLib.absolutePath}")
+            return cachedLib.absolutePath
         }
 
-        Log.w(TAG, "libQnnHtp.so not found")
+        Log.w(TAG, "$libName not found")
         return null
     }
 
@@ -454,6 +461,11 @@ object OnnxBackendFactory {
         if (target == org.francasio.sing.provider.SingSettings.TARGET_CPU) {
             Log.i(TAG, "Target CPU selected. Configuring multi-threaded CPU inference for ${modelInfo.id}.")
             return createCpuSession(env, modelPath, threads, modelInfo)
+        }
+
+        if (target == org.francasio.sing.provider.SingSettings.TARGET_GPU) {
+            val webgpuSession = tryWebGpuPluginSession(context, env, modelPath, modelInfo)
+            if (webgpuSession != null) return webgpuSession
         }
 
         if (target == org.francasio.sing.provider.SingSettings.TARGET_NNAPI || target == org.francasio.sing.provider.SingSettings.TARGET_GPU) {
@@ -477,12 +489,16 @@ object OnnxBackendFactory {
             } catch (e: Throwable) {
                 Log.w(TAG, "ONNX NNAPI unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message}) - falling back to CPU")
             }
+            if (target == org.francasio.sing.provider.SingSettings.TARGET_GPU) {
+                return createCpuSession(env, modelPath, threads, modelInfo)
+            }
         }
 
-        // 1. Try Qualcomm QNN (NPU/HTP hardware acceleration)
+        // 1. Try Qualcomm QNN Plugin EP (NPU/HTP hardware acceleration)
         val isExplicitStandardOrt = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_STANDARD_ORT
-        val qnnBackendPath = if (isExplicitStandardOrt) null else findOrExtractQnnBackend(context, moduleApkPath)
-        if (qnnBackendPath != null) {
+        val qnnBackendPath = if (isExplicitStandardOrt) null else findQnnLibrary(context, moduleApkPath, "libQnnHtp.so")
+        val qnnPluginPath = if (qnnBackendPath != null) findQnnLibrary(context, moduleApkPath, "libonnxruntime_providers_qnn.so") else null
+        if (qnnBackendPath != null && qnnPluginPath != null) {
             val debugQdqMixed = modelInfo.precision.equals("QDQ16", ignoreCase = true) &&
                 org.francasio.sing.provider.ENGINE_DEBUGGABLE
             // Bit 256 is a diagnostic strict-QNN override, useful to verify that
@@ -501,6 +517,7 @@ object OnnxBackendFactory {
                     context = context,
                     modelInfo = modelInfo,
                     qnnBackendPath = qnnBackendPath,
+                    qnnPluginPath = qnnPluginPath,
                     qnnDebug = qnnDebug,
                     allowCpuFallback = allowCpuFallback,
                     verifyPlacement = allowCpuFallback,
@@ -509,11 +526,79 @@ object OnnxBackendFactory {
                 if (session != null) return session
             }
         } else {
-            Log.i(TAG, "QNN backend library not found - NPU not available for ${modelInfo.id}")
+            Log.i(TAG, "QNN plugin/backend library not found - NPU not available for ${modelInfo.id}")
         }
 
         // 2. Fallback to CPU with multi-threading
         return createCpuSession(env, modelPath, threads, modelInfo)
+    }
+
+    private external fun nativeAppendPluginEp(
+        envHandle: Long,
+        sessionOptionsHandle: Long,
+        registrationName: String,
+        epName: String,
+        pluginPath: String,
+        optionKeys: Array<String>,
+        optionValues: Array<String>
+    ): Boolean
+
+    private fun appendPluginEp(
+        env: OrtEnvironment,
+        opts: OrtSession.SessionOptions,
+        registrationName: String,
+        epName: String,
+        pluginPath: String,
+        options: Map<String, String> = emptyMap()
+    ): Boolean {
+        try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
+        val envHandleField = OrtEnvironment::class.java.getDeclaredField("nativeHandle").apply { isAccessible = true }
+        val optsHandleField = OrtSession.SessionOptions::class.java.getDeclaredField("nativeHandle").apply { isAccessible = true }
+        val envHandle = envHandleField.getLong(env)
+        val optsHandle = optsHandleField.getLong(opts)
+        val keys = options.keys.toTypedArray()
+        val vals = keys.map { options.getValue(it) }.toTypedArray()
+        return nativeAppendPluginEp(envHandle, optsHandle, registrationName, epName, pluginPath, keys, vals)
+    }
+
+    private fun tryWebGpuPluginSession(
+        context: Context,
+        env: OrtEnvironment,
+        modelPath: String,
+        modelInfo: ModelLoader.ModelInfo
+    ): OrtSession? {
+        val pluginFile = NativeLibDownloader.ensureWebGpuPlugin(context) ?: return null
+        return try {
+            Log.i(TAG, "Trying WebGPU plugin EP for ${modelInfo.id} (${pluginFile.absolutePath})...")
+            val opts = OrtSession.SessionOptions().apply {
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING)
+                setLoggerId("AppleSing_ORT")
+            }
+            val session = try {
+                if (!appendPluginEp(
+                        env = env,
+                        opts = opts,
+                        registrationName = "webgpu_ep",
+                        epName = "WebGpuExecutionProvider",
+                        pluginPath = pluginFile.absolutePath
+                    )
+                ) {
+                    Log.w(TAG, "WebGPU plugin EP registration/append failed for ${modelInfo.id}")
+                    return null
+                }
+                env.createSession(modelPath, opts)
+            } finally {
+                opts.close()
+            }
+            activeProviderShort = "ONNX WebGPU (Vulkan)"
+            activeProviderName = "${modelInfo.precision} via ONNX WebGPU (Vulkan)"
+            Log.i(TAG, "ONNX WebGPU plugin session created successfully for ${modelInfo.id}")
+            session
+        } catch (t: Throwable) {
+            Log.w(TAG, "ONNX WebGPU plugin unavailable for ${modelInfo.id} (${t.javaClass.simpleName}: ${t.message})")
+            null
+        }
     }
 
     private fun tryQnnSession(
@@ -522,6 +607,7 @@ object OnnxBackendFactory {
         context: Context,
         modelInfo: ModelLoader.ModelInfo,
         qnnBackendPath: String,
+        qnnPluginPath: String,
         qnnDebug: Int,
         allowCpuFallback: Boolean,
         verifyPlacement: Boolean,
@@ -547,7 +633,9 @@ object OnnxBackendFactory {
             try {
                 Log.i(TAG, "Trying cached QNN EP context for ${modelInfo.id} (${cacheFiles.ctxFile.name})...")
                 val cachedOpts = buildQnnSessionOptions(
+                    env = env,
                     qnnBackendPath = qnnBackendPath,
+                    qnnPluginPath = qnnPluginPath,
                     qnnDebug = qnnDebug,
                     allowCpuFallback = allowCpuFallback,
                     timeFrames = timeFrames,
@@ -598,7 +686,9 @@ object OnnxBackendFactory {
                 files.tmpCtxFile.absolutePath
             }
             val opts = buildQnnSessionOptions(
+                env = env,
                 qnnBackendPath = qnnBackendPath,
+                qnnPluginPath = qnnPluginPath,
                 qnnDebug = qnnDebug,
                 allowCpuFallback = allowCpuFallback,
                 timeFrames = timeFrames,
@@ -664,7 +754,9 @@ object OnnxBackendFactory {
     }
 
     private fun buildQnnSessionOptions(
+        env: OrtEnvironment,
         qnnBackendPath: String,
+        qnnPluginPath: String,
         qnnDebug: Int,
         allowCpuFallback: Boolean,
         timeFrames: Long,
@@ -709,7 +801,18 @@ object OnnxBackendFactory {
             if ((qnnDebug and 8) != 0) qnnOptions["htp_graph_finalization_optimization_mode"] = "3"
             if ((qnnDebug and 32) != 0) qnnOptions["vtcm_mb"] = "8"
             if ((qnnDebug and 64) != 0) qnnOptions["htp_performance_mode"] = "sustained_high_performance"
-            addQnn(qnnOptions)
+            if (!appendPluginEp(
+                    env = env,
+                    opts = this,
+                    registrationName = "QNNExecutionProvider",
+                    epName = "QNNExecutionProvider",
+                    pluginPath = qnnPluginPath,
+                    options = qnnOptions
+                )
+            ) {
+                close()
+                throw IllegalStateException("Failed to append QNN plugin EP from $qnnPluginPath")
+            }
         }
     }
 

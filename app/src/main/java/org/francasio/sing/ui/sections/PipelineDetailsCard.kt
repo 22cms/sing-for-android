@@ -53,6 +53,7 @@ fun PipelineDetailsCard(
     isOnnxModel: Boolean,
     currentModel: ModelLoader.ModelInfo?,
     hardwareTarget: String,
+    mnnLowPrecision: Boolean = true,
     isViNNetModel: Boolean = currentModel?.isViNNet == true,
     activeProvider: String,
     onRunBenchmark: () -> Unit,
@@ -201,7 +202,7 @@ fun PipelineDetailsCard(
                 val isQnn = NativeLibDownloader.runtimeVariant(context) == OnnxRuntimeVariant.QNN
                 val neuralEngineText = when {
                     currentModel?.isViNNet == true -> "Native Vi-NNet (NEON C++)"
-                    isOnnxModel -> if (isQnn) "ONNX Runtime QNN v1.29" else "ONNX Runtime v1.30"
+                    isOnnxModel -> if (isQnn) "ONNX Runtime v1.31 (QNN v2.8)" else "ONNX Runtime v1.31"
                     else -> "Alibaba MNN v3.6.1"
                 }
                 PipelineSpecRow(
@@ -211,16 +212,39 @@ fun PipelineDetailsCard(
                 // The NPU/HTP backends force FP16 execution. Libraries do not report
                 // on-the-fly quantization, so we infer it from an FP32 model running
                 // on an NPU target (ONNX QNN HTP / MNN QNN).
-                val precisionConverted = remember(currentModel, hardwareTarget, isOnnxModel) {
-                    currentModel != null &&
-                        currentModel.precision.equals("FP32", ignoreCase = true) &&
-                        hardwareTarget == SingSettings.TARGET_NPU &&
-                        (isOnnxModel || currentModel.isMnn)
+                val modelPrecision = currentModel?.precision?.uppercase() ?: "FP16"
+                val precisionLabel: String
+                val precisionWarn: Boolean
+                when {
+                    currentModel == null -> {
+                        precisionLabel = "FP16"
+                        precisionWarn = false
+                    }
+                    modelPrecision == "FP32" && hardwareTarget == SingSettings.TARGET_NPU && (isOnnxModel || currentModel.isMnn) -> {
+                        precisionLabel = "FP32→FP16"
+                        precisionWarn = true
+                    }
+                    currentModel.isMnn && hardwareTarget != SingSettings.TARGET_NPU -> {
+                        if (mnnLowPrecision && modelPrecision == "FP32") {
+                            precisionLabel = "FP32→FP16"
+                            precisionWarn = true
+                        } else if (!mnnLowPrecision && modelPrecision == "FP16") {
+                            precisionLabel = "FP16→FP32"
+                            precisionWarn = false
+                        } else {
+                            precisionLabel = modelPrecision
+                            precisionWarn = false
+                        }
+                    }
+                    else -> {
+                        precisionLabel = modelPrecision
+                        precisionWarn = false
+                    }
                 }
                 PipelineSpecRow(
                     label = stringResource(id = R.string.label_compute_precision),
-                    value = if (precisionConverted) "FP32→FP16" else (currentModel?.precision?.uppercase() ?: "FP16"),
-                    valueColor = if (precisionConverted) DefaultYellowError else TextPrimary
+                    value = precisionLabel,
+                    valueColor = if (precisionWarn) DefaultYellowError else TextPrimary
                 )
 
                 val hasBenchResult = benchmarkState.result?.provider?.isNotBlank() == true
@@ -278,7 +302,7 @@ fun PipelineDetailsCard(
                 } else {
                     when (hardwareTarget) {
                         SingSettings.TARGET_NPU -> "Qualcomm Hexagon HTP NPU"
-                        SingSettings.TARGET_GPU -> "OpenCL Mobile GPU"
+                        SingSettings.TARGET_GPU -> if (isOnnxModel) "Vulkan Mobile GPU (WebGPU)" else "OpenCL / Vulkan Mobile GPU"
                         SingSettings.TARGET_NNAPI -> "Android NNAPI"
                         else -> "Multi-threaded CPU"
                     }

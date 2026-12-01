@@ -14,11 +14,13 @@ import org.francasio.sing.ui.components.SettingSwitchRow
 @Composable
 fun PerformanceSettingsCard(
     ecoMode: Boolean,
+    mnnLowPrecision: Boolean,
     hardwareTarget: String,
     isOnnxModel: Boolean,
     isViNNetModel: Boolean = false,
     threadCount: Int,
     onEcoModeChange: (Boolean) -> Unit,
+    onMnnLowPrecisionChange: (Boolean) -> Unit,
     onHardwareTargetChange: (String) -> Unit,
     onThreadCountChange: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -43,6 +45,17 @@ fun PerformanceSettingsCard(
                     hardwareTarget = hardwareTarget,
                     isOnnx = isOnnxModel,
                     onHardwareTargetChange = onHardwareTargetChange
+                )
+            }
+        }
+        if (!isViNNetModel && !isOnnxModel) {
+            item(key = "mnn_low_precision") {
+                SettingSwitchRow(
+                    icon = painterResource(id = R.drawable.ic_square_grid_3x3_crossfilled),
+                    title = stringResource(id = R.string.setting_mnn_low_precision_title),
+                    description = stringResource(id = R.string.setting_mnn_low_precision_desc),
+                    checked = mnnLowPrecision,
+                    onCheckedChange = onMnnLowPrecisionChange
                 )
             }
         }

@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private val centerGroupLyricsState = mutableStateOf(true)
     private val englishTranslationFallbackState = mutableStateOf(true)
     private val ecoModeState = mutableStateOf(true)
+    private val mnnLowPrecisionState = mutableStateOf(true)
     private val hardwareTargetState = mutableStateOf(SingSettings.TARGET_NPU)
     private val threadCountState = mutableIntStateOf(4)
     private val materialYouState = mutableStateOf(true)
@@ -107,6 +108,7 @@ class MainActivity : ComponentActivity() {
         centerGroupLyricsState.value = SingSettings.centerGroupLyrics
         englishTranslationFallbackState.value = SingSettings.englishTranslationFallback
         ecoModeState.value = SingSettings.ecoMode
+        mnnLowPrecisionState.value = SingSettings.mnnLowPrecision
         hardwareTargetState.value = SingSettings.hardwareTarget
         threadCountState.intValue = SingSettings.threadCount.coerceIn(1, 12)
         materialYouState.value = SingSettings.materialYou
@@ -195,6 +197,7 @@ class MainActivity : ComponentActivity() {
             val centerGroupLyrics by centerGroupLyricsState
             val englishTranslationFallback by englishTranslationFallbackState
             val ecoMode by ecoModeState
+            val mnnLowPrecision by mnnLowPrecisionState
             val hardwareTarget by hardwareTargetState
             val threadCount by threadCountState
             val materialYou by materialYouState
@@ -290,6 +293,7 @@ class MainActivity : ComponentActivity() {
                         centerGroupLyrics = centerGroupLyrics,
                         englishTranslationFallback = englishTranslationFallback,
                         ecoMode = ecoMode,
+                        mnnLowPrecision = mnnLowPrecision,
                         hardwareTarget = hardwareTarget,
                         selectedModelId = selectedModelId,
                         threadCount = threadCount,
@@ -338,6 +342,11 @@ class MainActivity : ComponentActivity() {
                         onEcoModeChange = { isChecked ->
                             ecoModeState.value = isChecked
                             SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ECO_MODE, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onMnnLowPrecisionChange = { isChecked ->
+                            mnnLowPrecisionState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_MNN_LOW_PRECISION, isChecked)
                             SingSettings.broadcastSettings(this@MainActivity)
                         },
                         onHardwareTargetChange = { target ->
@@ -464,7 +473,10 @@ class MainActivity : ComponentActivity() {
                                         hardwareTargetState.value = SingSettings.TARGET_CPU
                                         SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_CPU)
                                     } else if (info?.engine?.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) == true) {
-                                        if (hardwareTargetState.value != SingSettings.TARGET_NPU && hardwareTargetState.value != SingSettings.TARGET_CPU) {
+                                        if (hardwareTargetState.value != SingSettings.TARGET_NPU &&
+                                            hardwareTargetState.value != SingSettings.TARGET_GPU &&
+                                            hardwareTargetState.value != SingSettings.TARGET_CPU
+                                        ) {
                                             hardwareTargetState.value = SingSettings.TARGET_NPU
                                             SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_NPU)
                                         }
@@ -735,6 +747,9 @@ class MainActivity : ComponentActivity() {
             if (dbg > 0) OnnxBackendFactory.qnnDebug = dbg
             val mnnBackend = intent.getIntExtra("mnn_backend", org.francasio.sing.audio.backend.MnnInferenceBackend.targetToPreference(target))
             org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = mnnBackend
+            if (intent.hasExtra("mnn_low_precision")) {
+                SingSettings.mnnLowPrecision = intent.getBooleanExtra("mnn_low_precision", SingSettings.mnnLowPrecision)
+            }
             bgExecutor.execute {
                 runBenchmark(t, target, m) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
                     android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
