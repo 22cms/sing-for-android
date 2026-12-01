@@ -33,6 +33,7 @@ object SingSettings {
     const val TARGET_NNAPI = "NNAPI"
     const val TARGET_CPU = "CPU"
     const val KEY_ALLOW_ZERO_FLOOR = "allow_zero_floor"
+    const val KEY_SMOOTH_VOCAL_RAMP = "smooth_vocal_ramp"
     const val KEY_FORCE_SONG_ELIGIBILITY = "force_song_eligibility"
     const val KEY_MATERIAL_YOU = "material_you"
     const val KEY_BACK_TIP_LEARNED = "back_tip_learned"
@@ -132,6 +133,9 @@ object SingSettings {
     var allowZeroFloor: Boolean = false
 
     @Volatile
+    var smoothVocalRamp: Boolean = true
+
+    @Volatile
     var forceSongEligibility: Boolean = false
 
     @Volatile
@@ -168,6 +172,7 @@ object SingSettings {
         }
         hasDownloadedModels = prefs.getBoolean(KEY_HAS_DOWNLOADED_MODELS, false)
         allowZeroFloor = prefs.getBoolean(KEY_ALLOW_ZERO_FLOOR, false)
+        smoothVocalRamp = prefs.getBoolean(KEY_SMOOTH_VOCAL_RAMP, true)
         forceSongEligibility = prefs.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, false)
         materialYou = prefs.getBoolean(KEY_MATERIAL_YOU, true)
         backTipLearned = prefs.getBoolean(KEY_BACK_TIP_LEARNED, false)
@@ -432,6 +437,7 @@ object SingSettings {
                 prefs.edit().putString(KEY_HARDWARE_TARGET, hardwareTarget).apply()
             }
             KEY_ALLOW_ZERO_FLOOR -> allowZeroFloor = value
+            KEY_SMOOTH_VOCAL_RAMP -> smoothVocalRamp = value
             KEY_FORCE_SONG_ELIGIBILITY -> forceSongEligibility = value
             KEY_MATERIAL_YOU -> materialYou = value
             KEY_BACK_TIP_LEARNED -> backTipLearned = value
@@ -518,6 +524,7 @@ object SingSettings {
             putExtra(KEY_FORCE_CPU, forceCpu)
             putExtra(KEY_SELECTED_MODEL, selectedModelId)
             putExtra(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
+            putExtra(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
             putExtra(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
             putExtra(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
             putExtra(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
@@ -594,6 +601,7 @@ object SingSettings {
                     }
                 }
                 allowZeroFloor = bundle.getBoolean(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
+                smoothVocalRamp = bundle.getBoolean(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
                 forceSongEligibility = bundle.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
                 qnnUnmappedSocMode = bundle.getString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
                 forceUnknownQcomSocState = bundle.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
@@ -624,6 +632,7 @@ object SingSettings {
                         .putBoolean(KEY_FORCE_CPU, forceCpu)
                         .putString(KEY_SELECTED_MODEL, selectedModelId)
                         .putBoolean(KEY_ALLOW_ZERO_FLOOR, allowZeroFloor)
+                        .putBoolean(KEY_SMOOTH_VOCAL_RAMP, smoothVocalRamp)
                         .putBoolean(KEY_FORCE_SONG_ELIGIBILITY, forceSongEligibility)
                         .putString(KEY_QNN_UNMAPPED_SOC_MODE, qnnUnmappedSocMode)
                         .putBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, forceUnknownQcomSocState)
@@ -736,6 +745,7 @@ object SingSettings {
             hardwareTarget = cachedTarget ?: if (prefs.getBoolean(KEY_FORCE_CPU, false)) TARGET_CPU else TARGET_NPU
             selectedModelId = sanitizeModelId(prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID))
             allowZeroFloor = prefs.getBoolean(KEY_ALLOW_ZERO_FLOOR, false)
+            smoothVocalRamp = prefs.getBoolean(KEY_SMOOTH_VOCAL_RAMP, true)
             forceSongEligibility = prefs.getBoolean(KEY_FORCE_SONG_ELIGIBILITY, false)
             qnnUnmappedSocMode = prefs.getString(KEY_QNN_UNMAPPED_SOC_MODE, "") ?: ""
             forceUnknownQcomSocState = prefs.getBoolean(KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, false)

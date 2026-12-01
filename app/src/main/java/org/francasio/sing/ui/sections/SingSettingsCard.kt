@@ -18,10 +18,12 @@ fun SingSettingsCard(
     preserveSide: Boolean,
     twoWaySlider: Boolean,
     allowZeroFloor: Boolean,
+    smoothVocalRamp: Boolean,
     forceSongEligibility: Boolean,
     onPreserveSideChange: (Boolean) -> Unit,
     onTwoWaySliderChange: (Boolean) -> Unit,
     onAllowZeroFloorChange: (Boolean) -> Unit,
+    onSmoothVocalRampChange: (Boolean) -> Unit,
     onForceSongEligibilityChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     canPreserveSide: Boolean = true
@@ -60,6 +62,15 @@ fun SingSettingsCard(
                 description = stringResource(id = R.string.setting_full_vocal_mute_desc),
                 checked = allowZeroFloor,
                 onCheckedChange = onAllowZeroFloorChange
+            )
+        }
+        item {
+            SettingSwitchRow(
+                icon = painterResource(id = R.drawable.ic_smoothing_slider_handle),
+                title = stringResource(id = R.string.setting_smooth_vocal_ramp_title),
+                description = stringResource(id = R.string.setting_smooth_vocal_ramp_desc),
+                checked = smoothVocalRamp,
+                onCheckedChange = onSmoothVocalRampChange
             )
         }
         item {

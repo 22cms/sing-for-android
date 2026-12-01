@@ -62,6 +62,8 @@
     <string name="desc_english_translation_fallback">Allows Apple\'s lyrics API to fallback to an english translation when one isn\'t available in the system language.</string>
     <string name="setting_full_vocal_mute_title">Remove slider limits</string>
     <string name="setting_full_vocal_mute_desc" formatted="false">Unlocks 0% vocal floor (full mute) and allows the slider to be set to 100% without disabling Sing Mode.</string>
+    <string name="setting_smooth_vocal_ramp_title">Smooth ramping</string>
+    <string name="setting_smooth_vocal_ramp_desc">Gradually smooths out volume changes when adjusting the Sing slider instead of applying them immediately.</string>
 
     <string name="setting_force_song_eligibility_title">Enable for all songs</string>
     <string name="desc_force_song_eligibility">Overrides server-side restrictions and ignores missing lyrics timing to allow Sing on all tracks.</string>

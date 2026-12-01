@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
     private val preserveSideState = mutableStateOf(false)
     private val twoWaySliderState = mutableStateOf(false)
     private val allowZeroFloorState = mutableStateOf(false)
+    private val smoothVocalRampState = mutableStateOf(false)
     private val forceSongEligibilityState = mutableStateOf(false)
     private val blurUnfocusedLyricsState = mutableStateOf(true)
     private val centerGroupLyricsState = mutableStateOf(true)
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
         preserveSideState.value = SingSettings.preserveSide
         twoWaySliderState.value = SingSettings.twoWaySlider
         allowZeroFloorState.value = SingSettings.allowZeroFloor
+        smoothVocalRampState.value = SingSettings.smoothVocalRamp
         forceSongEligibilityState.value = SingSettings.forceSongEligibility
         blurUnfocusedLyricsState.value = SingSettings.blurUnfocusedLyrics
         centerGroupLyricsState.value = SingSettings.centerGroupLyrics
@@ -192,6 +194,7 @@ class MainActivity : ComponentActivity() {
             val preserveSide by preserveSideState
             val twoWaySlider by twoWaySliderState
             val allowZeroFloor by allowZeroFloorState
+            val smoothVocalRamp by smoothVocalRampState
             val forceSongEligibility by forceSongEligibilityState
             val blurUnfocusedLyrics by blurUnfocusedLyricsState
             val centerGroupLyrics by centerGroupLyricsState
@@ -288,6 +291,7 @@ class MainActivity : ComponentActivity() {
                         canPreserveSide = canPreserveSide,
                         twoWaySlider = twoWaySlider,
                         allowZeroFloor = allowZeroFloor,
+                        smoothVocalRamp = smoothVocalRamp,
                         forceSongEligibility = forceSongEligibility,
                         blurUnfocusedLyrics = blurUnfocusedLyrics,
                         centerGroupLyrics = centerGroupLyrics,
@@ -313,6 +317,11 @@ class MainActivity : ComponentActivity() {
                         onAllowZeroFloorChange = { isChecked ->
                             allowZeroFloorState.value = isChecked
                             SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ALLOW_ZERO_FLOOR, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onSmoothVocalRampChange = { isChecked ->
+                            smoothVocalRampState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_SMOOTH_VOCAL_RAMP, isChecked)
                             SingSettings.broadcastSettings(this@MainActivity)
                         },
                         onForceSongEligibilityChange = { isChecked ->

@@ -48,6 +48,7 @@ class SingSettingsProvider : ContentProvider() {
                     putBoolean(SingSettings.KEY_FORCE_CPU, SingSettings.forceCpu)
                     putString(SingSettings.KEY_SELECTED_MODEL, SingSettings.selectedModelId)
                     putBoolean(SingSettings.KEY_ALLOW_ZERO_FLOOR, SingSettings.allowZeroFloor)
+                    putBoolean(SingSettings.KEY_SMOOTH_VOCAL_RAMP, SingSettings.smoothVocalRamp)
                     putBoolean(SingSettings.KEY_FORCE_SONG_ELIGIBILITY, SingSettings.forceSongEligibility)
                     putString(SingSettings.KEY_QNN_UNMAPPED_SOC_MODE, SingSettings.qnnUnmappedSocMode)
                     putBoolean(SingSettings.KEY_FORCE_UNKNOWN_QCOM_SOC_STATE, SingSettings.forceUnknownQcomSocState)

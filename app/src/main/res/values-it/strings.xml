@@ -45,6 +45,8 @@
     <string name="desc_english_translation_fallback">Consente all\'API dei testi Apple di ripiegarsi alla traduzione inglese quando non ne è disponibile una nella lingua di sistema.</string>
     <string name="setting_full_vocal_mute_title">Rimuovi i limiti del cursore</string>
     <string name="setting_full_vocal_mute_desc" formatted="false">Rimuove il livello minimo di volume sul cursore Sing, e consente di impostarlo al 100% senza azionarne la disattivazione.</string>
+    <string name="setting_smooth_vocal_ramp_title">Transizione graduale</string>
+    <string name="setting_smooth_vocal_ramp_desc">Attenua gradualmente i cambi di volume quando regoli il cursore Sing invece di applicarli immediatamente.</string>
     <string name="setting_force_song_eligibility_title">Abilita per tutti i brani</string>
     <string name="desc_force_song_eligibility">Ignora le restrizioni lato server e la mancanza di testi sincronizzati per consentire Sing su tutti i brani.</string>
     <string name="setting_eco_mode_title">Prendi pause di raffreddamento</string>

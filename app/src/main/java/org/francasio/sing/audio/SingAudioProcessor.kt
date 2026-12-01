@@ -362,7 +362,11 @@ class SingAudioProcessor(
             ensureCapacity(maxOf(65536, totalSamples * 8))
 
             val targetLevel = vocalLevel
-            smoothedLevel += 0.08f * (targetLevel - smoothedLevel)
+            if (SingSettings.smoothVocalRamp) {
+                smoothedLevel += 0.08f * (targetLevel - smoothedLevel)
+            } else {
+                smoothedLevel = targetLevel
+            }
 
             if (++logCounter % 200 == 1) {
                 Log.i(TAG, "Audio frames active: count=$logCounter, frames=$frameCount, enc=$encoding, ch=$channelCount, rate=$sampleRate, level=$smoothedLevel, singActive=$singActive, preserveSide=${engine.preserveSide}, twoWay=${engine.twoWaySlider}")

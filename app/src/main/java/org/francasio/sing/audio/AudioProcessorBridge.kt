@@ -89,6 +89,7 @@ class AudioProcessorBridge(
         try {
             val prefs = context.getSharedPreferences("apple_sing_cache", Context.MODE_PRIVATE)
             SingSettings.allowZeroFloor = prefs.getBoolean(SingSettings.KEY_ALLOW_ZERO_FLOOR, true)
+            SingSettings.smoothVocalRamp = prefs.getBoolean(SingSettings.KEY_SMOOTH_VOCAL_RAMP, false)
             SingSettings.twoWaySlider = prefs.getBoolean(SingSettings.KEY_TWO_WAY_SLIDER, false)
             SingSettings.preserveSide = prefs.getBoolean(SingSettings.KEY_PRESERVE_SIDE, false)
             SingSettings.forceSongEligibility = prefs.getBoolean(SingSettings.KEY_FORCE_SONG_ELIGIBILITY, true)
