@@ -39,6 +39,12 @@ object SingSettings {
     const val TARGET_CPU = "CPU"
     const val KEY_ALLOW_ZERO_FLOOR = "allow_zero_floor"
     const val KEY_SMOOTH_VOCAL_RAMP = "smooth_vocal_ramp"
+    const val KEY_PITCH_SEMITONES = "pitch_semitones"
+    const val KEY_ENABLE_PITCH_SHIFTING = "enable_pitch_shifting"
+    const val KEY_PRESERVE_VOCAL_FORMANTS = "preserve_vocal_formants"
+    const val KEY_PITCH_SHIFT_ECO_MODE = "pitch_shift_eco_mode"
+    const val KEY_USE_LATIN_NOTATION = "use_latin_notation"
+    const val KEY_PITCH_SINGLE_ROW_MODE = "pitch_single_row_mode"
     const val KEY_FORCE_SONG_ELIGIBILITY = "force_song_eligibility"
     const val KEY_MATERIAL_YOU = "material_you"
     const val KEY_BACK_TIP_LEARNED = "back_tip_learned"
@@ -138,7 +144,11 @@ object SingSettings {
         override fun readBundle(bundle: Bundle) { value = bundle.getBoolean(key, value) }
     }
 
-    private class IntSpec(key: String, default: Int) : SettingSpec<Int>(key, default) {
+    private class IntSpec(
+        key: String,
+        default: Int,
+        synced: Boolean = true
+    ) : SettingSpec<Int>(key, default, synced) {
         override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
             value = prefs.getInt(key, default)
         }
@@ -181,7 +191,8 @@ object SingSettings {
         synced: Boolean = true
     ) = register(BoolSpec(key, default, cacheDefault, dynamicDefault, synced))
 
-    private fun intSetting(key: String, default: Int) = register(IntSpec(key, default))
+    private fun intSetting(key: String, default: Int, synced: Boolean = true) =
+        register(IntSpec(key, default, synced))
 
     private fun stringSetting(
         key: String,
@@ -204,6 +215,12 @@ object SingSettings {
     var hasDownloadedModels: Boolean by boolSetting(KEY_HAS_DOWNLOADED_MODELS, false)
     var allowZeroFloor: Boolean by boolSetting(KEY_ALLOW_ZERO_FLOOR, false)
     var smoothVocalRamp: Boolean by boolSetting(KEY_SMOOTH_VOCAL_RAMP, true)
+    var pitchSemitones: Int by intSetting(KEY_PITCH_SEMITONES, 0, synced = false)
+    var enablePitchShifting: Boolean by boolSetting(KEY_ENABLE_PITCH_SHIFTING, false)
+    var preserveVocalFormants: Boolean by boolSetting(KEY_PRESERVE_VOCAL_FORMANTS, false)
+    var pitchShiftEcoMode: Boolean by boolSetting(KEY_PITCH_SHIFT_ECO_MODE, false)
+    var useLatinNotation: Boolean by boolSetting(KEY_USE_LATIN_NOTATION, false)
+    var pitchSingleRowMode: Boolean by boolSetting(KEY_PITCH_SINGLE_ROW_MODE, false)
     var forceSongEligibility: Boolean by boolSetting(KEY_FORCE_SONG_ELIGIBILITY, false)
     var materialYou: Boolean by boolSetting(KEY_MATERIAL_YOU, true, synced = false)
     var backTipLearned: Boolean by boolSetting(KEY_BACK_TIP_LEARNED, false, synced = false)
@@ -229,6 +246,9 @@ object SingSettings {
         }
 
     // --- Non-synced / runtime & heartbeat state ---
+
+    /** Session state: pitch shifting is engaged in the player ( RubberBand stays warm even at 0 st). */
+    @Volatile var pitchShiftEngaged: Boolean = false
 
     @Volatile var lastHeartbeatTime: Long = 0L
     @Volatile var lastHeartbeatManager: String? = null
@@ -460,6 +480,53 @@ object SingSettings {
         prefs.edit().putInt(key, value).apply()
         (specsByKey[key] as? IntSpec)?.value = value
         onLocalSettingsChanged?.invoke()
+    }
+
+    fun getPitchSingleRowMode(context: Context): Boolean {
+        if (pitchSingleRowMode) return true
+        val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_PITCH_SINGLE_ROW_MODE, false)
+    }
+
+    fun setPitchSingleRowMode(context: Context, enabled: Boolean) =
+        saveLocal(context, KEY_PITCH_SINGLE_ROW_MODE, enabled)
+
+    /**
+     * Pushes a single setting change from inside the Apple Music process to the module provider so
+     * the module app stays in sync, then runs the in-process change callback so the audio pipeline
+     * and the hooked UI pick the new value up immediately.
+     */
+    private fun pushRemoteSetting(context: Context, key: String, value: Any) {
+        try {
+            val uri = Uri.parse("content://org.francasio.sing.provider")
+            val extras = Bundle().apply {
+                putString("key", key)
+                when (value) {
+                    is Boolean -> putBoolean("value", value)
+                    is Int -> putInt("value", value)
+                    is String -> putString("value", value)
+                }
+            }
+            context.contentResolver.call(uri, METHOD_SET_SETTING, null, extras)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not push setting '$key' to provider: ${t.message}")
+        }
+    }
+
+    /** Persists a boolean setting from inside the Apple Music process via the module provider. */
+    fun saveRemoteBooleanSetting(context: Context, key: String, value: Boolean) {
+        (specsByKey[key] as? BoolSpec)?.value = value
+        pushRemoteSetting(context, key, value)
+        onChangeCallback?.invoke()
+    }
+
+    /**
+     * Notifies the in-process audio pipeline that a setting was changed directly on the SingSettings
+     * object (e.g. by the in-player pitch controls). [pitchSemitones] is a non-synced runtime value,
+     * so it lives only in the host process and never round-trips through the module provider.
+     */
+    fun notifyInProcessChange() {
+        onChangeCallback?.invoke()
     }
 
     fun updateHasDownloadedModels(context: Context): Boolean {

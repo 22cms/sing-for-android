@@ -64,6 +64,17 @@
     <string name="setting_full_vocal_mute_desc" formatted="false">Unlocks 0% vocal floor (full mute) and allows the slider to be set to 100% without disabling Sing Mode.</string>
     <string name="setting_smooth_vocal_ramp_title">Smooth ramping</string>
     <string name="setting_smooth_vocal_ramp_desc">Gradually smooths out volume changes when adjusting the Sing slider instead of applying them immediately.</string>
+    <!-- Pitch Shifting Settings -->
+    <string name="title_pitch_shifting">Pitch Shifting</string>
+    <string name="setting_enable_pitch_shifting_title">Enable Pitch Shifting</string>
+    <string name="desc_enable_pitch_shifting">Replaces the lyrics Translate button with an in-player pitch shift control while Sing mode is active.</string>
+    <string name="setting_preserve_vocal_formants_title">Preserve vocal formants</string>
+    <string name="setting_preserve_vocal_formants_desc">Keeps natural vocal timbre when pitch shifting so voices don\'t sound like chipmunks or giants.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">The neural model you\'re using merges backing vocals into its instrumental output, so they will not be affected by formant preservation.</string>
+    <string name="setting_pitch_shift_eco_title">Pitch shift eco mode</string>
+    <string name="setting_pitch_shift_eco_desc">Uses Rubberband R2 (Faster) instead of R3 (Finer) to reduce CPU load during pitch shifting.</string>
+    <string name="setting_use_latin_notation_title">Use Latin notation</string>
+    <string name="desc_use_latin_notation">Switches displayed musical keys from Anglo-Saxon (A, B, C…) to Latin (Do, Re, Mi… Do!).</string>
 
     <string name="setting_force_song_eligibility_title">Enable for all songs</string>
     <string name="desc_force_song_eligibility">Overrides server-side restrictions and ignores missing lyrics timing to allow Sing on all tracks.</string>
@@ -165,4 +176,6 @@
     <string name="flag_force_htp_fp16_supported_desc">Forces hardware detection to treat Hexagon HTP FP16 as supported, overriding unknown/QDQ16-only detection.</string>
     <string name="flag_debug_model_fetching_title">Route model and update fetching to localhost</string>
     <string name="flag_debug_model_fetching_desc">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>
+    <string name="flag_pitch_single_row_title">Single-row pitch controls</string>
+    <string name="flag_pitch_single_row_desc">Expands the in-player pitch shift controls into a single horizontal row instead of a 2x2 grid.</string>
 </resources>

@@ -32,6 +32,29 @@ object ReflectionUtils {
         return null
     }
 
+    /**
+     * Find a referenced type by binary-name suffix, scanning the class hierarchy's fields and
+     * method parameters. Useful when a nested model class moves between packages (e.g.
+     * `SongInfo$SongInfoPtr` moved from `ttml` to `ttml.javanative.model`) without depending on
+     * the full, version-specific class name.
+     */
+    fun findReferencedType(clazz: Class<*>, nameSuffix: String): Class<*>? {
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (field in current.declaredFields) {
+                if (field.type.name.endsWith(nameSuffix)) return field.type
+            }
+            for (method in current.declaredMethods) {
+                for (paramType in method.parameterTypes) {
+                    if (paramType.name.endsWith(nameSuffix)) return paramType
+                }
+                if (method.returnType.name.endsWith(nameSuffix)) return method.returnType
+            }
+            current = current.superclass
+        }
+        return null
+    }
+
     fun findMethods(clazz: Class<*>, methodName: String): List<Method> {
         val matches = mutableListOf<Method>()
         var current: Class<*>? = clazz
@@ -86,6 +109,69 @@ object ReflectionUtils {
             current = current.superclass
         }
         return null
+    }
+
+    /**
+     * Update-proof lookup: every method in the hierarchy with the given return type and
+     * parameter types, regardless of name. Used when several obfuscated methods share a
+     * signature and all of them can safely receive the same hook.
+     */
+    fun findMethodsBySignature(
+        clazz: Class<*>,
+        returnType: Class<*>,
+        vararg paramTypes: Class<*>
+    ): List<Method> {
+        val matches = mutableListOf<Method>()
+        val seen = HashSet<String>()
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (method in current.declaredMethods) {
+                if (method.returnType == returnType && method.parameterTypes.contentEquals(paramTypes) &&
+                    java.lang.reflect.Modifier.isAbstract(method.modifiers).not()
+                ) {
+                    // An override and its superclass declaration have equal signatures; hook
+                    // the most-derived one only, since its proceed() reaches the base method.
+                    val key = method.name + method.parameterTypes.joinToString(",") { it.name }
+                    if (seen.add(key)) {
+                        method.isAccessible = true
+                        matches.add(method)
+                    }
+                }
+            }
+            current = current.superclass
+        }
+        return matches
+    }
+
+    /**
+     * Enumerates the class names contained in a BaseDexClassLoader's dex files without
+     * loading them. Lets a fallback locate a re-obfuscated class by structure instead of name.
+     */
+    fun enumerateClassNames(classLoader: ClassLoader): List<String> {
+        val names = ArrayList<String>()
+        try {
+            val loaderClass: Class<*> = classLoader.javaClass
+            val pathListField = generateSequence(loaderClass) { it.superclass }
+                .firstNotNullOfOrNull { it.getDeclaredField("pathList") }
+            if (pathListField != null) {
+                pathListField.isAccessible = true
+            }
+            val pathList = pathListField?.get(classLoader) ?: return names
+            val elementsField = pathList.javaClass.getDeclaredField("dexElements").apply { isAccessible = true }
+            val elements = elementsField.get(pathList) as? Array<*> ?: return names
+            for (element in elements) {
+                val dexFile = element?.javaClass?.getDeclaredField("dexFile")
+                    ?.apply { isAccessible = true }
+                    ?.get(element) ?: continue
+                val entries = dexFile.javaClass
+                    .getMethod("entries")
+                    .invoke(dexFile) as? java.util.Enumeration<*> ?: continue
+                while (entries.hasMoreElements()) {
+                    (entries.nextElement() as? String)?.let(names::add)
+                }
+            }
+        } catch (_: Throwable) {}
+        return names
     }
 
     fun findConstructor(clazz: Class<*>, vararg paramTypes: Class<*>): Constructor<*>? {

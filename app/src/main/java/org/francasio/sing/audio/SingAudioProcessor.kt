@@ -20,7 +20,8 @@ class SingAudioProcessor(
     private val context: Context,
     private val moduleApkPath: String,
     private val managerInfo: String? = null,
-    private val onSettingsChanged: () -> Unit = {}
+    private val onSettingsChanged: () -> Unit = {},
+    private val onPitchSyncRequired: (Long) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "AppleSing_Processor"
@@ -103,7 +104,8 @@ class SingAudioProcessor(
     val bufferedCushionMs: Long
         get() = aiEngine?.let { engine ->
             val cushion = engine.cushionFrames
-            if (cushion > 0L) (cushion * 1000L) / 44100L else 0L
+            val rate = engine.modelSampleRate.toLong()
+            if (cushion > 0L && rate > 0L) (cushion * 1000L) / rate else 0L
         } ?: 0L
 
     private var smoothedLevel: Float = 0.0f
@@ -127,6 +129,10 @@ class SingAudioProcessor(
     private val initializationGeneration = java.util.concurrent.atomic.AtomicLong()
 
     private var logCounter = 0
+    private var hasSyncedPitchState = false
+    private var lastSyncedPitchActive = false
+    private var lastSyncedPreserveFormants = false
+    private var lastSyncedPitchEcoMode = false
 
     @Volatile
     private var aiEngine: AiStemSeparationEngine? = null
@@ -148,9 +154,44 @@ class SingAudioProcessor(
         ensureEngineInitialized()
     }
 
+    private fun syncEngineFlags(engine: AiStemSeparationEngine?) {
+        val nowPitchActive = SingSettings.pitchShiftEngaged
+        val nowPreserveFormants = SingSettings.preserveVocalFormants
+        val nowPitchEco = SingSettings.pitchShiftEcoMode
+
+        if (hasSyncedPitchState && isEnabled) {
+            val reengaged = !lastSyncedPitchActive && nowPitchActive
+            val modeChanged = (nowPitchActive || engine?.isPitchActive == true) &&
+                (nowPreserveFormants != lastSyncedPreserveFormants || nowPitchEco != lastSyncedPitchEcoMode)
+            if (reengaged || modeChanged) {
+                onPitchSyncRequired(if (reengaged) 220L else 150L)
+            }
+        }
+        hasSyncedPitchState = true
+        lastSyncedPitchActive = nowPitchActive
+        lastSyncedPreserveFormants = nowPreserveFormants
+        lastSyncedPitchEcoMode = nowPitchEco
+
+        engine?.apply {
+            preserveSide = SingSettings.preserveSide
+            twoWaySlider = SingSettings.twoWaySlider
+            pitchShiftEnabled = SingSettings.pitchShiftEngaged
+            pitchSemitones = SingSettings.pitchSemitones
+            preserveVocalFormants = nowPreserveFormants
+            pitchShiftEcoMode = nowPitchEco
+            ecoMode = SingSettings.ecoMode
+            onPitchBypassCompleted = {
+                if (isEnabled && !SingSettings.pitchShiftEngaged) {
+                    onPitchSyncRequired(0L)
+                }
+            }
+        }
+    }
+
     @Synchronized
     fun ensureEngineInitialized() {
         if (released) return
+        syncEngineFlags(aiEngine)
         val generation = initializationGeneration.incrementAndGet()
         val selectedModel = SingSettings.selectedModelId
         val threads = SingSettings.threadCount
@@ -202,11 +243,7 @@ class SingAudioProcessor(
                         if (released || generation != initializationGeneration.get()) return@execute
                         if (engine == null) aiEngine = AiStemSeparationEngine(backend)
                         if (changed) resetResampling()
-                        aiEngine?.apply {
-                            preserveSide = SingSettings.preserveSide
-                            twoWaySlider = SingSettings.twoWaySlider
-                            ecoMode = SingSettings.ecoMode
-                        }
+                        syncEngineFlags(aiEngine)
                         isEngineReady = true
                         changed
                     }
@@ -234,13 +271,16 @@ class SingAudioProcessor(
         }
     }
 
-    private fun configureResampling(sampleRate: Int) {
-        if (sampleRate == currentSampleRate && downResampler != null && upResampler != null) return
+    private var currentTargetSampleRate = -1
+
+    private fun configureResampling(sampleRate: Int, targetSampleRate: Int) {
+        if (sampleRate == currentSampleRate && targetSampleRate == currentTargetSampleRate && downResampler != null && upResampler != null) return
         downResampler?.close()
         upResampler?.close()
-        downResampler = StereoResampler(sampleRate, 44100)
-        upResampler = StereoResampler(44100, sampleRate)
+        downResampler = StereoResampler(sampleRate, targetSampleRate)
+        upResampler = StereoResampler(targetSampleRate, sampleRate)
         currentSampleRate = sampleRate
+        currentTargetSampleRate = targetSampleRate
     }
 
     private fun resetResampling() {
@@ -249,6 +289,7 @@ class SingAudioProcessor(
         downResampler = null
         upResampler = null
         currentSampleRate = -1
+        currentTargetSampleRate = -1
         sourceFrames = 0L
         outputFramesWritten = 0L
         sourceEnded = false
@@ -271,15 +312,16 @@ class SingAudioProcessor(
     }
 
     private fun writeAvailableOutput(
-        processorObj: Any, engine: AiStemSeparationEngine, sampleRate: Int, encoding: Int, frames44k: Int
+        processorObj: Any, engine: AiStemSeparationEngine, sampleRate: Int, encoding: Int, framesModel: Int
     ): Int {
-        val outputCapacity = ((frames44k * sampleRate.toLong() + 44099) / 44100 + 2).toInt()
-        ensureCapacity(maxOf(65536, maxOf(frames44k, outputCapacity) * 2))
-        val produced = if (sampleRate == 44100) {
-            engine.popVocalAndBlend(outFloats, frames44k, smoothedLevel)
+        val targetRate = engine.modelSampleRate
+        val outputCapacity = ((framesModel * sampleRate.toLong() + targetRate - 1) / targetRate + 2).toInt()
+        ensureCapacity(maxOf(65536, maxOf(framesModel, outputCapacity) * 2))
+        val produced = if (sampleRate == targetRate) {
+            engine.popVocalAndBlend(outFloats, framesModel, smoothedLevel)
         } else {
-            configureResampling(sampleRate)
-            val popped = engine.popVocalAndBlend(resampledOutFloats, frames44k, smoothedLevel)
+            configureResampling(sampleRate, targetRate)
+            val popped = engine.popVocalAndBlend(resampledOutFloats, framesModel, smoothedLevel)
             upResampler!!.resample(resampledOutFloats, popped, outFloats)
         }
         return writePcmOutput(processorObj, produced, encoding)
@@ -340,7 +382,8 @@ class SingAudioProcessor(
                 return
             }
 
-            val framesToAdd = if (sampleRate == 44100) frameCount else ((frameCount * 44100L + sampleRate - 1) / sampleRate).toInt() + 1
+            val targetRate = engine.modelSampleRate
+            val framesToAdd = if (sampleRate == targetRate) frameCount else ((frameCount * targetRate.toLong() + sampleRate - 1) / sampleRate).toInt() + 1
 
             val canAccept = engine.canAcceptInput(framesToAdd)
             if (!canAccept) {
@@ -411,17 +454,17 @@ class SingAudioProcessor(
             inputBuffer.position(inputBuffer.limit())
             sourceFrames += frameCount
 
-            val frames44k = if (sampleRate == 44100) {
+            val framesModel = if (sampleRate == targetRate) {
                 engine.pushInput(inFloats, frameCount)
                 frameCount
             } else {
-                configureResampling(sampleRate)
+                configureResampling(sampleRate, targetRate)
                 val produced = downResampler!!.resample(inFloats, frameCount, resampledInFloats)
                 engine.pushInput(resampledInFloats, produced)
                 produced
             }
             // Use the actual resampler count, never independently round each buffer.
-            writeAvailableOutput(processorObj, engine, sampleRate, encoding, frames44k)
+            writeAvailableOutput(processorObj, engine, sampleRate, encoding, framesModel)
 
             // Update VocalsAudioProcessor internal fields
             try {
@@ -454,7 +497,7 @@ class SingAudioProcessor(
         if (sourceEnded) return
         sourceEnded = true
         val engine = aiEngine
-        if (isEnabled && engine?.active == true && currentSampleRate != 44100) {
+        if (isEnabled && engine?.active == true && currentSampleRate != engine.modelSampleRate) {
             val tail = downResampler?.finish(resampledInFloats) ?: 0
             if (tail > 0) engine.pushInput(resampledInFloats, tail)
         }
@@ -515,10 +558,10 @@ class SingAudioProcessor(
 
         if (channelCount != 2) return null
 
-        val available44k = engine.availableVocalFrames
-        val written = if (available44k > 0L) {
-            writeAvailableOutput(processorObj, engine, sampleRate, encoding, minOf(2048L, available44k).toInt())
-        } else if (engine.isEnded() && sampleRate != 44100 && !outputResamplerDrained) {
+        val availableModel = engine.availableVocalFrames
+        val written = if (availableModel > 0L) {
+            writeAvailableOutput(processorObj, engine, sampleRate, encoding, minOf(2048L, availableModel).toInt())
+        } else if (engine.isEnded() && sampleRate != engine.modelSampleRate && !outputResamplerDrained) {
             val tail = upResampler?.finish(outFloats) ?: 0
             outputResamplerDrained = true
             writePcmOutput(processorObj, tail, encoding)

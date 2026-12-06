@@ -28,7 +28,7 @@ class OnnxInferenceBackend(
         private const val TAG = "AppleSing_ONNX"
     }
 
-    override val numBins: Int = if (modelInfo.isTimeDomain) {
+    override val numBins: Int = if (modelInfo.isTimeDomain || modelInfo.isBandScNet) {
         modelInfo.numBins
     } else {
         val inInfo = session.inputInfo.values.firstOrNull()?.info as? ai.onnxruntime.TensorInfo
@@ -78,12 +78,28 @@ class OnnxInferenceBackend(
     private var pingPong = 0
 
     init {
-        if (modelInfo.isTimeDomain) {
-            val audioInName = session.inputNames.find { it == "audio" || !it.contains("in_state") } ?: session.inputNames.first()
-            val audioOutName = session.outputNames.find { it == "audio_out" || !it.contains("out_state") } ?: session.outputNames.first()
+        if (modelInfo.isTimeDomain || modelInfo.isBandScNet) {
+            val audioInName: String
+            val audioOutName: String
+            val stateInNamesList: List<String>
+            val stateOutNamesList: List<String>
+            val mainInFloats: Int
 
-            val stateInNamesList = session.inputNames.filter { it != audioInName && it.contains("in_state") }.sorted()
-            val stateOutNamesList = stateInNamesList.map { it.replace("__in_state", "__out_state") }
+            if (modelInfo.isBandScNet) {
+                val allIn = session.inputNames.toList()
+                val allOut = session.outputNames.toList()
+                audioInName = allIn.first()
+                audioOutName = allOut.first()
+                stateInNamesList = allIn.drop(1)
+                stateOutNamesList = allOut.drop(1)
+                mainInFloats = org.francasio.sing.audio.BandScNetDsp.INPUT_TENSOR_SIZE
+            } else {
+                audioInName = session.inputNames.find { it == "audio" || !it.contains("in_state") } ?: session.inputNames.first()
+                audioOutName = session.outputNames.find { it == "audio_out" || !it.contains("out_state") } ?: session.outputNames.first()
+                stateInNamesList = session.inputNames.filter { it != audioInName && it.contains("in_state") }.sorted()
+                stateOutNamesList = stateInNamesList.map { it.replace("__in_state", "__out_state") }
+                mainInFloats = 2 * 1 * 1 * modelInfo.blockSize
+            }
 
             inputNames = listOf(audioInName) + stateInNamesList
             outputNames = listOf(audioOutName) + stateOutNamesList
@@ -93,12 +109,11 @@ class OnnxInferenceBackend(
             val outAudioInfo = session.outputInfo[audioOutName]?.info as? ai.onnxruntime.TensorInfo
             isAudioOutFp16 = outAudioInfo?.type == OnnxJavaType.FLOAT16
 
-            val audioFloats = 2 * 1 * 1 * modelInfo.blockSize
             if (isAudioInFp16) {
-                inAudioShortBuffer = ByteBuffer.allocateDirect(audioFloats * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+                inAudioShortBuffer = ByteBuffer.allocateDirect(mainInFloats * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
                 inAudioFloatBuffer = null
             } else {
-                inAudioFloatBuffer = ByteBuffer.allocateDirect(audioFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                inAudioFloatBuffer = ByteBuffer.allocateDirect(mainInFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                 inAudioShortBuffer = null
             }
 
@@ -303,6 +318,112 @@ class OnnxInferenceBackend(
             }
         } finally {
             audioTensor.close()
+        }
+    }
+
+    override fun runBandScNet(stftInput: FloatArray, stftOutput: FloatArray) {
+        // Model layout is [1, bins(1024), frames(8), 4/16 components], while DSP uses
+        // [frames, components, bins]. Transpose at the boundary.
+        val bins = org.francasio.sing.audio.BandScNetDsp.MODEL_BINS
+        val frames = org.francasio.sing.audio.BandScNetDsp.FRAMES_PER_BLOCK
+        val compsIn = 4
+        val compsOut = 16
+        val inShape = longArrayOf(1L, bins.toLong(), frames.toLong(), compsIn.toLong())
+        val outCount = org.francasio.sing.audio.BandScNetDsp.OUTPUT_TENSOR_SIZE
+
+        // Transpose DSP [f, c, b] -> model [b, f, c]
+        val modelIn = FloatArray(org.francasio.sing.audio.BandScNetDsp.INPUT_TENSOR_SIZE)
+        for (f in 0 until frames) {
+            for (c in 0 until compsIn) {
+                for (b in 0 until bins) {
+                    modelIn[(b * frames + f) * compsIn + c] = stftInput[(f * compsIn + c) * bins + b]
+                }
+            }
+        }
+
+        val mainTensor: OnnxTensor = if (isAudioInFp16) {
+            val sb = inAudioShortBuffer!!
+            sb.clear()
+            for (i in 0 until org.francasio.sing.audio.BandScNetDsp.INPUT_TENSOR_SIZE) {
+                sb.put(Half.toHalf(modelIn[i]))
+            }
+            sb.flip()
+            OnnxTensor.createTensor(env, sb, inShape, OnnxJavaType.FLOAT16)
+        } else {
+            val fb = inAudioFloatBuffer!!
+            fb.clear()
+            fb.put(modelIn, 0, org.francasio.sing.audio.BandScNetDsp.INPUT_TENSOR_SIZE)
+            fb.flip()
+            OnnxTensor.createTensor(env, fb, inShape)
+        }
+
+        val inTensors = if (pingPong == 0) stateTensorsA else stateTensorsB
+        val outBuffers = if (pingPong == 0) stateBuffersB else stateBuffersA
+
+        val inputMap = HashMap<String, OnnxTensor>(1 + numStates)
+        inputMap[inputNames[0]] = mainTensor
+        if (numStates > 0 && inTensors != null) {
+            for (i in 0 until numStates) {
+                inputMap[inputNames[i + 1]] = inTensors[i]
+            }
+        }
+
+        try {
+            val result = session.run(inputMap)
+            try {
+                val outOpt = result.get(outputNames[0])
+                val outTensor = if (outOpt.isPresent) outOpt.get() as OnnxTensor else result.get(0) as OnnxTensor
+                val modelOut = FloatArray(outCount)
+                if (isAudioOutFp16) {
+                    val outSb = outTensor.shortBuffer
+                    outSb.rewind()
+                    for (i in 0 until outCount) {
+                        modelOut[i] = Half.toFloat(outSb.get(i))
+                    }
+                } else {
+                    val outFb = outTensor.floatBuffer
+                    outFb.rewind()
+                    outFb.get(modelOut, 0, outCount)
+                }
+
+                // Transpose model [b, f, 16] -> DSP [f, 16, b]
+                for (f in 0 until frames) {
+                    for (c in 0 until compsOut) {
+                        for (b in 0 until bins) {
+                            stftOutput[(f * compsOut + c) * bins + b] = modelOut[(b * frames + f) * compsOut + c]
+                        }
+                    }
+                }
+
+                if (numStates > 0 && outBuffers != null) {
+                    for (i in 0 until numStates) {
+                        val outName = outputNames[i + 1]
+                        val sOpt = result.get(outName)
+                        val sTensor = if (sOpt.isPresent) sOpt.get() as OnnxTensor else result.get(i + 1) as OnnxTensor
+                        when (val dest = outBuffers[i]) {
+                            is ShortBuffer -> {
+                                dest.clear()
+                                val src = sTensor.shortBuffer
+                                src.rewind()
+                                dest.put(src)
+                                dest.rewind()
+                            }
+                            is FloatBuffer -> {
+                                dest.clear()
+                                val src = sTensor.floatBuffer
+                                src.rewind()
+                                dest.put(src)
+                                dest.rewind()
+                            }
+                        }
+                    }
+                    pingPong = 1 - pingPong
+                }
+            } finally {
+                result.close()
+            }
+        } finally {
+            mainTensor.close()
         }
     }
 

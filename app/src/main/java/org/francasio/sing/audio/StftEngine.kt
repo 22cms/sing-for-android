@@ -13,43 +13,56 @@ class StftEngine : AutoCloseable {
         const val MAX_TENSOR_SIZE = 4 * MAX_N_BINS * N_FRAMES // 3,145,728 floats (dim_f = 3072)
 
         init {
-            try {
-                System.loadLibrary("sing_dsp")
-            } catch (e: UnsatisfiedLinkError) {
-                var loaded = false
-                val apkPath = org.francasio.sing.provider.SingSettings.resolvedModulePath
-                if (!apkPath.isNullOrEmpty()) {
-                    try {
-                        val apkFile = java.io.File(apkPath)
-                        if (apkFile.exists()) {
-                            java.util.zip.ZipFile(apkFile).use { zip ->
-                                val abis = android.os.Build.SUPPORTED_ABIS
-                                var matchEntry: java.util.zip.ZipEntry? = null
-                                for (abi in abis) {
-                                    val entry = zip.getEntry("lib/$abi/libsing_dsp.so")
-                                    if (entry != null) {
-                                        matchEntry = entry
-                                        break
-                                    }
-                                }
-                                if (matchEntry != null) {
-                                    val tempLib = java.io.File.createTempFile("libsing_dsp", ".so")
-                                    tempLib.deleteOnExit()
-                                    zip.getInputStream(matchEntry).use { input ->
-                                        java.io.FileOutputStream(tempLib).use { output ->
-                                            input.copyTo(output)
+            ensureNativeLoaded()
+        }
+
+        fun ensureNativeLoaded() {
+            if (nativeLoaded) return
+            synchronized(this) {
+                if (nativeLoaded) return
+                try {
+                    System.loadLibrary("sing_dsp")
+                    nativeLoaded = true
+                } catch (e: UnsatisfiedLinkError) {
+                    var loaded = false
+                    val apkPath = org.francasio.sing.provider.SingSettings.resolvedModulePath
+                    if (!apkPath.isNullOrEmpty()) {
+                        try {
+                            val apkFile = java.io.File(apkPath)
+                            if (apkFile.exists()) {
+                                java.util.zip.ZipFile(apkFile).use { zip ->
+                                    val abis = android.os.Build.SUPPORTED_ABIS
+                                    var matchEntry: java.util.zip.ZipEntry? = null
+                                    for (abi in abis) {
+                                        val entry = zip.getEntry("lib/$abi/libsing_dsp.so")
+                                        if (entry != null) {
+                                            matchEntry = entry
+                                            break
                                         }
                                     }
-                                    System.load(tempLib.absolutePath)
-                                    loaded = true
+                                    if (matchEntry != null) {
+                                        val tempLib = java.io.File.createTempFile("libsing_dsp", ".so")
+                                        tempLib.deleteOnExit()
+                                        zip.getInputStream(matchEntry).use { input ->
+                                            java.io.FileOutputStream(tempLib).use { output ->
+                                                input.copyTo(output)
+                                            }
+                                        }
+                                        System.load(tempLib.absolutePath)
+                                        loaded = true
+                                    }
                                 }
                             }
-                        }
-                    } catch (_: Throwable) {}
+                        } catch (_: Throwable) {}
+                    }
+                    if (!loaded) throw e
+                    nativeLoaded = true
                 }
-                if (!loaded) throw e
             }
         }
+
+        @Volatile
+        private var nativeLoaded = false
 
         @JvmStatic
         external fun nativeResamplerCreate(fromRate: Int, toRate: Int): Long

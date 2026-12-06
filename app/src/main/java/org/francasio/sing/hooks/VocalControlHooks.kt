@@ -28,11 +28,36 @@ class VocalControlHooks(
     private val updateSliderIcon: (View, Float?) -> Unit,
     private val defaultVocalFloor: () -> Float?,
     private val onSingModeChanged: (Boolean) -> Unit,
+    private val onSeekOrSkip: () -> Unit = {},
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
     private var lastShortcutLaunchTime = 0L
     private var currentPlayerController: WeakReference<Any>? = null
+    private val syncResetRunnable = Runnable {
+        try {
+            val processor = audioProcessor() ?: return@Runnable
+            if (!processor.isEnabled) return@Runnable
+            val controller = currentPlayerController?.get() ?: return@Runnable
+            val pos = (ReflectionUtils.callMethod(controller, "getCurrentPosition") as? Number)?.toLong()
+                ?: -1L
+            if (pos >= 0L) {
+                ReflectionUtils.callMethod(controller, "seekToPosition", pos)
+                logInfo("Triggered controller.seekToPosition($pos ms) to reset sync after pitch update")
+            }
+        } catch (t: Throwable) {
+            logError("Failed to trigger pitch sync reset", t)
+        }
+    }
+
+    fun requestSyncReset(delayMs: Long = 200L) {
+        mainHandler.removeCallbacks(syncResetRunnable)
+        if (delayMs <= 0L) {
+            mainHandler.post(syncResetRunnable)
+        } else {
+            mainHandler.postDelayed(syncResetRunnable, delayMs)
+        }
+    }
 
     fun installPlaybackController(
         classLoader: ClassLoader,
@@ -102,6 +127,12 @@ class VocalControlHooks(
                     onSingModeChanged(enabled)
                     logInfo("LocalMediaPlayerController.setVocalAttenuationMode: mode=$mode (enabled=$enabled, wasSingActive=$wasSingActive, pos=$currentPosition ms, cushion=$cushionMs ms)")
                     val result = chain.proceed()
+                    currentVocalControl()?.let { ctrl ->
+                        mainHandler.post { updateSliderIcon(ctrl, null) }
+                        if (!enabled) {
+                            mainHandler.postDelayed({ updateSliderIcon(ctrl, null) }, 150L)
+                        }
+                    }
 
                     if (wasSingActive && !enabled && currentPosition >= 0L && cushionMs > 240L) {
                         val delayMs = cushionMs - 240L
@@ -118,13 +149,46 @@ class VocalControlHooks(
                                     maxOf(0L, currentPosition - 300L)
                                 }
                                 logInfo("Sing disabled: nowPos=$nowPosition ms, currentPos=$currentPosition ms, delayMs=$delayMs ms -> targetMs=$targetMs ms")
+                                org.francasio.sing.SingXposedEntry.internalSeekInProgress = true
                                 ReflectionUtils.callMethod(activeController, "seekToPosition", targetMs)
+                                org.francasio.sing.SingXposedEntry.internalSeekInProgress = false
                                 logInfo("Triggered controller.seekToPosition($targetMs ms) to restore sync on Sing disable")
                             } catch (t: Throwable) {
+                                org.francasio.sing.SingXposedEntry.internalSeekInProgress = false
                                 logError("Failed to invoke seekToPosition after Sing disable", t)
                             }
                         }, 120L)
                     }
+                    result
+                }
+            }
+
+            // Seek / skip detection. The local controller is what the media session calls for
+            // every user-initiated seek or track change (see MediaPlaybackManager.seekTo /
+            // skipToNext), so these hooks cover the seek bar, queue taps and up-next skips.
+            ReflectionUtils.findMethod(controllerClass, "seekToPosition", java.lang.Long.TYPE)?.let { method ->
+                hookMethod(method) { chain ->
+                    val result = chain.proceed()
+                    if (!org.francasio.sing.SingXposedEntry.internalSeekInProgress) onSeekOrSkip()
+                    mainHandler.post { currentVocalControl()?.let { updateSliderIcon(it, null) } }
+                    result
+                }
+            }
+            listOf("skipToNextItem", "skipToPreviousItem").forEach { name ->
+                ReflectionUtils.findMethod(controllerClass, name)?.let { method ->
+                    hookMethod(method) { chain ->
+                        val result = chain.proceed()
+                        onSeekOrSkip()
+                        mainHandler.post { currentVocalControl()?.let { updateSliderIcon(it, null) } }
+                        result
+                    }
+                }
+            }
+            ReflectionUtils.findMethod(controllerClass, "skipToQueueItemWithId", java.lang.Long.TYPE)?.let { method ->
+                hookMethod(method) { chain ->
+                    val result = chain.proceed()
+                    onSeekOrSkip()
+                    mainHandler.post { currentVocalControl()?.let { updateSliderIcon(it, null) } }
                     result
                 }
             }
@@ -149,21 +213,10 @@ class VocalControlHooks(
         hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit
     ) {
         try {
-            val touchListenerClass = ReflectionUtils.findClass(
-                "com.apple.android.music.common.views.VocalAttenuationControl\$e",
-                classLoader
-            )
-            if (touchListenerClass != null) {
-                val onTouch = ReflectionUtils.findMethod(
-                    touchListenerClass,
-                    "onTouch",
-                    View::class.java,
-                    MotionEvent::class.java
-                )
-                if (onTouch != null) installTouchHook(onTouch, hookMethod)
-            }
+            installVocalTouchListenerHook(vocalControlClass, classLoader, hookMethod)
 
-            ReflectionUtils.findMethod(vocalControlClass, "q", java.lang.Boolean.TYPE)?.let { method ->
+            (ReflectionUtils.findMethod(vocalControlClass, "q", java.lang.Boolean.TYPE)
+                ?: vocalControlClass.declaredMethods.firstOrNull { m -> m.parameterTypes.size == 1 && (m.parameterTypes[0] == Boolean::class.javaPrimitiveType || m.parameterTypes[0] == java.lang.Boolean::class.java) })?.let { method ->
                 hookMethod(method) { chain ->
                     val result = chain.proceed()
                     (chain.thisObject as? View)?.let {
@@ -196,165 +249,290 @@ class VocalControlHooks(
         }
     }
 
-    private fun installTouchHook(
-        onTouch: Executable,
+    /**
+     * Finds the concrete View.OnTouchListener used by VocalAttenuationControl and hooks its
+     * onTouch(View, MotionEvent). The listener is an R8-obfuscated inner class (e.g. $g in
+     * 7.1.0), so it is discovered at runtime instead of being hardcoded.
+     *
+     * If no listener class can be found, falls back to wrapping the listener passed to
+     * View.setOnTouchListener.
+     */
+    private fun installVocalTouchListenerHook(
+        vocalControlClass: Class<*>,
+        classLoader: ClassLoader,
         hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit
     ) {
-        var isLongPressed = false
-        var isRightClickActive = false
-        var isMoved = false
-        var downX = 0f
-        var downY = 0f
-        var longPressRunnable: Runnable? = null
+        val candidates = linkedSetOf<Class<*>>()
+        try {
+            candidates.addAll(vocalControlClass.declaredClasses)
+        } catch (_: Throwable) {}
+        for (letter in 'a'..'z') {
+            try {
+                candidates.add(Class.forName("${vocalControlClass.name}\$$letter", false, classLoader))
+            } catch (_: Throwable) {}
+        }
 
+        val listenerClasses = candidates.filter { clazz ->
+            clazz.declaredMethods.any { m ->
+                m.name == "onTouch" &&
+                    m.parameterTypes.size == 2 &&
+                    m.parameterTypes[0].name == View::class.java.name &&
+                    m.parameterTypes[1].name == MotionEvent::class.java.name
+            }
+        }
+        logInfo("VocalAttenuationControl touch listener classes: ${listenerClasses.map { it.name }}")
+
+        if (listenerClasses.isEmpty()) {
+            logInfo("No VocalAttenuationControl touch-listener inner class found; using setOnTouchListener fallback")
+            installSetTouchListenerHook(vocalControlClass, hookMethod)
+            return
+        }
+
+        listenerClasses.forEach { clazz ->
+            val onTouch = clazz.declaredMethods.first { m ->
+                m.name == "onTouch" &&
+                    m.parameterTypes.size == 2 &&
+                    m.parameterTypes[0].name == View::class.java.name &&
+                    m.parameterTypes[1].name == MotionEvent::class.java.name
+            }
+            installTouchHook(onTouch, vocalControlClass, hookMethod)
+        }
+    }
+
+    /** Last-resort fallback: wrap whatever listener the app installs on the control. */
+    private fun installSetTouchListenerHook(
+        vocalControlClass: Class<*>,
+        hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit
+    ) {
+        val setter = try {
+            View::class.java.getDeclaredMethod("setOnTouchListener", View.OnTouchListener::class.java)
+        } catch (_: Throwable) {
+            null
+        }
+        if (setter == null) {
+            logError("Could not find View.setOnTouchListener or a VocalAttenuationControl touch listener", null)
+            return
+        }
+        hookMethod(setter) { chain ->
+            val view = chain.thisObject as? View
+            if (view == null || !vocalControlClass.isInstance(view)) {
+                return@hookMethod chain.proceed()
+            }
+            val original = try { chain.getArg(0) as? View.OnTouchListener } catch (_: Throwable) { null }
+            if (original is VocalTouchWrapper) return@hookMethod chain.proceed()
+            logInfo("Wrapping touch listener on ${view.javaClass.simpleName} (original=${original?.javaClass?.simpleName})")
+            onVocalControlSeen(view)
+            attachScrollWheelHandler(view)
+            chain.proceed(arrayOf(VocalTouchWrapper(original)))
+        }
+    }
+
+    /** Wraps the app's own listener and delegates normal taps/drags back to it. */
+    private inner class VocalTouchWrapper(
+        private val original: View.OnTouchListener?
+    ) : View.OnTouchListener {
+        override fun onTouch(v: View, event: MotionEvent): Boolean =
+            handleVocalTouch(v, event) { original?.onTouch(v, event) ?: false }
+    }
+
+    private fun installTouchHook(
+        onTouch: Executable,
+        vocalControlClass: Class<*>,
+        hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit
+    ) {
         hookMethod(onTouch) { chain ->
-            val vocalCtrl = chain.getArg(0) as? View ?: return@hookMethod chain.proceed()
-            onVocalControlSeen(vocalCtrl)
-            attachScrollWheelHandler(vocalCtrl)
-            val event = chain.getArg(1) as MotionEvent
+            val vocalCtrl = try { chain.getArg(0) as? View } catch (_: Throwable) { null }
+            if (vocalCtrl == null || !vocalControlClass.isInstance(vocalCtrl)) {
+                return@hookMethod chain.proceed()
+            }
+            val event = try { chain.getArg(1) as? MotionEvent } catch (_: Throwable) { null }
+                ?: return@hookMethod chain.proceed()
+            return@hookMethod handleVocalTouch(vocalCtrl, event) { chain.proceed() }
+        }
+    }
 
-            if (isRightClick(event)) {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
-                        isRightClickActive = true
-                        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
-                        longPressRunnable = null
-                        isLongPressed = false
-                        resetScale(vocalCtrl)
-                        vocalCtrl.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        logInfo("Right click detected on VocalAttenuationControl -> launching Sing settings")
-                        launchSettings(vocalCtrl.context, "mouse right click")
-                        return@hookMethod true
-                    }
+    private var isLongPressed = false
+    private var isRightClickActive = false
+    private var isMoved = false
+    private var downX = 0f
+    private var downY = 0f
+    private var longPressRunnable: Runnable? = null
+    private var midpointSnapArmed = true
+
+    private fun handleVocalTouch(
+        vocalCtrl: View,
+        event: MotionEvent,
+        proceed: () -> Any?
+    ): Boolean {
+        onVocalControlSeen(vocalCtrl)
+        attachScrollWheelHandler(vocalCtrl)
+
+        if (isRightClick(event)) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
+                    isRightClickActive = true
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    longPressRunnable = null
+                    isLongPressed = false
+                    resetScale(vocalCtrl)
+                    vocalCtrl.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    logInfo("Right click detected on VocalAttenuationControl -> launching Sing settings")
+                    launchSettings(vocalCtrl.context, "mouse right click")
+                    return true
+                }
+            }
+        }
+
+        if (isRightClickActive) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
+                    isRightClickActive = false
+                    return true
+                }
+            }
+        }
+
+        if (isSingOn(vocalCtrl)) {
+            longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+            longPressRunnable = null
+            isLongPressed = false
+            resetScale(vocalCtrl)
+
+            if (SingSettings.allowZeroFloor &&
+                (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            ) {
+                val isDragging = try {
+                    ReflectionUtils.getBooleanField(vocalCtrl, "l")
+                } catch (_: Throwable) { false }
+
+                if (isDragging && getSliderFraction(vocalCtrl) >= 0.99f) {
+                    setSliderFraction(vocalCtrl, 0.999f)
+                    val result = proceed()
+                    setSliderFraction(vocalCtrl, 1.0f)
+                    audioProcessor()?.vocalLevel = 1.0f
+                    try {
+                        ReflectionUtils.getObjectField(vocalCtrl, "L")?.let {
+                            ReflectionUtils.callMethod(it, "invoke", 1.0f)
+                        }
+                    } catch (_: Throwable) {}
+                    updateSliderIcon(vocalCtrl, 1.0f)
+                    logInfo("Guarded Sing mode at 100% vocal level, collapsing slider while remaining ON")
+                    return result == true
                 }
             }
 
-            if (isRightClickActive) {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> return@hookMethod true
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
-                        isRightClickActive = false
-                        return@hookMethod true
+            val result = proceed() == true
+            if (SingSettings.twoWaySlider &&
+                (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE)
+            ) {
+                val fraction = getSliderFraction(vocalCtrl)
+                if (fraction in 0.45f..0.55f) {
+                    setSliderFraction(vocalCtrl, 0.5f)
+                    vocalCtrl.invalidate()
+                    audioProcessor()?.vocalLevel = 0.5f
+                    try {
+                        ReflectionUtils.getObjectField(vocalCtrl, "L")?.let {
+                            ReflectionUtils.callMethod(it, "invoke", 0.5f)
+                        }
+                    } catch (_: Throwable) {}
+                    updateSliderIcon(vocalCtrl, 0.5f)
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        midpointSnapArmed = false
+                    } else if (midpointSnapArmed) {
+                        midpointSnapArmed = false
+                        vocalCtrl.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     }
+                } else {
+                    midpointSnapArmed = true
                 }
             }
+            return result
+        }
 
-            val isSingOn = isSingOn(vocalCtrl)
-            if (isSingOn) {
+        // Sing is OFF:
+        val isReady = audioProcessor()?.isEngineReady == true
+        val hasModels = SingSettings.hasDownloadedModels || isReady
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                isLongPressed = false
+                isMoved = false
+                downX = event.x
+                downY = event.y
+                longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                resetScale(vocalCtrl)
+                val runnable = Runnable {
+                    val stillSingOff = audioProcessor()?.isEnabled != true && !try {
+                        ReflectionUtils.getBooleanField(vocalCtrl, "l")
+                    } catch (_: Throwable) { false }
+                    if (stillSingOff) {
+                        isLongPressed = true
+                        vocalCtrl.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        launchSettings(vocalCtrl.context, "long press")
+                    }
+                }
+                longPressRunnable = runnable
+                mainHandler.postDelayed(runnable, ViewConfiguration.getLongPressTimeout().toLong())
+                return proceed() == true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val slop = ViewConfiguration.get(vocalCtrl.context).scaledTouchSlop
+                if (kotlin.math.abs(event.x - downX) > slop || kotlin.math.abs(event.y - downY) > slop) {
+                    isMoved = true
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    longPressRunnable = null
+                }
+                if (isLongPressed) return true
+                if (!hasModels || !isReady) return true
+            }
+            MotionEvent.ACTION_UP -> {
+                longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                longPressRunnable = null
+                if (isLongPressed) {
+                    isLongPressed = false
+                    return true
+                }
+                if (isMoved) {
+                    isMoved = false
+                    resetScale(vocalCtrl)
+                    if (!hasModels || !isReady) return true
+                    return proceed() == true
+                }
+                if (!hasModels) {
+                    logInfo("Tap on VocalAttenuationControl with no models downloaded -> toasting & redirecting")
+                    showToast(
+                        vocalCtrl.context,
+                        "msg_download_first_toast",
+                        fallbackEn = "Please download a neural model first",
+                        fallbackIt = "Scarica prima un modello neurale"
+                    )
+                    launchSettings(vocalCtrl.context, "no models downloaded", screen = "model_selection")
+                    resetScale(vocalCtrl)
+                    return true
+                }
+                if (!isReady) {
+                    logInfo("Tap on VocalAttenuationControl while model is loading -> toasting")
+                    showToast(
+                        vocalCtrl.context,
+                        "msg_model_loading_toast",
+                        fallbackEn = "Neural model is loading…",
+                        fallbackIt = "Caricamento del modello neurale in corso…"
+                    )
+                    resetScale(vocalCtrl)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 longPressRunnable?.let { mainHandler.removeCallbacks(it) }
                 longPressRunnable = null
                 isLongPressed = false
+                isMoved = false
                 resetScale(vocalCtrl)
-
-                if (SingSettings.allowZeroFloor &&
-                    (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
-                ) {
-                    val isDragging = try {
-                        ReflectionUtils.getBooleanField(vocalCtrl, "l")
-                    } catch (_: Throwable) { false }
-
-                    if (isDragging && getSliderFraction(vocalCtrl) >= 0.99f) {
-                        setSliderFraction(vocalCtrl, 0.999f)
-                        val result = chain.proceed()
-                        setSliderFraction(vocalCtrl, 1.0f)
-                        audioProcessor()?.vocalLevel = 1.0f
-                        try {
-                            ReflectionUtils.getObjectField(vocalCtrl, "L")?.let {
-                                ReflectionUtils.callMethod(it, "invoke", 1.0f)
-                            }
-                        } catch (_: Throwable) {}
-                        updateSliderIcon(vocalCtrl, 1.0f)
-                        logInfo("Guarded Sing mode at 100% vocal level, collapsing slider while remaining ON")
-                        return@hookMethod result
-                    }
-                }
-                return@hookMethod chain.proceed()
+                if (!hasModels || !isReady) return true
             }
-
-            // Sing is OFF:
-            val isReady = audioProcessor()?.isEngineReady == true
-            val hasModels = SingSettings.hasDownloadedModels || isReady
-
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    isLongPressed = false
-                    isMoved = false
-                    downX = event.x
-                    downY = event.y
-                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
-                    resetScale(vocalCtrl)
-                    val runnable = Runnable {
-                        val stillSingOff = audioProcessor()?.isEnabled != true && !try {
-                            ReflectionUtils.getBooleanField(vocalCtrl, "l")
-                        } catch (_: Throwable) { false }
-                        if (stillSingOff) {
-                            isLongPressed = true
-                            vocalCtrl.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            launchSettings(vocalCtrl.context, "long press")
-                        }
-                    }
-                    longPressRunnable = runnable
-                    mainHandler.postDelayed(runnable, ViewConfiguration.getLongPressTimeout().toLong())
-                    return@hookMethod chain.proceed()
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val slop = ViewConfiguration.get(vocalCtrl.context).scaledTouchSlop
-                    if (kotlin.math.abs(event.x - downX) > slop || kotlin.math.abs(event.y - downY) > slop) {
-                        isMoved = true
-                        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
-                        longPressRunnable = null
-                    }
-                    if (isLongPressed) return@hookMethod true
-                    if (!hasModels || !isReady) return@hookMethod true
-                }
-                MotionEvent.ACTION_UP -> {
-                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
-                    longPressRunnable = null
-                    if (isLongPressed) {
-                        isLongPressed = false
-                        return@hookMethod true
-                    }
-                    if (isMoved) {
-                        isMoved = false
-                        resetScale(vocalCtrl)
-                        if (!hasModels || !isReady) return@hookMethod true
-                        return@hookMethod chain.proceed()
-                    }
-                    if (!hasModels) {
-                        logInfo("Tap on VocalAttenuationControl with no models downloaded -> toasting & redirecting")
-                        showToast(
-                            vocalCtrl.context,
-                            "msg_download_first_toast",
-                            fallbackEn = "Please download a neural model first",
-                            fallbackIt = "Scarica prima un modello neurale"
-                        )
-                        launchSettings(vocalCtrl.context, "no models downloaded", screen = "model_selection")
-                        resetScale(vocalCtrl)
-                        return@hookMethod true
-                    }
-                    if (!isReady) {
-                        logInfo("Tap on VocalAttenuationControl while model is loading -> toasting")
-                        showToast(
-                            vocalCtrl.context,
-                            "msg_model_loading_toast",
-                            fallbackEn = "Neural model is loading…",
-                            fallbackIt = "Caricamento del modello neurale in corso…"
-                        )
-                        resetScale(vocalCtrl)
-                        return@hookMethod true
-                    }
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
-                    longPressRunnable = null
-                    isLongPressed = false
-                    isMoved = false
-                    resetScale(vocalCtrl)
-                    if (!hasModels || !isReady) return@hookMethod true
-                }
-            }
-            chain.proceed()
         }
+        return proceed() == true
     }
 
     private fun isSingOn(vocalCtrl: View): Boolean =

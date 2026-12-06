@@ -80,6 +80,9 @@ fun FlagsScreen(
     var debugModelFetching by remember {
         mutableStateOf(SingSettings.getDebugModelFetching(context))
     }
+    var pitchSingleRowMode by remember {
+        mutableStateOf(SingSettings.getPitchSingleRowMode(context))
+    }
 
     Box(
         modifier = Modifier
@@ -146,6 +149,16 @@ fun FlagsScreen(
                             onCheckedChange = { isChecked ->
                                 forceHtpFp16 = isChecked
                                 SingSettings.setForceHtpFp16SupportedState(context, isChecked)
+                            }
+                        )
+                        FlagSwitchRow(
+                            title = stringResource(id = R.string.flag_pitch_single_row_title),
+                            codeName = SingSettings.KEY_PITCH_SINGLE_ROW_MODE,
+                            description = stringResource(id = R.string.flag_pitch_single_row_desc),
+                            checked = pitchSingleRowMode,
+                            onCheckedChange = { isChecked ->
+                                pitchSingleRowMode = isChecked
+                                SingSettings.setPitchSingleRowMode(context, isChecked)
                             }
                         )
                     }

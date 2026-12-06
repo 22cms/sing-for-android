@@ -1,5 +1,7 @@
 package org.francasio.sing.hooks
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.os.Bundle
 import android.os.Handler
 import android.view.LayoutInflater
@@ -46,6 +48,9 @@ class LyricsHooks(
     }
 
     private val audioProcessor: SingAudioProcessor? get() = audioProcessorProvider()
+    private val pitchController by lazy {
+        LyricsPitchController(mainHandler, audioProcessorProvider, logInfo)
+    }
     private val translationFallback by lazy {
         LyricsTranslationFallback(mainHandler, registerHook, logInfo, logError)
     }
@@ -74,9 +79,19 @@ class LyricsHooks(
 
     fun onSettingsChanged() {
         translationFallback.onSettingsChanged()
+        pitchController.onSettingsChanged()
         val recyclerView = lyricsRecyclerView?.get() ?: return
         if (!SingSettings.centerGroupLyrics) restoreCenteredLyricsRows(recyclerView)
         scheduleBlurUpdate(recyclerView)
+    }
+
+    fun onSingModeStateChanged(enabled: Boolean) {
+        pitchController.onSingModeStateChanged(enabled)
+    }
+
+    /** Seek/skip happened: re-assert the pitch badge after the host repaints the player UI. */
+    fun onPlaybackSeekOrSkip() {
+        pitchController.onPlaybackSeekOrSkip()
     }
 
     fun install(cl: ClassLoader) {
@@ -110,7 +125,8 @@ class LyricsHooks(
                 cl
             )
             if (lyricsFragClass != null) {
-                val d2Method = ReflectionUtils.findMethod(lyricsFragClass, "D2", java.lang.Boolean.TYPE)
+                val d2Method = ReflectionUtils.findMethod(lyricsFragClass, "E2", java.lang.Boolean.TYPE)
+                    ?: ReflectionUtils.findMethod(lyricsFragClass, "D2", java.lang.Boolean.TYPE)
                     ?: ReflectionUtils.findMethodBySignature(lyricsFragClass, Void.TYPE, java.lang.Boolean.TYPE)
                 d2Method?.let { m ->
                     hookMethod(m) { chain ->
@@ -142,10 +158,19 @@ class LyricsHooks(
                             }
                         }
 
-                        if (eligible) {
-                            return@hookMethod chain.proceed(arrayOf(true))
+                        val res = if (eligible) {
+                            chain.proceed(arrayOf(true))
+                        } else {
+                            chain.proceed(arrayOf(false))
                         }
-                        chain.proceed(arrayOf(false))
+                        if (eligible && vocalCtrl != null) {
+                            if (vocalCtrl.visibility != View.VISIBLE) {
+                                vocalCtrl.visibility = View.VISIBLE
+                            }
+                            updateSliderIcon(vocalCtrl)
+                        }
+                        pitchController.onSongUpdated(chain.thisObject)
+                        res
                     }
                 }
 
@@ -226,6 +251,7 @@ class LyricsHooks(
                                     badge.alpha = 1f
                                 }
                             }
+                            pitchController.onCreateLyricsView(frag, view, cl)
                         }
                         view
                     }
@@ -237,14 +263,21 @@ class LyricsHooks(
                         cl
                     )
                     if (vacDClass != null) {
-                        val h2 = ReflectionUtils.findMethod(lyricsFragClass, "h2", lyricsFragClass, vacDClass)
-                        if (h2 != null) {
-                            hookMethod(h2) { chain ->
+                        // The host has exactly one `void(VocalAttenuationControl.d)` method: the
+                        // karaoke-badge updater (C2 in 7.0/7.1). It rewrites the badge text and
+                        // starts the badge fade animations whenever Sing is toggled. Hook it by
+                        // signature so renames/accessor changes across releases can't break it.
+                        val badgeMethod = ReflectionUtils.findMethodBySignature(
+                            lyricsFragClass,
+                            java.lang.Void.TYPE,
+                            vacDClass
+                        )
+                        if (badgeMethod != null) {
+                            hookMethod(badgeMethod) { chain ->
                                 val res = chain.proceed()
-                                val frag = chain.getArg(0)
-                                val dVar = chain.getArg(1)
+                                val frag = chain.thisObject
+                                val dVar = chain.getArg(0)
                                 val dName = dVar?.toString() ?: ""
-                                logInfo("PlayerLyricsViewFragment.h2 called with $dName")
 
                                 if (currentLosslessBadge?.get() == null && frag != null) {
                                     try {
@@ -264,21 +297,135 @@ class LyricsHooks(
                                     } catch (_: Throwable) {}
                                 }
 
-                                if (dName == "ON") {
-                                    onSingModeChanged(true)
-                                } else if (dName == "OFF") {
-                                    onSingModeChanged(false)
-                                }
+                                // Re-apply our key/shift label and cancel the host's fade-out
+                                // whenever the host repaints the karaoke badge.
+                                pitchController.onKaraokeBadgeUpdated(dName)
                                 res
                             }
-                            logInfo("Hooked PlayerLyricsViewFragment.h2")
+                            logInfo("Hooked PlayerLyricsViewFragment karaoke badge updater")
+                        } else {
+                            logError("Karaoke badge: no void(VocalAttenuationControl.d) method on PlayerLyricsViewFragment", null)
                         }
                     }
                 } catch (t: Throwable) {
                     logError("Failed to hook PlayerLyricsViewFragment.h2", t)
                 }
 
-                logInfo("Hooked PlayerLyricsViewFragment (D2 + onCreateView + h2)")
+                // In-player pitch shift control visibility / translation button replacement hooks.
+                //
+                // None of these depend on an obfuscated name. The methods are located by
+                // signatures that survive Apple re-obfuscating the app:
+                //   song refresh  -> every `void(SongInfoPtr)` method (F2 and w2 in 7.0.x; both
+                //                    only refresh the lyrics view for the current song)
+                //   fade animator -> the only `int -> Animator` method (Q1 in 7.0.x)
+                //   fade start    -> the only `void(int, int[])` method (N1 in 7.0.x), which is
+                //                    the single caller of the reveal callback (Z1 in 7.0.x)
+                //   fade end      -> an AnimatorListener on the fade animator; the animator's own
+                //                    end callback (Y1 in 7.0.x) does exactly the same thing
+                try {
+                    val songInfoPtrCls = ReflectionUtils.findClass(
+                        "com.apple.android.music.ttml.javanative.model.SongInfo\$SongInfoPtr",
+                        cl
+                    ) ?: ReflectionUtils.findClass(
+                        "com.apple.android.music.ttml.SongInfo\$SongInfoPtr",
+                        cl
+                    ) ?: ReflectionUtils.findReferencedType(lyricsFragClass, "SongInfo\$SongInfoPtr")
+                    if (songInfoPtrCls != null) {
+                        val songRefreshMethods = ReflectionUtils.findMethodsBySignature(
+                            lyricsFragClass, java.lang.Void.TYPE, songInfoPtrCls
+                        )
+                        for (method in songRefreshMethods) {
+                            hookMethod(method) { chain ->
+                                val res = chain.proceed()
+                                val translationsId = currentLyricsView?.get()?.resources
+                                    ?.getIdentifier("translations_button", "id", TARGET_PACKAGE) ?: 0
+                                val visibleByApp = if (translationsId != 0) {
+                                    currentLyricsView?.get()?.findViewById<View>(translationsId)?.visibility != View.GONE
+                                } else {
+                                    false
+                                }
+                                pitchController.onSongUpdated(chain.thisObject)
+                                pitchController.onTranslationsVisibilityUpdated(visibleByApp)
+                                res
+                            }
+                        }
+                        if (songRefreshMethods.isEmpty()) {
+                            logError("Pitch UI: no void(SongInfoPtr) song-refresh method on PlayerLyricsViewFragment", null)
+                        }
+                    } else {
+                        logError("Pitch UI: SongInfo\$SongInfoPtr class not found", null)
+                    }
+
+                    val fadeAnimatorMethod = ReflectionUtils.findMethodBySignature(
+                        lyricsFragClass, Animator::class.java, java.lang.Integer.TYPE
+                    )
+                    if (fadeAnimatorMethod != null) {
+                        hookMethod(fadeAnimatorMethod) { chain ->
+                            val targetVis = (chain.getArg(0) as? Number)?.toInt() ?: 0
+                            val anim = chain.proceed() as? Animator
+                            val result = pitchController.buildFadeAnimatorWithPitch(anim, targetVis) ?: anim
+                            // Fade completion: hide is finished only when the animation ended
+                            // without being cancelled by a subsequent reveal.
+                            result?.addListener(object : AnimatorListenerAdapter() {
+                                private var cancelled = false
+                                override fun onAnimationCancel(animation: Animator) {
+                                    cancelled = true
+                                }
+
+                                override fun onAnimationEnd(animation: Animator) {
+                                    if (targetVis != View.VISIBLE && !cancelled) {
+                                        pitchController.onControlsFadeOutEnd(targetVis)
+                                    }
+                                }
+                            })
+                            result
+                        }
+                    } else {
+                        logError("Pitch UI: no int->Animator fade method on PlayerLyricsViewFragment", null)
+                    }
+
+                    val fadeStartMethod = ReflectionUtils.findMethodBySignature(
+                        lyricsFragClass, java.lang.Void.TYPE, java.lang.Integer.TYPE, IntArray::class.java
+                    )
+                    // Bumped on every fade; lets a pending "hide finished" check detect that a
+                    // later reveal superseded it.
+                    val fadeGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+                    if (fadeStartMethod != null) {
+                        hookMethod(fadeStartMethod) { chain ->
+                            val targetVis = (chain.getArg(0) as? Number)?.toInt() ?: View.VISIBLE
+                            val generation = fadeGeneration.incrementAndGet()
+                            val res = chain.proceed()
+                            if (targetVis == View.VISIBLE) {
+                                pitchController.onControlsFadeInStart()
+                            } else {
+                                // Second net for the fade end, for the case where the fade
+                                // animator itself is absent (the listener above cannot attach).
+                                val durationMs = (chain.getArg(1) as? IntArray)?.firstOrNull()?.toLong() ?: 500L
+                                mainHandler.postDelayed({
+                                    if (fadeGeneration.get() == generation) {
+                                        pitchController.onControlsFadeOutEnd(targetVis)
+                                    }
+                                }, durationMs + 50L)
+                            }
+                            res
+                        }
+                    } else {
+                        logError("Pitch UI: no void(int, int[]) fade-start method on PlayerLyricsViewFragment", null)
+                    }
+
+                    ReflectionUtils.findMethod(lyricsFragClass, "onResume")?.let { m ->
+                        hookMethod(m) { chain ->
+                            val res = chain.proceed()
+                            pitchController.onSongUpdated(chain.thisObject)
+                            pitchController.onSettingsChanged()
+                            res
+                        }
+                    }
+                } catch (t: Throwable) {
+                    logError("Failed to hook PlayerLyricsViewFragment pitch control lifecycle", t)
+                }
+
+                logInfo("Hooked PlayerLyricsViewFragment (D2 + onCreateView + h2 + pitch UI)")
             }
         } catch (e: Throwable) {
             logError("Failed to hook PlayerLyricsViewFragment", e)

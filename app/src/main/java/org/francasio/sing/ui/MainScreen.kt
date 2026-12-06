@@ -31,6 +31,7 @@ import org.francasio.sing.ui.components.rememberCollapsingProgress
 import org.francasio.sing.ui.sections.MainTopBar
 import org.francasio.sing.ui.sections.PerformanceSettingsCard
 import org.francasio.sing.ui.sections.PipelineDetailsCard
+import org.francasio.sing.ui.sections.PitchShiftingSettingsCard
 import org.francasio.sing.ui.sections.QuickActionsRow
 import org.francasio.sing.ui.sections.LyricsSettingsCard
 import org.francasio.sing.ui.sections.SingSettingsCard
@@ -69,6 +70,10 @@ fun MainScreen(
     twoWaySlider: Boolean,
     allowZeroFloor: Boolean,
     smoothVocalRamp: Boolean,
+    enablePitchShifting: Boolean,
+    preserveVocalFormants: Boolean,
+    pitchShiftEcoMode: Boolean,
+    useLatinNotation: Boolean,
     forceSongEligibility: Boolean,
     blurUnfocusedLyrics: Boolean,
     centerGroupLyrics: Boolean,
@@ -83,6 +88,10 @@ fun MainScreen(
     onTwoWaySliderChange: (Boolean) -> Unit,
     onAllowZeroFloorChange: (Boolean) -> Unit,
     onSmoothVocalRampChange: (Boolean) -> Unit,
+    onEnablePitchShiftingChange: (Boolean) -> Unit,
+    onPreserveVocalFormantsChange: (Boolean) -> Unit,
+    onPitchShiftEcoModeChange: (Boolean) -> Unit,
+    onUseLatinNotationChange: (Boolean) -> Unit,
     onForceSongEligibilityChange: (Boolean) -> Unit,
     onBlurUnfocusedLyricsChange: (Boolean) -> Unit,
     onCenterGroupLyricsChange: (Boolean) -> Unit,
@@ -193,6 +202,21 @@ fun MainScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                // 3a. Pitch Shifting Section
+                PitchShiftingSettingsCard(
+                    enablePitchShifting = enablePitchShifting,
+                    preserveVocalFormants = preserveVocalFormants,
+                    pitchShiftEcoMode = pitchShiftEcoMode,
+                    useLatinNotation = useLatinNotation,
+                    canPreserveSide = canPreserveSide,
+                    onEnablePitchShiftingChange = onEnablePitchShiftingChange,
+                    onPreserveVocalFormantsChange = onPreserveVocalFormantsChange,
+                    onPitchShiftEcoModeChange = onPitchShiftEcoModeChange,
+                    onUseLatinNotationChange = onUseLatinNotationChange
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 // 3b. Lyrics Section
                 LyricsSettingsCard(
                     blurUnfocusedLyrics = blurUnfocusedLyrics,
@@ -259,6 +283,10 @@ fun MainScreenPreview() {
             twoWaySlider = true,
             allowZeroFloor = true,
             smoothVocalRamp = false,
+            enablePitchShifting = true,
+            preserveVocalFormants = false,
+            pitchShiftEcoMode = false,
+            useLatinNotation = false,
             forceSongEligibility = true,
             blurUnfocusedLyrics = true,
             centerGroupLyrics = true,
@@ -284,6 +312,10 @@ fun MainScreenPreview() {
             onTwoWaySliderChange = {},
             onAllowZeroFloorChange = {},
             onSmoothVocalRampChange = {},
+            onEnablePitchShiftingChange = {},
+            onPreserveVocalFormantsChange = {},
+            onPitchShiftEcoModeChange = {},
+            onUseLatinNotationChange = {},
             onForceSongEligibilityChange = {},
             onBlurUnfocusedLyricsChange = {},
             onCenterGroupLyricsChange = {},

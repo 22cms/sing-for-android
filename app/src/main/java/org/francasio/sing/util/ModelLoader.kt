@@ -107,8 +107,10 @@ object ModelLoader {
         val isInstrumental: Boolean get() = targetStem.equals("instrumental", ignoreCase = true)
         val isTimeDomain: Boolean get() = networkType.equals("time_domain", ignoreCase = true)
         val isVr3Band: Boolean get() = networkType.equals("vr_3band", ignoreCase = true) || networkType.equals("vr", ignoreCase = true)
+        val isBandScNet: Boolean get() = networkType.equals("band_scnet", ignoreCase = true)
         val resolvedFamily: String get() = family.ifBlank {
             when {
+                isBandScNet -> "Band-SCNet"
                 isVr3Band || displayName.contains("VR Arch", ignoreCase = true) -> "VR Arch"
                 isTimeDomain || id == "apple_sing" || displayName.contains("Vi-NNet", ignoreCase = true) -> "Vi-NNet"
                 displayName.contains("MDX", ignoreCase = true) || id.contains("mdx") || networkType == "stft" -> "MDX-Net"
@@ -166,8 +168,10 @@ object ModelLoader {
         val isInstrumental: Boolean get() = targetStem.equals("instrumental", ignoreCase = true)
         val isTimeDomain: Boolean get() = networkType.equals("time_domain", ignoreCase = true)
         val isVr3Band: Boolean get() = networkType.equals("vr_3band", ignoreCase = true) || networkType.equals("vr", ignoreCase = true)
+        val isBandScNet: Boolean get() = networkType.equals("band_scnet", ignoreCase = true)
         val resolvedFamily: String get() = family.ifBlank {
             when {
+                isBandScNet -> "Band-SCNet"
                 isVr3Band || modelDisplayName.contains("VR Arch", ignoreCase = true) -> "VR Arch"
                 isTimeDomain || modelId == "apple_sing" || modelDisplayName.contains("Vi-NNet", ignoreCase = true) -> "Vi-NNet"
                 modelDisplayName.contains("MDX", ignoreCase = true) || modelId.contains("mdx") || networkType == "stft" -> "MDX-Net"
@@ -400,6 +404,7 @@ object ModelLoader {
             val parsedFamily = mObj.optString("family", "").trim()
             val family = parsedFamily.ifBlank {
                 when {
+                    networkType.equals("band_scnet", ignoreCase = true) -> "Band-SCNet"
                     networkType.equals("vr_3band", ignoreCase = true) || networkType.equals("vr", ignoreCase = true) || mDisplayName.contains("VR Arch", ignoreCase = true) -> "VR Arch"
                     networkType.equals("time_domain", ignoreCase = true) || mId == "apple_sing" || mDisplayName.contains("Vi-NNet", ignoreCase = true) -> "Vi-NNet"
                     mDisplayName.contains("MDX", ignoreCase = true) || mId.contains("mdx") || networkType == "stft" -> "MDX-Net"

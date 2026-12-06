@@ -13,6 +13,7 @@ class AudioProcessorBridge(
     private val onManagerInfoResolved: (String?) -> Unit,
     private val onEngineReady: () -> Unit,
     private val onSettingsChanged: () -> Unit,
+    private val onPitchSyncRequired: (Long) -> Unit = {},
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
@@ -74,7 +75,8 @@ class AudioProcessorBridge(
                 context = appContext,
                 moduleApkPath = path,
                 managerInfo = manager,
-                onSettingsChanged = onSettingsChanged
+                onSettingsChanged = onSettingsChanged,
+                onPitchSyncRequired = onPitchSyncRequired
             )
             newProcessor.onEngineReadyListener = onEngineReady
             processor = newProcessor

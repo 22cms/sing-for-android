@@ -79,7 +79,8 @@ fun AppSwitch(
 fun SettingSwitchRow(
     icon: Painter,
     title: String,
-    description: String,
+    description: String = "",
+    descriptionContent: (@Composable () -> Unit)? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -110,13 +111,17 @@ fun SettingSwitchRow(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Text(
-                text = description,
-                color = TextSecondary.copy(alpha = contentAlpha),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+            if (descriptionContent != null) {
+                descriptionContent()
+            } else {
+                Text(
+                    text = description,
+                    color = TextSecondary.copy(alpha = contentAlpha),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -133,7 +138,8 @@ fun SettingSwitchRow(
 fun SettingSwitchRow(
     icon: ImageVector,
     title: String,
-    description: String,
+    description: String = "",
+    descriptionContent: (@Composable () -> Unit)? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -142,6 +148,7 @@ fun SettingSwitchRow(
         icon = rememberVectorPainter(icon),
         title = title,
         description = description,
+        descriptionContent = descriptionContent,
         checked = checked,
         onCheckedChange = onCheckedChange,
         modifier = modifier
@@ -334,7 +341,8 @@ fun SettingSliderRow(
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Int) -> Unit,
     description: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeText: String = stringResource(id = R.string.setting_thread_count_badge_format, value)
 ) {
     val isMaterialYou = LocalIsMaterialYou.current
 
@@ -365,7 +373,7 @@ fun SettingSliderRow(
             )
 
             Text(
-                text = stringResource(id = R.string.setting_thread_count_badge_format, value),
+                text = badgeText,
                 color = if (isMaterialYou) Primary else TextSecondary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -377,7 +385,7 @@ fun SettingSliderRow(
 
         Slider(
             value = value.toFloat(),
-            onValueChange = { onValueChange(it.toInt()) },
+            onValueChange = { onValueChange(kotlin.math.round(it).toInt()) },
             valueRange = valueRange,
             steps = (valueRange.endInclusive - valueRange.start - 1).toInt(),
             colors = SliderDefaults.colors(

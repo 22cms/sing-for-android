@@ -77,6 +77,10 @@ class MainActivity : ComponentActivity() {
     private val twoWaySliderState = mutableStateOf(false)
     private val allowZeroFloorState = mutableStateOf(false)
     private val smoothVocalRampState = mutableStateOf(false)
+    private val enablePitchShiftingState = mutableStateOf(false)
+    private val preserveVocalFormantsState = mutableStateOf(false)
+    private val pitchShiftEcoModeState = mutableStateOf(false)
+    private val useLatinNotationState = mutableStateOf(false)
     private val forceSongEligibilityState = mutableStateOf(false)
     private val blurUnfocusedLyricsState = mutableStateOf(true)
     private val centerGroupLyricsState = mutableStateOf(true)
@@ -105,6 +109,10 @@ class MainActivity : ComponentActivity() {
         twoWaySliderState.value = SingSettings.twoWaySlider
         allowZeroFloorState.value = SingSettings.allowZeroFloor
         smoothVocalRampState.value = SingSettings.smoothVocalRamp
+        enablePitchShiftingState.value = SingSettings.enablePitchShifting
+        preserveVocalFormantsState.value = SingSettings.preserveVocalFormants
+        pitchShiftEcoModeState.value = SingSettings.pitchShiftEcoMode
+        useLatinNotationState.value = SingSettings.useLatinNotation
         forceSongEligibilityState.value = SingSettings.forceSongEligibility
         blurUnfocusedLyricsState.value = SingSettings.blurUnfocusedLyrics
         centerGroupLyricsState.value = SingSettings.centerGroupLyrics
@@ -195,6 +203,10 @@ class MainActivity : ComponentActivity() {
             val twoWaySlider by twoWaySliderState
             val allowZeroFloor by allowZeroFloorState
             val smoothVocalRamp by smoothVocalRampState
+            val enablePitchShifting by enablePitchShiftingState
+            val preserveVocalFormants by preserveVocalFormantsState
+            val pitchShiftEcoMode by pitchShiftEcoModeState
+            val useLatinNotation by useLatinNotationState
             val forceSongEligibility by forceSongEligibilityState
             val blurUnfocusedLyrics by blurUnfocusedLyricsState
             val centerGroupLyrics by centerGroupLyricsState
@@ -292,6 +304,10 @@ class MainActivity : ComponentActivity() {
                         twoWaySlider = twoWaySlider,
                         allowZeroFloor = allowZeroFloor,
                         smoothVocalRamp = smoothVocalRamp,
+                        enablePitchShifting = enablePitchShifting,
+                        preserveVocalFormants = preserveVocalFormants,
+                        pitchShiftEcoMode = pitchShiftEcoMode,
+                        useLatinNotation = useLatinNotation,
                         forceSongEligibility = forceSongEligibility,
                         blurUnfocusedLyrics = blurUnfocusedLyrics,
                         centerGroupLyrics = centerGroupLyrics,
@@ -322,6 +338,26 @@ class MainActivity : ComponentActivity() {
                         onSmoothVocalRampChange = { isChecked ->
                             smoothVocalRampState.value = isChecked
                             SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_SMOOTH_VOCAL_RAMP, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onEnablePitchShiftingChange = { isChecked ->
+                            enablePitchShiftingState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ENABLE_PITCH_SHIFTING, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onPreserveVocalFormantsChange = { isChecked ->
+                            preserveVocalFormantsState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PRESERVE_VOCAL_FORMANTS, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onPitchShiftEcoModeChange = { isChecked ->
+                            pitchShiftEcoModeState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PITCH_SHIFT_ECO_MODE, isChecked)
+                            SingSettings.broadcastSettings(this@MainActivity)
+                        },
+                        onUseLatinNotationChange = { isChecked ->
+                            useLatinNotationState.value = isChecked
+                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_USE_LATIN_NOTATION, isChecked)
                             SingSettings.broadcastSettings(this@MainActivity)
                         },
                         onForceSongEligibilityChange = { isChecked ->

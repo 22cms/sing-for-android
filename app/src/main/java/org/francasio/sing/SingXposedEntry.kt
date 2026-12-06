@@ -70,6 +70,7 @@ class SingXposedEntry : XposedModule() {
         onManagerInfoResolved = { detectedManagerInfo = it },
         onEngineReady = { onEngineReady() },
         onSettingsChanged = { onSettingsChanged() },
+        onPitchSyncRequired = { delayMs -> vocalControlHooks.requestSyncReset(delayMs) },
         logInfo = ::logInfo,
         logError = ::logError
     )
@@ -86,6 +87,7 @@ class SingXposedEntry : XposedModule() {
             updateSliderIcon = ::updateSliderIcon,
             defaultVocalFloor = { defaultM0 },
             onSingModeChanged = ::onSingModeChanged,
+            onSeekOrSkip = ::onPlaybackSeekOrSkip,
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -231,8 +233,10 @@ class SingXposedEntry : XposedModule() {
                     // Only force-reveal on tracks that are eligible for Sing;
                     // never override the host's own hide decision otherwise.
                     try {
-                        ReflectionUtils.callMethod(frag, "D2", true)
-                        Log.i(TAG, "Called D2(true) on PlayerLyricsViewFragment (forceSongEligibility)")
+                        val targetMethod = ReflectionUtils.findMethod(frag.javaClass, "E2", java.lang.Boolean.TYPE)
+                            ?: ReflectionUtils.findMethod(frag.javaClass, "D2", java.lang.Boolean.TYPE)
+                        targetMethod?.invoke(frag, true)
+                        Log.i(TAG, "Called ${targetMethod?.name ?: "D2/E2"}(true) on PlayerLyricsViewFragment (forceSongEligibility)")
                     } catch (t: Throwable) {
                         Log.e(TAG, "Failed to call D2(true) on lyrics fragment: ${t.message}")
                     }
@@ -253,7 +257,11 @@ class SingXposedEntry : XposedModule() {
         private var defaultOffDrawable: Drawable? = null
         private var cachedInstrumentalDrawable: Drawable? = null
         private var lastProviderSyncTime: Long = 0L
+        private var isSetMaskHooked: Boolean = false
+        private var isVocalOffHooked: Boolean = false
+        private var currentVocalOff: WeakReference<ImageView>? = null
         var isLosslessBadgeSuppressed: Boolean = false
+        var internalSeekInProgress: Boolean = false
         var cachedVacClass: Class<*>? = null
         private var defaultM0: Float? = null
 
@@ -514,6 +522,30 @@ class SingXposedEntry : XposedModule() {
             }
         }
 
+        /**
+         * Seek/skip cut the just-scheduled lossless fade-in short: while Sing was disabled we hold
+         * the badge hidden for a few seconds, but a position change means the user is actively
+         * interacting with playback, so reveal the lossless logo right away.
+         */
+        fun onPlaybackSeekOrSkip() {
+            mainHandler.post {
+                try {
+                    if (audioProcessor?.isEnabled != true) {
+                        mainHandler.removeCallbacks(losslessReappearRunnable)
+                        isLosslessBadgeSuppressed = false
+                        getLosslessBadge()?.let { badge ->
+                            badge.animate()?.cancel()
+                            badge.alpha = 1f
+                        }
+                        Log.i(TAG, "Seek/skip -> Lossless badge restored immediately")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Error restoring Lossless badge after seek/skip: ${t.message}")
+                }
+                instance?.lyricsHooks?.onPlaybackSeekOrSkip()
+            }
+        }
+
         fun onSingModeChanged(enabled: Boolean) {
             mainHandler.post {
                 mainHandler.removeCallbacks(losslessReappearRunnable)
@@ -539,6 +571,7 @@ class SingXposedEntry : XposedModule() {
                         updateVocalButtonState(it)
                     }
                 }
+                instance?.lyricsHooks?.onSingModeStateChanged(enabled)
             }
         }
 
@@ -547,13 +580,25 @@ class SingXposedEntry : XposedModule() {
 
             // Load instrumental icon from module drawable resource
             try {
-                val moduleContext = try {
-                    context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)
-                } catch (_: Throwable) { null }
-                val res = moduleContext?.resources
+                val path = resolvedModulePath
+                val moduleRes = if (!path.isNullOrEmpty()) {
+                    try {
+                        val assetManager = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance() as android.content.res.AssetManager
+                        val addAssetPath = assetManager.javaClass.getMethod("addAssetPath", String::class.java)
+                        val cookie = addAssetPath.invoke(assetManager, path) as? Int ?: 0
+                        if (cookie == 0) throw IllegalStateException("addAssetPath failed")
+                        android.content.res.Resources(assetManager, context.resources.displayMetrics, context.resources.configuration)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "AssetManager load failed for slider icon", t)
+                        context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)?.resources
+                    }
+                } else {
+                    context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)?.resources
+                }
+                val res = moduleRes
                 val resId = res?.getIdentifier("ic_slider_instrumental", "drawable", "org.francasio.sing") ?: 0
                 if (res != null && resId != 0) {
-                    val rawDrawable = androidx.core.content.res.ResourcesCompat.getDrawable(res, resId, moduleContext!!.theme)
+                    val rawDrawable = androidx.core.content.res.ResourcesCompat.getDrawable(res, resId, context.theme)
                     if (rawDrawable != null) {
                         val targetW = defaultMicDrawable?.intrinsicWidth?.takeIf { it > 0 }
                             ?: (36 * context.resources.displayMetrics.density).toInt()
@@ -571,17 +616,26 @@ class SingXposedEntry : XposedModule() {
             return cachedInstrumentalDrawable
         }
 
+        fun readSliderFraction(ctrl: View): Float {
+            try {
+                (ReflectionUtils.callMethod(ctrl, "getSliderValue") as? Number)?.let { return it.toFloat() }
+            } catch (_: Throwable) {}
+            try {
+                return ReflectionUtils.getFloatField(ctrl, "H")
+            } catch (_: Throwable) {}
+            try {
+                return ReflectionUtils.getFloatField(ctrl, "sliderFraction")
+            } catch (_: Throwable) {}
+            return audioProcessor?.vocalLevel ?: 1.0f
+        }
+
         fun updateSliderIcon(vocalCtrl: View, sliderFraction: Float? = null) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 mainHandler.post { updateSliderIcon(vocalCtrl, sliderFraction) }
                 return
             }
             try {
-                val fraction = sliderFraction ?: try {
-                    ReflectionUtils.getFloatField(vocalCtrl, "sliderFraction")
-                } catch (_: Throwable) {
-                    1.0f
-                }
+                val fraction = sliderFraction ?: readSliderFraction(vocalCtrl)
 
                 val binding = try {
                     ReflectionUtils.getObjectField(vocalCtrl, "e")
@@ -593,6 +647,42 @@ class SingXposedEntry : XposedModule() {
                     val id = vocalCtrl.resources.getIdentifier("vocal_on", "id", TARGET_PACKAGE)
                     if (id != 0) vocalCtrl.findViewById<View>(id) else null
                 } ?: return
+
+                if (!isSetMaskHooked) {
+                    isSetMaskHooked = true
+                    try {
+                        val setMaskMethod = maskingView.javaClass.methods.firstOrNull { m ->
+                            m.name == "setMask" && m.parameterTypes.size == 1 &&
+                                Drawable::class.java.isAssignableFrom(m.parameterTypes[0])
+                        }
+                        if (setMaskMethod != null) {
+                            instance?.hookMethod(setMaskMethod) { chain ->
+                                val incoming = chain.getArg(0) as? Drawable
+                                val ctrl = currentVocalCtrl?.get()
+                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
+                                    ReflectionUtils.getBooleanField(ctrl, "l")
+                                } catch (_: Throwable) { false })
+                                val frac = if (ctrl != null) try {
+                                    readSliderFraction(ctrl)
+                                } catch (_: Throwable) { 0f } else 0f
+                                if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
+                                    isSingOnNow && frac >= 0.5f &&
+                                    incoming !== cachedInstrumentalDrawable
+                                ) {
+                                    if (incoming != null) defaultMicDrawable = incoming
+                                    val inst = getInstrumentalDrawable(maskingView.context)
+                                    if (inst != null) {
+                                        return@hookMethod chain.proceed(arrayOf(inst))
+                                    }
+                                }
+                                chain.proceed()
+                            }
+                            Log.i(TAG, "Hooked ${maskingView.javaClass.simpleName}.setMask")
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Failed to hook setMask: ${t.message}")
+                    }
+                }
 
                 if (defaultMicDrawable == null || defaultMicDrawable === cachedInstrumentalDrawable) {
                     val current = try {
@@ -616,6 +706,60 @@ class SingXposedEntry : XposedModule() {
                     val id = vocalCtrl.resources.getIdentifier("vocal_off", "id", TARGET_PACKAGE)
                     if (id != 0) vocalCtrl.findViewById<ImageView>(id) else null
                 }
+                if (vocalOff != null) {
+                    currentVocalOff = WeakReference(vocalOff)
+                    if (!isVocalOffHooked) {
+                        isVocalOffHooked = true
+                        try {
+                            val setImgDrawable = ImageView::class.java.getDeclaredMethod("setImageDrawable", Drawable::class.java)
+                            instance?.hookMethod(setImgDrawable) { chain ->
+                                if (chain.thisObject !== currentVocalOff?.get()) return@hookMethod chain.proceed()
+                                val incoming = chain.getArg(0) as? Drawable
+                                val ctrl = currentVocalCtrl?.get()
+                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
+                                    ReflectionUtils.getBooleanField(ctrl, "l")
+                                } catch (_: Throwable) { false })
+                                val frac = if (ctrl != null) try {
+                                    readSliderFraction(ctrl)
+                                } catch (_: Throwable) { 0f } else 0f
+                                if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
+                                    isSingOnNow && frac >= 0.5f &&
+                                    incoming !== cachedInstrumentalDrawable
+                                ) {
+                                    if (incoming != null) defaultOffDrawable = incoming
+                                    val inst = getInstrumentalDrawable(vocalOff.context)
+                                    if (inst != null) {
+                                        return@hookMethod chain.proceed(arrayOf(inst))
+                                    }
+                                }
+                                chain.proceed()
+                            }
+                            val setImgRes = ImageView::class.java.getDeclaredMethod("setImageResource", Int::class.javaPrimitiveType)
+                            instance?.hookMethod(setImgRes) { chain ->
+                                if (chain.thisObject !== currentVocalOff?.get()) return@hookMethod chain.proceed()
+                                val ctrl = currentVocalCtrl?.get()
+                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
+                                    ReflectionUtils.getBooleanField(ctrl, "l")
+                                } catch (_: Throwable) { false })
+                                val frac = if (ctrl != null) try {
+                                    readSliderFraction(ctrl)
+                                } catch (_: Throwable) { 0f } else 0f
+                                if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
+                                    isSingOnNow && frac >= 0.5f
+                                ) {
+                                    val inst = getInstrumentalDrawable(vocalOff.context)
+                                    if (inst != null) {
+                                        (chain.thisObject as ImageView).setImageDrawable(inst)
+                                        return@hookMethod null
+                                    }
+                                }
+                                chain.proceed()
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Failed to hook vocalOff ImageView: ${t.message}")
+                        }
+                    }
+                }
 
                 if (defaultOffDrawable == null || defaultOffDrawable === cachedInstrumentalDrawable) {
                     val currentOff = vocalOff?.drawable
@@ -624,9 +768,15 @@ class SingXposedEntry : XposedModule() {
                     }
                 }
 
-                val isSingOn = (audioProcessor?.isEnabled == true) || try {
-                    ReflectionUtils.getBooleanField(vocalCtrl, "l")
-                } catch (_: Throwable) { false }
+                val processor = audioProcessor
+                val isSingOn = if (processor != null) {
+                    processor.isEnabled
+                } else {
+                    (vocalOff != null && vocalOff.visibility != View.VISIBLE) ||
+                        try {
+                            ReflectionUtils.getBooleanField(vocalCtrl, "l")
+                        } catch (_: Throwable) { false }
+                }
 
                 if (!org.francasio.sing.provider.SingSettings.twoWaySlider &&
                     (SystemClock.uptimeMillis() - lastProviderSyncTime > 3000L)) {
@@ -634,7 +784,7 @@ class SingXposedEntry : XposedModule() {
                     org.francasio.sing.provider.SingSettings.syncSettingsFromProvider(vocalCtrl.context)
                 }
                 val isTwoWay = org.francasio.sing.provider.SingSettings.twoWaySlider
-                val isHigherRange = fraction > 0.5f
+                val isHigherRange = fraction >= 0.5f
 
                 val targetMask = if (isTwoWay && isSingOn && isHigherRange) {
                     getInstrumentalDrawable(vocalCtrl.context) ?: defaultMicDrawable
@@ -648,7 +798,7 @@ class SingXposedEntry : XposedModule() {
 
                 if (targetMask != null && currentMask !== targetMask) {
                     ReflectionUtils.callMethod(maskingView, "setMask", targetMask)
-                    Log.i(TAG, "Swapped slider icon (isInstrumental=${targetMask === cachedInstrumentalDrawable}, fraction=$fraction, isTwoWay=$isTwoWay)")
+                    Log.i(TAG, "Swapped slider icon (isInstrumental=${targetMask === cachedInstrumentalDrawable}, fraction=$fraction, isTwoWay=$isTwoWay, isSingOn=$isSingOn, isHigherRange=$isHigherRange)")
                 }
 
                 val targetOff = if (isTwoWay && isSingOn && isHigherRange) {

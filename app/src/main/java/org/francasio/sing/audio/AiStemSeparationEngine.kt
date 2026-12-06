@@ -34,6 +34,17 @@ class AiStemSeparationEngine(
 
     private val stftEngine = StftEngine()
     private val vrDspEngine = VrDspEngine()
+    private val pitchShiftEngine = PitchShiftEngine(44100, 2)
+    private val pitchLock = Any()
+    private var pitchShiftActive = false
+    private var pitchMixBuf = FloatArray(16384)
+    private var pitchInstBuf = FloatArray(16384)
+    private var pitchVocalBuf = FloatArray(16384)
+    private var pitchSideBuf = FloatArray(16384)
+    @Volatile var onPitchBypassCompleted: (() -> Unit)? = null
+
+    val isPitchActive: Boolean
+        get() = synchronized(pitchLock) { pitchShiftEngine.isActive() }
 
     init {
         stftEngine.configure(
@@ -42,6 +53,12 @@ class AiStemSeparationEngine(
             initialBackend.modelInfo.isInstrumental
         )
     }
+
+    private val bandScNetDsp = BandScNetDsp()
+    private val bandScNetInTensor = FloatArray(BandScNetDsp.INPUT_TENSOR_SIZE)
+    private val bandScNetOutTensor = FloatArray(BandScNetDsp.OUTPUT_TENSOR_SIZE)
+    private val bandScNetVocalOut = FloatArray(BandScNetDsp.BLOCK_SAMPLES * 2)
+    private val bandScNetAccompOut = FloatArray(BandScNetDsp.BLOCK_SAMPLES * 2)
 
     // Circular ring buffers (stereo interleaved: 2 floats per frame)
     private val inRing = FloatArray(RING_SIZE * 2)
@@ -115,6 +132,10 @@ class AiStemSeparationEngine(
     val isPreserveSideActive: Boolean
         get() = preserveSide && !currentBackend.modelInfo.keepsBackingVocals
     @Volatile var twoWaySlider: Boolean = false
+    @Volatile var pitchSemitones: Int = 0
+    @Volatile var pitchShiftEnabled: Boolean = false
+    @Volatile var preserveVocalFormants: Boolean = false
+    @Volatile var pitchShiftEcoMode: Boolean = false
     @Volatile var ecoMode: Boolean = true
         set(value) {
             val changed = (field != value)
@@ -141,8 +162,14 @@ class AiStemSeparationEngine(
     val isVr3Band: Boolean
         get() = currentBackend.modelInfo.isVr3Band
 
+    val isBandScNet: Boolean
+        get() = currentBackend.modelInfo.isBandScNet
+
     val isInstrumental: Boolean
         get() = currentBackend.modelInfo.isInstrumental
+
+    val modelSampleRate: Int
+        get() = currentBackend.modelInfo.sampleRate
 
     internal fun usesBackend(backend: InferenceBackend): Boolean = currentBackend === backend
 
@@ -196,7 +223,11 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             newBackend.resetStates()
+        bandScNetDsp.reset()
             vrDspEngine.reset()
+            synchronized(pitchLock) {
+                pitchShiftEngine.reset()
+            }
             flushBuffersLocked()
             workCond.signalAll()
             pacingCond.signalAll()
@@ -218,7 +249,11 @@ class AiStemSeparationEngine(
                 centerStartFrame = 0L
                 centerEndFrame = 0L
                 currentBackend.resetStates()
+            bandScNetDsp.reset()
                 vrDspEngine.reset()
+                synchronized(pitchLock) {
+                    pitchShiftEngine.reset()
+                }
                 flushBuffersLocked()
                 workCond.signalAll()
                 pacingCond.signalAll()
@@ -274,11 +309,24 @@ class AiStemSeparationEngine(
     val isEndOfStream: Boolean
         get() = active && endOfStreamSignaled
 
+    private fun hasPitchPendingLocked(): Boolean = synchronized(pitchLock) {
+        pitchShiftEngine.hasPendingOutput()
+    }
+
+    private fun pendingPitchFramesLocked(): Long = synchronized(pitchLock) {
+        if (!pitchShiftEngine.hasPendingOutput()) 0L
+        else maxOf(
+            pitchShiftEngine.pendingFrames().toLong(),
+            if (endOfStreamSignaled) 2048L else 0L
+        )
+    }
+
     val hasPendingOutput: Boolean
-        get() = active && endOfStreamSignaled && (vocalWriteFrames > vocalReadFrames)
+        get() = active && endOfStreamSignaled &&
+            (vocalWriteFrames > vocalReadFrames || hasPitchPendingLocked())
 
     val availableVocalFrames: Long
-        get() = if (active) maxOf(0L, vocalWriteFrames - vocalReadFrames) else 0L
+        get() = if (active) maxOf(0L, vocalWriteFrames - vocalReadFrames) + pendingPitchFramesLocked() else 0L
 
     val cushionFrames: Long
         get() = if (active) maxOf(0L, inWriteFrames - vocalReadFrames) else 0L
@@ -286,6 +334,7 @@ class AiStemSeparationEngine(
     val targetCushionFrames: Long
         get() = when {
             isTimeDomain -> 88200L // ~2.0s
+            isBandScNet -> 96000L // ~2.0s @ 48kHz
             isVr3Band -> vrDspEngine.chunkSamples.toLong() + 2L * VrChunking.hopSamples(vrDspEngine.windowFrames)
             else -> PRE_ROLL_FRAMES.toLong() // 478,140 (~10.8s)
         }
@@ -333,153 +382,297 @@ class AiStemSeparationEngine(
         // inProcessedFrames advances when work is gathered, before inference
         // publishes it. EOS must also account for every frame of source audio.
         !active || (endOfStreamSignaled && inProcessedFrames >= inWriteFrames &&
-            vocalReadFrames >= inWriteFrames && vocalReadFrames >= vocalWriteFrames)
+            vocalReadFrames >= inWriteFrames && vocalReadFrames >= vocalWriteFrames &&
+            !hasPitchPendingLocked())
+    }
+
+    private fun ensurePitchBuffers(frames: Int) {
+        val required = frames * 2
+        if (pitchMixBuf.size < required) pitchMixBuf = FloatArray(required)
+        if (pitchInstBuf.size < required) pitchInstBuf = FloatArray(required)
+        if (pitchVocalBuf.size < required) pitchVocalBuf = FloatArray(required)
+        if (pitchSideBuf.size < required) pitchSideBuf = FloatArray(required)
+    }
+
+    private fun computeStemGains(isTwoWay: Boolean, vocalLevel: Float): Pair<Float, Float> {
+        if (!isTwoWay) return 1.0f to vocalLevel
+        return if (vocalLevel <= 0.5f) {
+            1.0f to (vocalLevel / 0.5f)
+        } else {
+            val beta = ((vocalLevel - 0.5f) / 0.5f).coerceIn(0.0f, 1.0f)
+            (1.0f - beta) to 1.0f
+        }
+    }
+
+    private fun clampSample(sample: Float, fallback: Float): Float {
+        if (sample.isNaN() || sample.isInfinite()) return fallback
+        return sample.coerceIn(-1.0f, 1.0f)
     }
 
     /**
      * Called by ExoPlayer's audio thread to blend neural stem with original audio.
-     * Supports both instrumental and vocal models, Preserve-Side, and Two-Way Slider modes.
+     * Supports both instrumental and vocal models, Preserve-Side, Two-Way Slider,
+     * and real-time Rubber Band pitch shifting modes.
      */
     fun popVocalAndBlend(
         outSamples: FloatArray,
         frameCount: Int,
         vocalLevel: Float
-    ): Int = lock.withLock {
-        if (!active) {
-            return@withLock 0
+    ): Int {
+        val semitones = pitchSemitones
+        val formantPreserved = preserveVocalFormants
+        val pitchEco = pitchShiftEcoMode
+        val pitchEnabled = synchronized(pitchLock) {
+            // The engine stays engaged while pitch shifting is enabled even at 0 semitones
+            // (scale 1.0), so stepping back to 0 never triggers a bypass/rebuild stutter.
+            pitchShiftEngine.configure(semitones.toFloat(), formantPreserved, pitchEco, pitchShiftEnabled)
         }
 
-        if (vocalWriteFrames == 0L) {
-            return@withLock 0
-        }
+        var framesToOutput = 0
+        var isFinalPitchChunk = false
+        var instGain = 1.0f
+        var vocalGain = vocalLevel
 
-        if (isBufferingInitialChunk) {
-            isBufferingInitialChunk = false
-            MediaClockSyncHook.isBuffering = false
-            MediaClockSyncHook.bufferingOffsetUs = 0L
-            MediaClockSyncHook.latencyOffsetUs = 0L
-            Log.i(TAG, "AI pipeline primed! Zero-latency start. Synchronized lyrics clock.")
-        }
-
-        val availableVocal = (vocalWriteFrames - vocalReadFrames).toInt()
-        val framesToOutput = minOf(frameCount, maxOf(0L, inWriteFrames - vocalReadFrames).toInt())
-        val toBlend = minOf(framesToOutput, maxOf(0, availableVocal))
-        var rp = vocalReadFrames
-
-        val isPreserveSide = isPreserveSideActive
-        val isTwoWay = twoWaySlider
-        val isInst = isInstrumental
-
-        // 1. Blend neural stem
-        for (i in 0 until toBlend) {
-            val idx = ((rp * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
-            val inL = inRing[idx]
-            val inR = inRing[idx + 1]
-            val stemL = vocalRing[idx]
-            val stemR = vocalRing[idx + 1]
-
-            val rawInstL: Float
-            val rawInstR: Float
-            val rawVocalL: Float
-            val rawVocalR: Float
-
-            if (isInst) {
-                rawInstL = stemL
-                rawInstR = stemR
-                rawVocalL = inL - stemL
-                rawVocalR = inR - stemR
-            } else {
-                rawVocalL = stemL
-                rawVocalR = stemR
-                rawInstL = inL - stemL
-                rawInstR = inR - stemR
+        val directReturn = lock.withLock {
+            if (!active) {
+                return@withLock 0
             }
 
-            val vocalL: Float
-            val vocalR: Float
-            val instL: Float
-            val instR: Float
-
-            val hasCenter = isPreserveSide && rp >= centerStartFrame && rp < centerEndFrame
-            if (hasCenter) {
-                vocalL = centerRing[idx]
-                vocalR = centerRing[idx + 1]
-                instL = inL - vocalL
-                instR = inR - vocalR
-            } else {
-                vocalL = rawVocalL
-                vocalR = rawVocalR
-                instL = rawInstL
-                instR = rawInstR
+            if (vocalWriteFrames == 0L) {
+                return@withLock 0
             }
 
-            var outL: Float
-            var outR: Float
-
-            if (!isTwoWay) {
-                // Standard Sing Mode:
-                if (isInst && !hasCenter) {
-                    // Direct instrumental volume mixing avoids phase artifacts
-                    outL = instL + vocalLevel * (inL - instL)
-                    outR = instR + vocalLevel * (inR - instR)
-                } else {
-                    val attenuation = 1.0f - vocalLevel
-                    outL = inL - (attenuation * vocalL)
-                    outR = inR - (attenuation * vocalR)
-                }
-            } else {
-                // Two-Way Slider Mode:
-                if (vocalLevel <= 0.5f) {
-                    val alpha = vocalLevel / 0.5f
-                    if (isInst && !hasCenter) {
-                        outL = instL + alpha * (inL - instL)
-                        outR = instR + alpha * (inR - instR)
-                    } else {
-                        val attenuation = 1.0f - alpha
-                        outL = inL - (attenuation * vocalL)
-                        outR = inR - (attenuation * vocalR)
-                    }
-                } else {
-                    // Acapella Mode: vocal 100%, instrumental attenuated by (1 - beta)
-                    val beta = ((vocalLevel - 0.5f) / 0.5f).coerceIn(0.0f, 1.0f)
-                    val instGain = 1.0f - beta
-                    outL = vocalL + (instGain * instL)
-                    outR = vocalR + (instGain * instR)
-                }
+            if (isBufferingInitialChunk) {
+                isBufferingInitialChunk = false
+                MediaClockSyncHook.isBuffering = false
+                MediaClockSyncHook.bufferingOffsetUs = 0L
+                MediaClockSyncHook.latencyOffsetUs = 0L
+                Log.i(TAG, "AI pipeline primed! Zero-latency start. Synchronized lyrics clock.")
             }
 
-            // Digital limiter to prevent clipping and sanitize against NaN/Inf
-            if (outL.isNaN() || outL.isInfinite()) outL = inL
-            if (outR.isNaN() || outR.isInfinite()) outR = inR
-            if (outL > 1.0f) outL = 1.0f else if (outL < -1.0f) outL = -1.0f
-            if (outR > 1.0f) outR = 1.0f else if (outR < -1.0f) outR = -1.0f
+            val availableVocal = (vocalWriteFrames - vocalReadFrames).toInt()
+            framesToOutput = minOf(frameCount, maxOf(0L, inWriteFrames - vocalReadFrames).toInt())
+            val toBlend = minOf(framesToOutput, maxOf(0, availableVocal))
+            var rp = vocalReadFrames
 
-            outSamples[i * 2] = outL
-            outSamples[i * 2 + 1] = outR
-            rp++
-        }
+            val isEosDrain = endOfStreamSignaled &&
+                vocalWriteFrames >= inWriteFrames &&
+                (vocalReadFrames + framesToOutput >= inWriteFrames)
+            isFinalPitchChunk = isEosDrain
 
-        // 2. Graceful underrun protection with smooth ramp
-        if (toBlend < framesToOutput) {
-            val missing = framesToOutput - toBlend
-            val invMissing = 1.0f / missing.toFloat()
-            for (i in toBlend until framesToOutput) {
+            if (framesToOutput == 0 && !(pitchEnabled && isEosDrain && hasPitchPendingLocked())) {
+                return@withLock 0
+            }
+
+            val isPreserveSide = isPreserveSideActive
+            val isTwoWay = twoWaySlider
+            val isInst = isInstrumental
+            val gains = computeStemGains(isTwoWay, vocalLevel)
+            instGain = gains.first
+            vocalGain = gains.second
+
+            val targetBlendOut: FloatArray
+            if (!pitchEnabled) {
+                targetBlendOut = outSamples
+            } else {
+                ensurePitchBuffers(maxOf(framesToOutput, 1))
+                targetBlendOut = pitchMixBuf
+            }
+
+            // 1. Blend or extract stems frame-by-frame
+            for (i in 0 until toBlend) {
                 val idx = ((rp * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
-                val rampToRaw = (i - toBlend) * invMissing
                 val inL = inRing[idx]
                 val inR = inRing[idx + 1]
-                val lastOutL = if (toBlend > 0) outSamples[(toBlend - 1) * 2] else inL
-                val lastOutR = if (toBlend > 0) outSamples[(toBlend - 1) * 2 + 1] else inR
+                val stemL = vocalRing[idx]
+                val stemR = vocalRing[idx + 1]
 
-                outSamples[i * 2] = (1.0f - rampToRaw) * lastOutL + rampToRaw * inL
-                outSamples[i * 2 + 1] = (1.0f - rampToRaw) * lastOutR + rampToRaw * inR
+                val rawInstL: Float
+                val rawInstR: Float
+                val rawVocalL: Float
+                val rawVocalR: Float
+
+                if (isInst) {
+                    rawInstL = stemL
+                    rawInstR = stemR
+                    rawVocalL = inL - stemL
+                    rawVocalR = inR - stemR
+                } else {
+                    rawVocalL = stemL
+                    rawVocalR = stemR
+                    rawInstL = inL - stemL
+                    rawInstR = inR - stemR
+                }
+
+                val vocalL: Float
+                val vocalR: Float
+                val instL: Float
+                val instR: Float
+
+                val hasCenter = isPreserveSide && rp >= centerStartFrame && rp < centerEndFrame
+                if (hasCenter) {
+                    vocalL = centerRing[idx]
+                    vocalR = centerRing[idx + 1]
+                    instL = inL - vocalL
+                    instR = inR - vocalR
+                } else {
+                    vocalL = rawVocalL
+                    vocalR = rawVocalR
+                    instL = rawInstL
+                    instR = rawInstR
+                }
+
+                if (pitchEnabled && formantPreserved) {
+                    val safeInstL = if (instL.isNaN() || instL.isInfinite()) inL else instL
+                    val safeInstR = if (instR.isNaN() || instR.isInfinite()) inR else instR
+                    val safeVocL = if (vocalL.isNaN() || vocalL.isInfinite()) 0.0f else vocalL
+                    val safeVocR = if (vocalR.isNaN() || vocalR.isInfinite()) 0.0f else vocalR
+                    val safeRawVocL = if (rawVocalL.isNaN() || rawVocalL.isInfinite()) 0.0f else rawVocalL
+                    val safeRawVocR = if (rawVocalR.isNaN() || rawVocalR.isInfinite()) 0.0f else rawVocalR
+                    // Instrumental-only for pitch path: remove side vocals from inst
+                    val pitchInstL = if (hasCenter) (if (rawInstL.isNaN() || rawInstL.isInfinite()) inL else rawInstL) else safeInstL
+                    val pitchInstR = if (hasCenter) (if (rawInstR.isNaN() || rawInstR.isInfinite()) inR else rawInstR) else safeInstR
+                    val pitchSideL = if (hasCenter) (safeRawVocL - safeVocL) else 0.0f
+                    val pitchSideR = if (hasCenter) (safeRawVocR - safeVocR) else 0.0f
+                    pitchInstBuf[i * 2] = pitchInstL
+                    pitchInstBuf[i * 2 + 1] = pitchInstR
+                    pitchVocalBuf[i * 2] = safeVocL
+                    pitchVocalBuf[i * 2 + 1] = safeVocR
+                    pitchSideBuf[i * 2] = pitchSideL
+                    pitchSideBuf[i * 2 + 1] = pitchSideR
+                } else {
+                    var outL: Float
+                    var outR: Float
+
+                    if (!isTwoWay) {
+                        if (isInst && !hasCenter) {
+                            outL = instL + vocalLevel * (inL - instL)
+                            outR = instR + vocalLevel * (inR - instR)
+                        } else {
+                            val attenuation = 1.0f - vocalLevel
+                            outL = inL - (attenuation * vocalL)
+                            outR = inR - (attenuation * vocalR)
+                        }
+                    } else if (vocalLevel <= 0.5f) {
+                        val alpha = vocalLevel / 0.5f
+                        if (isInst && !hasCenter) {
+                            outL = instL + alpha * (inL - instL)
+                            outR = instR + alpha * (inR - instR)
+                        } else {
+                            val attenuation = 1.0f - alpha
+                            outL = inL - (attenuation * vocalL)
+                            outR = inR - (attenuation * vocalR)
+                        }
+                    } else {
+                        val beta = ((vocalLevel - 0.5f) / 0.5f).coerceIn(0.0f, 1.0f)
+                        val acapellaInstGain = 1.0f - beta
+                        outL = vocalL + (acapellaInstGain * instL)
+                        outR = vocalR + (acapellaInstGain * instR)
+                    }
+
+                    targetBlendOut[i * 2] = clampSample(outL, inL)
+                    targetBlendOut[i * 2 + 1] = clampSample(outR, inR)
+                }
                 rp++
             }
+
+            // 2. Graceful underrun protection with smooth ramp
+            if (toBlend < framesToOutput) {
+                val missing = framesToOutput - toBlend
+                val invMissing = 1.0f / missing.toFloat()
+                for (i in toBlend until framesToOutput) {
+                    val idx = ((rp * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
+                    val rampToRaw = (i - toBlend) * invMissing
+                    val inL = inRing[idx]
+                    val inR = inRing[idx + 1]
+                    if (pitchEnabled && formantPreserved) {
+                        val lastInstL = if (toBlend > 0) pitchInstBuf[(toBlend - 1) * 2] else inL
+                        val lastInstR = if (toBlend > 0) pitchInstBuf[(toBlend - 1) * 2 + 1] else inR
+                        val lastVocL = if (toBlend > 0) pitchVocalBuf[(toBlend - 1) * 2] else 0.0f
+                        val lastVocR = if (toBlend > 0) pitchVocalBuf[(toBlend - 1) * 2 + 1] else 0.0f
+                        pitchInstBuf[i * 2] = (1.0f - rampToRaw) * lastInstL + rampToRaw * inL
+                        pitchInstBuf[i * 2 + 1] = (1.0f - rampToRaw) * lastInstR + rampToRaw * inR
+                        pitchVocalBuf[i * 2] = (1.0f - rampToRaw) * lastVocL
+                        pitchVocalBuf[i * 2 + 1] = (1.0f - rampToRaw) * lastVocR
+                        val lastSideL = if (toBlend > 0) pitchSideBuf[(toBlend - 1) * 2] else 0.0f
+                        val lastSideR = if (toBlend > 0) pitchSideBuf[(toBlend - 1) * 2 + 1] else 0.0f
+                        pitchSideBuf[i * 2] = (1.0f - rampToRaw) * lastSideL
+                        pitchSideBuf[i * 2 + 1] = (1.0f - rampToRaw) * lastSideR
+                    } else {
+                        val lastOutL = if (toBlend > 0) targetBlendOut[(toBlend - 1) * 2] else inL
+                        val lastOutR = if (toBlend > 0) targetBlendOut[(toBlend - 1) * 2 + 1] else inR
+                        targetBlendOut[i * 2] = (1.0f - rampToRaw) * lastOutL + rampToRaw * inL
+                        targetBlendOut[i * 2 + 1] = (1.0f - rampToRaw) * lastOutR + rampToRaw * inR
+                    }
+                    rp++
+                }
+            }
+
+            vocalReadFrames = rp
+            pacingCond.signalAll()
+            if (!pitchEnabled) framesToOutput else -1
         }
 
-        vocalReadFrames = rp
-        pacingCond.signalAll()
-        framesToOutput
+        if (directReturn >= 0) {
+            val bypassedNow = synchronized(pitchLock) {
+                if (pitchShiftActive) {
+                    pitchShiftActive = false
+                    true
+                } else false
+            }
+            // Pitch was just switched off (explicit disable): the pipeline needs a sync reset.
+            if (bypassedNow) onPitchBypassCompleted?.invoke()
+            return directReturn
+        }
+
+        var bypassCompletedNow = false
+        val produced = synchronized(pitchLock) {
+            pitchShiftActive = true
+            val outCount = if (formantPreserved) {
+                if (isPreserveSideActive) {
+                    pitchShiftEngine.processTriple(
+                        pitchInstBuf,
+                        pitchVocalBuf,
+                        pitchSideBuf,
+                        framesToOutput,
+                        instGain,
+                        vocalGain,
+                        vocalGain,
+                        outSamples,
+                        frameCount,
+                        isFinalPitchChunk
+                    )
+                } else {
+                    pitchShiftEngine.processDual(
+                        pitchInstBuf,
+                        pitchVocalBuf,
+                        framesToOutput,
+                        instGain,
+                        vocalGain,
+                        outSamples,
+                        frameCount,
+                        isFinalPitchChunk
+                    )
+                }
+            } else {
+                pitchShiftEngine.processSingle(
+                    pitchMixBuf,
+                    framesToOutput,
+                    outSamples,
+                    frameCount,
+                    isFinalPitchChunk
+                )
+            }
+            if (!pitchShiftEngine.isActive()) {
+                pitchShiftActive = false
+                bypassCompletedNow = true
+            }
+            outCount
+        }
+        if (bypassCompletedNow) {
+            onPitchBypassCompleted?.invoke()
+        }
+        return produced
     }
 
     fun reset() {
@@ -494,7 +687,11 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             currentBackend.resetStates()
+            bandScNetDsp.reset()
             vrDspEngine.reset()
+            synchronized(pitchLock) {
+                pitchShiftEngine.reset()
+            }
             flushBuffersLocked()
             workCond.signalAll()
             pacingCond.signalAll()
@@ -678,6 +875,100 @@ class AiStemSeparationEngine(
                 }
                 paceWorker(myGen, 88200L)
 
+            } else if (isBandScNet) {
+                val blockSize = BandScNetDsp.BLOCK_SAMPLES
+                val delaySize = BandScNetDsp.HISTORY_SAMPLES
+
+                var localBackend: InferenceBackend? = null
+                var myGen = 0L
+                var startFrame = 0L
+                var isFlushingDelay = false
+
+                lock.withLock {
+                    while (running && (!active || (
+                        if (endOfStreamSignaled) vocalWriteFrames >= inWriteFrames
+                        else (inWriteFrames - inProcessedFrames) < blockSize
+                    ))) {
+                        val genBefore = seekGeneration.get()
+                        try {
+                            workCond.await()
+                        } catch (e: InterruptedException) {
+                            return
+                        }
+                        if (seekGeneration.get() != genBefore || !isBandScNet) return@withLock
+                    }
+                    if (!running || !active || !isBandScNet) return@withLock
+
+                    localBackend = currentBackend
+                    myGen = seekGeneration.get()
+                    startFrame = inProcessedFrames
+                    val available = inWriteFrames - startFrame
+
+                    if (available >= blockSize) {
+                        for (i in 0 until blockSize * 2) {
+                            val idx = ((startFrame * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
+                            timeDomainInPcm[i] = inRing[idx]
+                        }
+                        inProcessedFrames = startFrame + blockSize
+                    } else if (endOfStreamSignaled && available > 0) {
+                        val availCount = available.toInt()
+                        for (i in 0 until availCount * 2) {
+                            val idx = ((startFrame * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
+                            timeDomainInPcm[i] = inRing[idx]
+                        }
+                        java.util.Arrays.fill(timeDomainInPcm, availCount * 2, blockSize * 2, 0.0f)
+                        inProcessedFrames = startFrame + blockSize
+                    } else if (endOfStreamSignaled && vocalWriteFrames < inWriteFrames) {
+                        java.util.Arrays.fill(timeDomainInPcm, 0, blockSize * 2, 0.0f)
+                        isFlushingDelay = true
+                    } else {
+                        return@withLock
+                    }
+                }
+
+                val backend = localBackend ?: continue
+                if (!running || !active || myGen != seekGeneration.get()) continue
+
+                processingLock.lock()
+                try {
+                    if (!running || !active || myGen != seekGeneration.get()) continue
+                    bandScNetDsp.analysisBlock(timeDomainInPcm, bandScNetInTensor)
+                    backend.runBandScNet(bandScNetInTensor, bandScNetOutTensor)
+                    bandScNetDsp.synthesisBlock(bandScNetOutTensor, bandScNetVocalOut, bandScNetAccompOut)
+                    if (isPreserveSideActive) {
+                        stftEngine.centerCutPcm(bandScNetVocalOut, timeDomainVocalPcm, blockSize)
+                    }
+
+                    if (!running || !active || myGen != seekGeneration.get()) continue
+
+                    lock.withLock {
+                        if (!running || !active || myGen != seekGeneration.get()) return@withLock
+                        val outOffset = if (vocalWriteFrames == 0L && startFrame == 0L && !isFlushingDelay) delaySize else 0
+                        val framesToWrite = if (isFlushingDelay) {
+                            minOf(blockSize.toLong(), inWriteFrames - vocalWriteFrames).toInt()
+                        } else {
+                            minOf((blockSize - outOffset).toLong(), inWriteFrames - vocalWriteFrames).toInt()
+                        }
+                        if (framesToWrite > 0) {
+                            val writeBase = vocalWriteFrames
+                            for (i in 0 until framesToWrite * 2) {
+                                val idx = ((writeBase * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
+                                val srcIdx = outOffset * 2 + i
+                                vocalRing[idx] = bandScNetVocalOut[srcIdx]
+                                if (isPreserveSideActive) centerRing[idx] = timeDomainVocalPcm[srcIdx]
+                            }
+                            vocalWriteFrames = writeBase + framesToWrite
+                            pacingCond.signalAll()
+                        }
+                    }
+                } catch (e: Throwable) {
+                    // A backend that cannot run Band-SCNet must not take down the host
+                    // process from this worker thread. Stop the pipeline and surface it.
+                    Log.e(TAG, "Band-SCNet inference error: ${e.message}", e)
+                    deactivate()
+                } finally {
+                    processingLock.unlock()
+                }
             } else if (isVr3Band) {
                 // VR 3-band architecture inference (12_SP-UVR-3B-44100, etc.)
                 var localBackend: InferenceBackend? = null
@@ -1006,8 +1297,10 @@ class AiStemSeparationEngine(
         if (vocalWriteFrames == 0L) {
             for (i in 0 until CHUNK_SAMPLES) {
                 val idx = (((chunkStartFrame + i) * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
-                vocalRing[idx] = vocalPcm[i * 2]
-                vocalRing[idx + 1] = vocalPcm[i * 2 + 1]
+                val sL = vocalPcm[i * 2]
+                val sR = vocalPcm[i * 2 + 1]
+                vocalRing[idx] = if (sL.isNaN() || sL.isInfinite()) 0.0f else sL
+                vocalRing[idx + 1] = if (sR.isNaN() || sR.isInfinite()) 0.0f else sR
             }
             vocalWriteFrames = actualEnd
         } else {
@@ -1023,16 +1316,20 @@ class AiStemSeparationEngine(
                 val prevR = vocalRing[idx + 1]
                 val currL = vocalPcm[i * 2]
                 val currR = vocalPcm[i * 2 + 1]
+                val cleanL = if (currL.isNaN() || currL.isInfinite()) 0.0f else currL
+                val cleanR = if (currR.isNaN() || currR.isInfinite()) 0.0f else currR
 
-                vocalRing[idx] = invRamp * prevL + ramp * currL
-                vocalRing[idx + 1] = invRamp * prevR + ramp * currR
+                vocalRing[idx] = invRamp * prevL + ramp * cleanL
+                vocalRing[idx + 1] = invRamp * prevR + ramp * cleanR
             }
 
             for (i in CROSSFADE_SAMPLES until CHUNK_SAMPLES) {
                 val framePos = chunkStartFrame + i
                 val idx = ((framePos * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
-                vocalRing[idx] = vocalPcm[i * 2]
-                vocalRing[idx + 1] = vocalPcm[i * 2 + 1]
+                val sL = vocalPcm[i * 2]
+                val sR = vocalPcm[i * 2 + 1]
+                vocalRing[idx] = if (sL.isNaN() || sL.isInfinite()) 0.0f else sL
+                vocalRing[idx + 1] = if (sR.isNaN() || sR.isInfinite()) 0.0f else sR
             }
 
             vocalWriteFrames = actualEnd
@@ -1048,9 +1345,13 @@ class AiStemSeparationEngine(
         val overlap = if (hasOverlap) minOf(CROSSFADE_SAMPLES.toLong(), centerEndFrame - chunkStartFrame).toInt() else 0
         for (i in 0 until CHUNK_SAMPLES) {
             val idx = (((chunkStartFrame + i) * 2) and (RING_MASK * 2 + 1).toLong()).toInt()
+            val sL = centerPcm[2 * i]
+            val sR = centerPcm[2 * i + 1]
+            val cleanL = if (sL.isNaN() || sL.isInfinite()) 0.0f else sL
+            val cleanR = if (sR.isNaN() || sR.isInfinite()) 0.0f else sR
             val ramp = if (i < overlap) i.toFloat() / CROSSFADE_SAMPLES else 1.0f
-            centerRing[idx] = (1.0f - ramp) * centerRing[idx] + ramp * centerPcm[2 * i]
-            centerRing[idx + 1] = (1.0f - ramp) * centerRing[idx + 1] + ramp * centerPcm[2 * i + 1]
+            centerRing[idx] = (1.0f - ramp) * centerRing[idx] + ramp * cleanL
+            centerRing[idx + 1] = (1.0f - ramp) * centerRing[idx + 1] + ramp * cleanR
         }
         if (!hasOverlap) centerStartFrame = chunkStartFrame
         centerEndFrame = actualEnd
@@ -1077,6 +1378,9 @@ class AiStemSeparationEngine(
         withPipelineState {
             stftEngine.close()
             vrDspEngine.close()
+            synchronized(pitchLock) {
+                pitchShiftEngine.close()
+            }
         }
         if (interrupted) Thread.currentThread().interrupt()
     }
