@@ -667,12 +667,16 @@ class MainActivity : ComponentActivity() {
         threadCount: Int,
         hardwareTarget: String,
         modelId: String,
-        onResult: (rtf: Double, totalMs: Long, stftMs: Long, nnMs: Long, istftMs: Long, provider: String, audioFrames: Int) -> Unit
+        onResult: (rtf: Double, totalMs: Double, stftMs: Double, nnMs: Double, istftMs: Double, provider: String, audioFrames: Int) -> Unit
     ) {
         try {
             require(modelId.isNotEmpty()) { "No model selected" }
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             android.util.Log.i("AppleSing_Bench", "Starting benchmark: threads=$threadCount, target=$hardwareTarget, modelId=$modelId")
+            // A cached backend from a previous case would silently answer for the
+            // requested provider (for example an XNNPACK session for a "plain CPU"
+            // run), so every benchmark builds its own.
+            ModelLoader.invalidateBackend()
             val backend = ModelLoader.getOrCreateBackend(this, applicationInfo.sourceDir, threadCount, hardwareTarget, modelId)
                 ?: error("Could not initialize benchmark backend")
             val provider = ModelLoader.activeProviderShort
@@ -696,22 +700,22 @@ class MainActivity : ComponentActivity() {
 
                 // Benchmark iterations (10 blocks)
                 val iterations = 10
-                var totalNnMs = 0L
+                var totalNnNs = 0L
                 for (it in 0 until iterations) {
-                    val t0 = System.currentTimeMillis()
+                    val t0 = System.nanoTime()
                     backend.runTimeDomain(pcmIn, pcmOut, blockSize)
-                    val t1 = System.currentTimeMillis()
-                    totalNnMs += (t1 - t0)
-                    android.util.Log.i("AppleSing_Bench", "td iter $it: ${t1 - t0}ms")
+                    val elapsedNs = System.nanoTime() - t0
+                    totalNnNs += elapsedNs
+                    android.util.Log.i("AppleSing_Bench", "td iter $it: ${elapsedNs / 1_000_000.0}ms")
                 }
 
-                val avgNn = maxOf(1L, totalNnMs / iterations)
-                val audioDurationMs = (blockSize * 1000.0) / 44100.0 // 92.8 ms
-                val rtf = audioDurationMs / avgNn.toDouble()
+                val avgNn = maxOf(totalNnNs / iterations / 1_000_000.0, 0.1)
+                val audioDurationMs = (blockSize * 1000.0) / backend.modelInfo.sampleRate
+                val rtf = audioDurationMs / avgNn
                 val hasNan = pcmOut.any { it.isNaN() || it.isInfinite() }
 
                 android.util.Log.i("AppleSing_Bench", "Time-domain benchmark: avgNn=${avgNn}ms, rtf=$rtf, out[0]=${pcmOut[0]}, out[100]=${pcmOut[100]}, hasNaN=$hasNan")
-                onResult(rtf, avgNn, 0L, avgNn, 0L, provider, blockSize)
+                onResult(rtf, avgNn, 0.0, avgNn, 0.0, provider, blockSize)
                 exportDebugIfRequested(backend)
                 return
             }
@@ -723,7 +727,7 @@ class MainActivity : ComponentActivity() {
 
         } catch (e: Throwable) {
             android.util.Log.e("AppleSing_Bench", "Benchmark failed: ${e.javaClass.simpleName}: ${e.message}", e)
-            onResult(0.0, 0L, 0L, 0L, 0L, "", 0)
+            onResult(0.0, 0.0, 0.0, 0.0, 0.0, "", 0)
         }
     }
 
@@ -790,6 +794,7 @@ class MainActivity : ComponentActivity() {
             val m = intent.getStringExtra("model_id") ?: SingSettings.selectedModelId
             val dbg = intent.getIntExtra("qnn_debug", 0)
             if (dbg > 0) OnnxBackendFactory.qnnDebug = dbg
+            OnnxBackendFactory.bypassXnnpack = intent.getBooleanExtra("bypass_xnnpack", false)
             val mnnBackend = intent.getIntExtra("mnn_backend", org.francasio.sing.audio.backend.MnnInferenceBackend.targetToPreference(target))
             org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = mnnBackend
             if (intent.hasExtra("mnn_low_precision")) {

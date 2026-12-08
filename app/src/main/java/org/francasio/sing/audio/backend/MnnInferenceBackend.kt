@@ -106,6 +106,16 @@ class MnnInferenceBackend(
         throw UnsupportedOperationException("MNN time-domain not implemented")
     }
 
+    override fun runBandscnet(spectralIn: FloatArray, spectralOut: FloatArray) {
+        if (handle == 0L) throw IllegalStateException("MNN engine closed")
+        if (!nativeBandscnetRun(handle, spectralIn, spectralOut))
+            throw IllegalStateException("MNN Band-SCNet run failed")
+    }
+
+    override fun resetStates() {
+        if (handle != 0L) nativeBandscnetReset(handle)
+    }
+
     override fun close() {
         val h = handle; handle = 0L
         if (h != 0L) nativeDestroy(h)
@@ -115,5 +125,7 @@ class MnnInferenceBackend(
     private external fun nativeBackendName(handle: Long): String
     private external fun nativeRun(handle: Long, input: FloatArray, output: FloatArray): Boolean
     private external fun nativeDestroy(handle: Long)
+    private external fun nativeBandscnetRun(handle: Long, input: FloatArray, output: FloatArray): Boolean
+    private external fun nativeBandscnetReset(handle: Long)
 }
 

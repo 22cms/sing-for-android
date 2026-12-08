@@ -26,8 +26,20 @@
 #define MNN_PRINT(format, ...) {char logtmp[4096]; snprintf(logtmp, 4096, format, ##__VA_ARGS__); OH_LOG_Print(LOG_APP, LOG_DEBUG, LOG_DOMAIN, "MNNJNI", (const char*)logtmp);}
 #else
 #include <android/log.h>
-#define MNN_ERROR(format, ...) __android_log_print(ANDROID_LOG_ERROR, "MNNJNI", format, ##__VA_ARGS__)
-#define MNN_PRINT(format, ...) __android_log_print(ANDROID_LOG_INFO, "MNNJNI", format, ##__VA_ARGS__)
+#include <stdlib.h>
+#include <string.h>
+// TEMPORARY: logd drops this process' messages under the adsprpc/QNN log storm, so mirror
+// MNN's own diagnostics into a file we can pull with run-as.
+static inline void mnn_diag_dump(const char* msg) {
+    const char* path = getenv("MNN_DIAG_LOG");
+    if (path == NULL || path[0] == 0) return;
+    FILE* f = fopen(path, "a");
+    if (f == NULL) return;
+    fputs(msg, f);
+    fclose(f);
+}
+#define MNN_ERROR(format, ...) do {char logtmp[4096]; snprintf(logtmp, 4096, format, ##__VA_ARGS__); mnn_diag_dump(logtmp); __android_log_print(ANDROID_LOG_ERROR, "MNNJNI", format, ##__VA_ARGS__);} while (0)
+#define MNN_PRINT(format, ...) do {char logtmp[4096]; snprintf(logtmp, 4096, format, ##__VA_ARGS__); mnn_diag_dump(logtmp); __android_log_print(ANDROID_LOG_INFO, "MNNJNI", format, ##__VA_ARGS__);} while (0)
 #endif
 #elif defined MNN_BUILD_FOR_IOS
 // on iOS, stderr prints to XCode debug area and syslog prints Console. You need both.

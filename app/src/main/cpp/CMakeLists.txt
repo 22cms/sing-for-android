@@ -54,6 +54,8 @@ target_compile_definitions(sing_rubberband PRIVATE
 
 add_library(sing_dsp SHARED
     stft_engine.cpp
+    bandscnet_dsp.cpp
+    bandscnet_jni.cpp
     speex_resampler.cpp
     vr_dsp_engine.cpp
     pitch_shift_engine.cpp

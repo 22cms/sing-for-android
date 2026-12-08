@@ -12,6 +12,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.ShortBuffer
+import org.francasio.sing.audio.BandscnetDsp
 import org.francasio.sing.audio.StftEngine
 import org.francasio.sing.util.ModelLoader
 
@@ -28,7 +29,7 @@ class OnnxInferenceBackend(
         private const val TAG = "AppleSing_ONNX"
     }
 
-    override val numBins: Int = if (modelInfo.isTimeDomain) {
+    override val numBins: Int = if (modelInfo.isTimeDomain || modelInfo.isBandScnet) {
         modelInfo.numBins
     } else {
         val inInfo = session.inputInfo.values.firstOrNull()?.info as? ai.onnxruntime.TensorInfo
@@ -76,6 +77,22 @@ class OnnxInferenceBackend(
     private val stateTensorsA: Array<OnnxTensor>?
     private val stateTensorsB: Array<OnnxTensor>?
     private var pingPong = 0
+
+    // Band-SCNet streaming state: 1 audio tensor + 28 recurrent states.
+    private val isBandscnet = modelInfo.isBandScnet
+    private val bandscnetInSize = BandscnetDsp.INPUT_SIZE
+    private val bandscnetOutSize = BandscnetDsp.OUTPUT_SIZE
+    private var bandscnetMainIn: FloatBuffer? = null
+    private var bandscnetMainTensor: OnnxTensor? = null
+    private var bandscnetMainInName: String = ""
+    private var bandscnetMainOutName: String = ""
+    private var bandscnetStateInNames: List<String> = emptyList()
+    private var bandscnetStateOutNames: List<String> = emptyList()
+    private var bandscnetStateBuffersA: Array<FloatBuffer>? = null
+    private var bandscnetStateBuffersB: Array<FloatBuffer>? = null
+    private var bandscnetStateTensorsA: Array<OnnxTensor>? = null
+    private var bandscnetStateTensorsB: Array<OnnxTensor>? = null
+    private var bandscnetPingPong = 0
 
     init {
         if (modelInfo.isTimeDomain) {
@@ -166,7 +183,117 @@ class OnnxInferenceBackend(
             stateTensorsA = null
             stateTensorsB = null
             Log.i(TAG, "Configured STFT ONNX model: numBins=$numBins, isInputFp16=$isInputFp16, isOutputFp16=$isOutputFp16")
+            if (isBandscnet) initBandscnet()
         }
+    }
+
+    /**
+     * Binds the 29 Band-SCNet tensors. Input/output **position** decides the pairing,
+     * so `input_2` must never sort before `input_10`; the numeric suffix is parsed.
+     */
+    private fun initBandscnet() {
+        val inputs = session.inputNames.toList()
+        val outputs = session.outputNames.toList()
+        require(inputs.size == 29 && outputs.size == 29) {
+            "Band-SCNet needs 29 inputs and 29 outputs, got ${inputs.size}/${outputs.size}"
+        }
+        val mainIn = inputs.first()
+        val mainInInfo = session.inputInfo[mainIn]?.info as? ai.onnxruntime.TensorInfo
+            ?: throw IllegalStateException("Missing input info for $mainIn")
+        val mainShape = mainInInfo.shape
+        require(mainShape.fold(1L) { a, d -> a * d } == bandscnetInSize.toLong()) {
+            "Band-SCNet input $mainIn has shape ${mainShape.joinToString(",")}, expected $bandscnetInSize values"
+        }
+        val mainOut = outputs.first()
+        val mainOutInfo = session.outputInfo[mainOut]?.info as? ai.onnxruntime.TensorInfo
+            ?: throw IllegalStateException("Missing output info for $mainOut")
+        require(mainOutInfo.shape.fold(1L) { a, d -> a * d } == bandscnetOutSize.toLong()) {
+            "Band-SCNet output $mainOut has shape ${mainOutInfo.shape.joinToString(",")}, expected $bandscnetOutSize values"
+        }
+
+        val stateIn = inputs.drop(1)
+            .sortedBy { it.substringAfterLast('_').toIntOrNull() ?: Int.MAX_VALUE }
+        val stateOut = outputs.drop(1)
+            .sortedBy { it.substringAfterLast('_').toIntOrNull() ?: Int.MAX_VALUE }
+        require(stateIn.size == 28 && stateOut.size == 28) { "Expected 28 recurrent states" }
+
+        val shapes = Array(28) { s ->
+            (session.inputInfo[stateIn[s]]?.info as? ai.onnxruntime.TensorInfo)?.shape
+                ?: throw IllegalStateException("Missing state shape for ${stateIn[s]}")
+        }
+        val counts = IntArray(28) { s -> shapes[s].fold(1L) { a, d -> a * d }.toInt() }
+
+        bandscnetMainInName = mainIn
+        bandscnetMainOutName = mainOut
+        bandscnetStateInNames = stateIn
+        bandscnetStateOutNames = stateOut
+
+        val mainBuffer = ByteBuffer.allocateDirect(bandscnetInSize * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+        bandscnetMainIn = mainBuffer
+        bandscnetMainTensor = OnnxTensor.createTensor(env, mainBuffer, mainShape)
+
+        fun makeBuffers() = Array(28) { s ->
+            ByteBuffer.allocateDirect(counts[s] * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+        }
+        fun makeTensors(buffers: Array<FloatBuffer>) = Array(28) { s ->
+            OnnxTensor.createTensor(env, buffers[s], shapes[s])
+        }
+
+        bandscnetStateBuffersA = makeBuffers()
+        bandscnetStateBuffersB = makeBuffers()
+        bandscnetStateTensorsA = makeTensors(bandscnetStateBuffersA!!)
+        bandscnetStateTensorsB = makeTensors(bandscnetStateBuffersB!!)
+        Log.i(
+            TAG,
+            "Configured Band-SCNet: main $mainIn $mainShape -> $mainOut ${mainOutInfo.shape.joinToString(",")}, " +
+                "28 states, ${counts.sum() * 4} bytes"
+        )
+    }
+
+    override fun runBandscnet(spectralIn: FloatArray, spectralOut: FloatArray) {
+        val main = bandscnetMainIn ?: throw IllegalStateException("Band-SCNet backend not initialised")
+        val mainTensor = bandscnetMainTensor ?: throw IllegalStateException("Band-SCNet input tensor missing")
+        require(spectralIn.size >= bandscnetInSize) { "Input tensor too small" }
+        require(spectralOut.size >= bandscnetOutSize) { "Output tensor too small" }
+
+        main.clear()
+        main.put(spectralIn, 0, bandscnetInSize)
+        main.rewind()
+
+        val useA = bandscnetPingPong == 0
+        val inTensors = (if (useA) bandscnetStateTensorsA else bandscnetStateTensorsB)!!
+        val outBuffers = (if (useA) bandscnetStateBuffersB else bandscnetStateBuffersA)!!
+
+        val inputMap = HashMap<String, OnnxTensor>(29)
+        inputMap[bandscnetMainInName] = mainTensor
+        for (s in inTensors.indices) inputMap[bandscnetStateInNames[s]] = inTensors[s]
+
+        val result = session.run(inputMap)
+        try {
+            val outTensor = result.get(bandscnetMainOutName).orElseThrow {
+                IllegalStateException("Band-SCNet output ${bandscnetMainOutName} missing")
+            } as OnnxTensor
+            val fb = outTensor.floatBuffer
+            fb.rewind()
+            fb.get(spectralOut, 0, bandscnetOutSize)
+
+            for (s in outBuffers.indices) {
+                val outState = result.get(bandscnetStateOutNames[s]).orElseThrow {
+                    IllegalStateException("Band-SCNet state ${bandscnetStateOutNames[s]} missing")
+                } as OnnxTensor
+                val src = outState.floatBuffer
+                src.rewind()
+                val dst = outBuffers[s]
+                dst.clear()
+                dst.put(src)
+                dst.rewind()
+            }
+        } finally {
+            result.close()
+        }
+        bandscnetPingPong = 1 - bandscnetPingPong
     }
 
     override fun run(stftInput: FloatArray, vocalOutput: FloatArray) {
@@ -343,6 +470,19 @@ class OnnxInferenceBackend(
             pingPong = 0
             Log.i(TAG, "Reset all $numStates ONNX states to zero")
         }
+        val bandscnetA = bandscnetStateBuffersA
+        val bandscnetB = bandscnetStateBuffersB
+        if (bandscnetA != null && bandscnetB != null) {
+            for (buffer in bandscnetA) zeroBuffer(buffer)
+            for (buffer in bandscnetB) zeroBuffer(buffer)
+            bandscnetPingPong = 0
+        }
+    }
+
+    private fun zeroBuffer(buffer: FloatBuffer) {
+        buffer.clear()
+        while (buffer.hasRemaining()) buffer.put(0.0f)
+        buffer.rewind()
     }
 
     override fun close() {
@@ -352,6 +492,13 @@ class OnnxInferenceBackend(
         stateTensorsB?.forEach {
             try { it.close() } catch (_: Throwable) {}
         }
+        bandscnetStateTensorsA?.forEach {
+            try { it.close() } catch (_: Throwable) {}
+        }
+        bandscnetStateTensorsB?.forEach {
+            try { it.close() } catch (_: Throwable) {}
+        }
+        try { bandscnetMainTensor?.close() } catch (_: Throwable) {}
         // Free the native ORT session (model weights + memory arenas). ModelLoader
         // defers close() by 30s after a backend swap, so no in-flight run() can be
         // using it. Without this, every model/settings switch leaked a full session

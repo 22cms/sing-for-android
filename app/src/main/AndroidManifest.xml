@@ -59,6 +59,11 @@
 
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="vendor.qti.hardware.dsp@1.0.so" android:required="false" />
+        <!-- Vendor OpenCL lives in /vendor/lib64, which an app's linker namespace hides.
+             Declaring it here adds it to the namespace so MNN's OpenCL backend can
+             dlopen it instead of falling back to the much slower Vulkan backend
+             (MNN docs/faq.md: "Android App 上因权限问题打不开 OpenCL 库"). -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
         <!-- LibXposed API 102 module configuration and entry discovery live in META-INF/xposed/
              (module.prop, java_init.list, scope.list). Module description is declared via android:description above. -->

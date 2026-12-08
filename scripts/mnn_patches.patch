@@ -193,3 +193,25 @@ index 79e6e69..ba5cc3c 100644
      this->createParamTensor("perm", QNN_DATATYPE_UINT_32, {(uint32_t) dim}, mapRaw.data());
      this->addNodeCommon(inputs, outputs, 1, 1);
      return NO_ERROR;
+diff --git a/source/core/Pipeline.cpp b/source/core/Pipeline.cpp
+index 08633a0..8e2eb51 100644
+--- a/source/core/Pipeline.cpp
++++ b/source/core/Pipeline.cpp
+@@ -96,6 +96,17 @@ static bool _needRelease(const Tensor* tensor, bool inputOutside) {
+     if (TensorUsage::CONSTANT == usage || TensorUsage::TRAINABLE == usage || TensorUsage::OUTPUT == usage) {
+         return false;
+     }
++    // On device backends keep session inputs alive for the whole session life. Their
++    // content is written again before every run, and a caller that feeds outputs back into
++    // inputs (recurrent state) would otherwise see its inputs' memory recycled into other
++    // tensors' outputs. The CPU backend is left alone: it allocates some graph inputs only
++    // through that recycling, so keeping them here leaves them without a buffer.
++    if (TensorUsage::INPUT == usage) {
++        auto bn = desO->getBackend();
++        if (nullptr != bn && MNN_FORWARD_CPU != bn->type() && MNN_FORWARD_CPU_EXTENSION != bn->type()) {
++            return false;
++        }
++    }
+     return true;
+ }
+ static void _releaseTensor(Tensor* origin, bool mAllocInput, int group) {

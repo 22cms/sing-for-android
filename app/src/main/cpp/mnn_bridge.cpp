@@ -4,6 +4,7 @@
 #include "MNN/MNNQnnBackend.h"
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <cstring>
@@ -51,7 +52,96 @@ struct MnnHandle {
     std::vector<int> outDims;
     int threads = 4;
     std::string backendTag = "CPU";
+    int backendType = MNN_FORWARD_CPU;
+
+    // Band-SCNet: 29 inputs / 29 outputs, 28 recurrent states.
+    bool bandScnet = false;
+    std::vector<MNN::Tensor*> scIn;    // state inputs  (input_2 .. input_29)
+    std::vector<MNN::Tensor*> scOut;   // state outputs (Identity_1 .. Identity_28)
+    std::vector<int> scCounts;         // element counts per state
+    std::vector<float> scMainInBuf;
+    std::vector<float> scMainOutBuf;
+    MNN::Tensor* scMainHost = nullptr;
+    MNN::Tensor* scMainOutHost = nullptr;
+    std::vector<std::vector<float>> scStateA;
+    std::vector<std::vector<float>> scStateB;
+    std::vector<MNN::Tensor*> scStateTensorsA;
+    std::vector<MNN::Tensor*> scStateTensorsB;
+    int scPing = 0;
+    // True when the recurrent states were carried device-to-device after the last
+    // run. On GPU/NPU backends each host<->device state transfer costs more than the
+    // inference itself (28 states per direction per block), so the host copies are
+    // skipped while the device copy succeeds.
+    bool scDeviceStates = false;
 };
+
+static halide_type_t float32Type() {
+    halide_type_t ht; ht.code = halide_type_float; ht.bits = 32; ht.lanes = 1;
+    return ht;
+}
+
+// Bind the Band-SCNet tensors by name. I/O position, not alphabetical order, pairs
+// state input i with state output i (input_2 <-> Identity_1, and so on).
+static bool setupBandScnet(MnnHandle* h) {
+    if (!h || !h->interp || !h->sess) return false;
+    auto inputs = h->interp->getSessionInputAll(h->sess);
+    auto outputs = h->interp->getSessionOutputAll(h->sess);
+    if (inputs.size() != 29 || outputs.size() != 29) return false;
+    auto mainIn = inputs.find("input_1");
+    auto mainOut = outputs.find("Identity");
+    if (mainIn == inputs.end() || mainOut == outputs.end()) return false;
+
+    h->input = mainIn->second;
+    h->output = mainOut->second;
+    h->scIn.clear();
+    h->scOut.clear();
+    h->scCounts.clear();
+    for (int s = 0; s < 28; ++s) {
+        auto in = inputs.find("input_" + std::to_string(s + 2));
+        auto out = outputs.find("Identity_" + std::to_string(s + 1));
+        if (in == inputs.end() || out == outputs.end()) {
+            MLOG("Band-SCNet state %d missing (input_%d / Identity_%d)", s, s + 2, s + 1);
+            return false;
+        }
+        h->scIn.push_back(in->second);
+        h->scOut.push_back(out->second);
+        int count = 1;
+        for (int d : in->second->shape()) count *= (d > 0 ? d : 1);
+        h->scCounts.push_back(count);
+    }
+
+    const halide_type_t ht = float32Type();
+    int mainCount = 1;
+    for (int d : h->input->shape()) mainCount *= (d > 0 ? d : 1);
+    int outCount = 1;
+    for (int d : h->output->shape()) outCount *= (d > 0 ? d : 1);
+    h->scMainInBuf.assign(mainCount, 0.0f);
+    h->scMainOutBuf.assign(outCount, 0.0f);
+    h->scMainHost = MNN::Tensor::create(h->input->shape(), ht, h->scMainInBuf.data(),
+                                        (MNN::Tensor::DimensionType)h->input->getDimensionType());
+    h->scMainOutHost = MNN::Tensor::create(h->output->shape(), ht, h->scMainOutBuf.data(),
+                                           (MNN::Tensor::DimensionType)h->output->getDimensionType());
+
+    h->scStateA.assign(28, {});
+    h->scStateB.assign(28, {});
+    h->scStateTensorsA.assign(28, nullptr);
+    h->scStateTensorsB.assign(28, nullptr);
+    for (int s = 0; s < 28; ++s) {
+        h->scStateA[s].assign(h->scCounts[s], 0.0f);
+        h->scStateB[s].assign(h->scCounts[s], 0.0f);
+        auto dims = h->scIn[s]->shape();
+        auto dimType = (MNN::Tensor::DimensionType)h->scIn[s]->getDimensionType();
+        h->scStateTensorsA[s] = MNN::Tensor::create(dims, ht, h->scStateA[s].data(), dimType);
+        h->scStateTensorsB[s] = MNN::Tensor::create(dims, ht, h->scStateB[s].data(), dimType);
+    }
+
+    h->bandScnet = true;
+    int stateBytes = 0;
+    for (int c : h->scCounts) stateBytes += c * 4;
+    MLOG("MNN Band-SCNet bound: main in %d floats, main out %d floats, 28 states %d bytes",
+         mainCount, outCount, stateBytes);
+    return true;
+}
 
 static MNN::Session* tryCreateAndVerifyBackend(
     MNN::Interpreter* interp,
@@ -137,6 +227,10 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
     const char* activeQnnDir = nullptr;
     const char* adsp = getenv("ADSP_LIBRARY_PATH");
     const char* candidatePaths[] = {
+        // The module app itself also extracts the vendor/QNN libs into its cache
+        // when it runs a standalone benchmark or the settings UI.
+        "/data/data/org.francasio.sing/cache/ort_libs_arm64-v8a",
+        "/data/user/0/org.francasio.sing/cache/ort_libs_arm64-v8a",
         "/data/data/com.apple.android.music/cache/ort_libs_arm64-v8a",
         "/data/user/0/com.apple.android.music/cache/ort_libs_arm64-v8a",
         "/data/data/com.apple.android.music/cache/ort_libs_arm64",
@@ -161,6 +255,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
     void* qnnHtpHandle = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_GLOBAL);
     if (!qnnHtpHandle) {
         const char* qnnHtpPaths[] = {
+            "/data/data/org.francasio.sing/cache/ort_libs_arm64-v8a/libQnnHtp.so",
+            "/data/user/0/org.francasio.sing/cache/ort_libs_arm64-v8a/libQnnHtp.so",
             "/data/data/com.apple.android.music/cache/ort_libs_arm64-v8a/libQnnHtp.so",
             "/data/user/0/com.apple.android.music/cache/ort_libs_arm64-v8a/libQnnHtp.so",
             nullptr
@@ -339,6 +435,7 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
     int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     if (h->interp->getSessionInfo(h->sess, MNN::Interpreter::BACKENDS, backends)) {
         int actualBackend = backends[0];
+        h->backendType = actualBackend;
         MLOG("MNN getSessionInfo BACKENDS: primary=%d secondary=%d", backends[0], backends[1]);
         switch (actualBackend) {
             case MNN_FORWARD_QNN:
@@ -367,6 +464,11 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
             default:
                 break;
         }
+    }
+
+    if (setupBandScnet(h)) {
+        MLOG("MNN engine created (Band-SCNet): backend=%s threads=%d", h->backendTag.c_str(), h->threads);
+        return (jlong)(intptr_t)h;
     }
 
     h->input = h->interp->getSessionInput(h->sess, nullptr);
@@ -445,6 +547,73 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeRun(
     return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBandscnetRun(
+    JNIEnv* env, jobject thiz, jlong handle, jfloatArray jin, jfloatArray jout) {
+    auto* h = (MnnHandle*)(intptr_t)handle;
+    if (!h || !h->bandScnet || !h->input || !h->output) return JNI_FALSE;
+    const jsize inLen = (jsize)h->scMainInBuf.size();
+    const jsize outLen = (jsize)h->scMainOutBuf.size();
+    if (env->GetArrayLength(jin) < inLen || env->GetArrayLength(jout) < outLen) {
+        MLOG("MNN Band-SCNet buffer size mismatch: in %d/%d, out %d/%d",
+             (int)env->GetArrayLength(jin), (int)inLen, (int)env->GetArrayLength(jout), (int)outLen);
+        return JNI_FALSE;
+    }
+
+    env->GetFloatArrayRegion(jin, 0, inLen, h->scMainInBuf.data());
+    h->input->copyFromHostTensor(h->scMainHost);
+
+    if (!h->scDeviceStates) {
+        auto& inState = (h->scPing == 0) ? h->scStateTensorsA : h->scStateTensorsB;
+        for (size_t s = 0; s < h->scIn.size(); ++s) h->scIn[s]->copyFromHostTensor(inState[s]);
+    }
+
+    if (h->interp->runSession(h->sess) != 0) {
+        MLOG("MNN Band-SCNet runSession failed");
+        return JNI_FALSE;
+    }
+
+    h->output->copyToHostTensor(h->scMainOutHost);
+    env->SetFloatArrayRegion(jout, 0, outLen, h->scMainOutBuf.data());
+
+    // Feed each state output straight back into the matching state input on the
+    // device. Falls back to the host ping-pong buffers when the backend refuses the
+    // device copy (different backends) or when the tensors are host tensors (CPU).
+    // The arm64 libMNN.so exports Tensor::copyFromDeviceTensor; the 32-bit build
+    // shipped for armeabi-v7a predates it, so that ABI keeps the host copies.
+    bool deviceStates = false;
+    // Only on device backends: MNN keeps their session inputs allocated (see the
+    // Pipeline patch), so the feedback copy cannot overwrite another state. The CPU
+    // backend still recycles input memory and keeps the host ping-pong path.
+#if defined(__aarch64__)
+    deviceStates = (h->backendType != MNN_FORWARD_CPU && h->backendType != MNN_FORWARD_CPU_EXTENSION);
+    for (size_t s = 0; s < h->scOut.size() && deviceStates; ++s) {
+        deviceStates = h->scIn[s]->copyFromDeviceTensor(h->scOut[s]);
+    }
+#endif
+    if (!deviceStates) {
+        auto& outState = (h->scPing == 0) ? h->scStateTensorsB : h->scStateTensorsA;
+        for (size_t s = 0; s < h->scOut.size(); ++s) h->scOut[s]->copyToHostTensor(outState[s]);
+        h->scPing = 1 - h->scPing;
+    }
+    h->scDeviceStates = deviceStates;
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBandscnetReset(
+    JNIEnv* env, jobject thiz, jlong handle) {
+    auto* h = (MnnHandle*)(intptr_t)handle;
+    if (!h || !h->bandScnet) return;
+    for (auto& buf : h->scStateA) std::fill(buf.begin(), buf.end(), 0.0f);
+    for (auto& buf : h->scStateB) std::fill(buf.begin(), buf.end(), 0.0f);
+    h->scPing = 0;
+    // Force the next run to upload the zeroed host states, because the device
+    // tensors still hold the previous recording's values.
+    h->scDeviceStates = false;
+    MLOG("MNN Band-SCNet states reset");
+}
+
 JNIEXPORT jstring JNICALL
 Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBackendName(
     JNIEnv* env, jobject thiz, jlong handle) {
@@ -458,6 +627,10 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeDestroy(
     JNIEnv* env, jobject thiz, jlong handle) {
     auto* h = (MnnHandle*)(intptr_t)handle;
     if (!h) return;
+    delete h->scMainHost;
+    delete h->scMainOutHost;
+    for (auto* t : h->scStateTensorsA) delete t;
+    for (auto* t : h->scStateTensorsB) delete t;
     if (h->interp) {
         if (h->sess) h->interp->releaseSession(h->sess);
         delete h->interp;

@@ -35,6 +35,14 @@ object OnnxBackendFactory {
     @Volatile
     var qnnDebug = 0
 
+    /**
+     * Benchmark-only switch (intent extra "bypass_xnnpack"): keep the default ORT
+     * CPU execution provider instead of adding XNNPACK for FP32 models. Needed to
+     * measure the plain CPU EP against the XNNPACK EP on the same graph.
+     */
+    @Volatile
+    var bypassXnnpack = false
+
     @JvmStatic
     @Synchronized
     fun createBackend(
@@ -988,7 +996,11 @@ object OnnxBackendFactory {
         val isFp16 = modelInfo.precision.equals("FP16", ignoreCase = true)
         // XNNPACK does not support float16 operators and corrupts audio on FP16 models.
         // Use XNNPACK for FP32 models only; FP16 models compute cleanly via ORT default CPU EP.
-        if (!isFp16) {
+        // Band-SCNet is an exception: its 29-input recurrent graph measures ~3.1x faster
+        // on the default CPU EP than with the XNNPACK partition (15.9 ms vs 7.9 ms per
+        // 4096-sample block on SM8650, and the host shows the same ordering), so it skips
+        // XNNPACK. `bypass_xnnpack` still forces the default EP for every model.
+        if (!isFp16 && !bypassXnnpack && !modelInfo.isBandScnet) {
             try {
                 val opts = OrtSession.SessionOptions()
                 val session = try {

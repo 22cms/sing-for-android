@@ -106,9 +106,11 @@ object ModelLoader {
     ) {
         val isInstrumental: Boolean get() = targetStem.equals("instrumental", ignoreCase = true)
         val isTimeDomain: Boolean get() = networkType.equals("time_domain", ignoreCase = true)
+        val isBandScnet: Boolean get() = networkType.equals("band_scnet", ignoreCase = true)
         val isVr3Band: Boolean get() = networkType.equals("vr_3band", ignoreCase = true) || networkType.equals("vr", ignoreCase = true)
         val resolvedFamily: String get() = family.ifBlank {
             when {
+                isBandScnet -> "Band-SCNet"
                 isVr3Band || displayName.contains("VR Arch", ignoreCase = true) -> "VR Arch"
                 isTimeDomain || id == "apple_sing" || displayName.contains("Vi-NNet", ignoreCase = true) -> "Vi-NNet"
                 displayName.contains("MDX", ignoreCase = true) || id.contains("mdx") || networkType == "stft" -> "MDX-Net"
@@ -165,9 +167,12 @@ object ModelLoader {
     ) {
         val isInstrumental: Boolean get() = targetStem.equals("instrumental", ignoreCase = true)
         val isTimeDomain: Boolean get() = networkType.equals("time_domain", ignoreCase = true)
+        /** Oppo Band-SCNet streaming STFT model (48 kHz, 4096-sample blocks, 29 I/O). */
+        val isBandScnet: Boolean get() = networkType.equals("band_scnet", ignoreCase = true)
         val isVr3Band: Boolean get() = networkType.equals("vr_3band", ignoreCase = true) || networkType.equals("vr", ignoreCase = true)
         val resolvedFamily: String get() = family.ifBlank {
             when {
+                isBandScnet -> "Band-SCNet"
                 isVr3Band || modelDisplayName.contains("VR Arch", ignoreCase = true) -> "VR Arch"
                 isTimeDomain || modelId == "apple_sing" || modelDisplayName.contains("Vi-NNet", ignoreCase = true) -> "Vi-NNet"
                 modelDisplayName.contains("MDX", ignoreCase = true) || modelId.contains("mdx") || networkType == "stft" -> "MDX-Net"
@@ -184,7 +189,11 @@ object ModelLoader {
             else -> "ONNX"
         }
         val precisionBadge: String get() = precision.uppercase()
-        val dimensionsBadge: String get() = if (isTimeDomain) "Time-Domain" else "${numBins}×$numFrames"
+        val dimensionsBadge: String get() = when {
+            isTimeDomain -> "Time-Domain"
+            isBandScnet -> "${numBins}×$numFrames STFT"
+            else -> "${numBins}×$numFrames"
+        }
     }
 
     @Volatile

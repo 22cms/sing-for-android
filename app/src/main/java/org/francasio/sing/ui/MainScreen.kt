@@ -48,10 +48,10 @@ data class BenchmarkUiState(
 
 data class BenchmarkResult(
     val rtf: Double,
-    val totalMs: Long,
-    val stftMs: Long,
-    val nnMs: Long,
-    val istftMs: Long,
+    val totalMs: Double,
+    val stftMs: Double,
+    val nnMs: Double,
+    val istftMs: Double,
     val threadCount: Int,
     val provider: String = "",
     val modelId: String = "",
@@ -300,10 +300,10 @@ fun MainScreenPreview() {
                 isRunning = false,
                 result = BenchmarkResult(
                     rtf = 3.2,
-                    totalMs = 1850,
-                    stftMs = 12,
-                    nnMs = 1820,
-                    istftMs = 18,
+                    totalMs = 1850.0,
+                    stftMs = 12.0,
+                    nnMs = 1820.0,
+                    istftMs = 18.0,
                     threadCount = 4,
                     provider = "ONNX QNN (Hexagon HTP NPU)"
                 )

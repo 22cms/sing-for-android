@@ -44,6 +44,15 @@ import org.francasio.sing.util.DeviceHelper
 import org.francasio.sing.util.ModelLoader
 import org.francasio.sing.util.NativeLibDownloader
 import org.francasio.sing.util.OnnxRuntimeVariant
+import java.util.Locale
+
+/**
+ * Latency text for the details card. Steps under 10 ms keep one decimal, so a
+ * 2.4 ms run is not shown as a flat 2 ms; larger values round to whole ms.
+ */
+private fun formatMs(value: Double): String =
+    if (value < 9.95) String.format(Locale.US, "%.1f", value)
+    else String.format(Locale.US, "%.0f", value)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -321,25 +330,31 @@ fun PipelineDetailsCard(
                         else -> "KissFFT STFT (${currentModel?.fftSize ?: 6144}) ➔ NN ➔ iSTFT"
                     }
                 )
+                // The rate comes from the selected model: Band-SCNet runs at 48 kHz,
+                // the 44.1 kHz models keep 44.1 kHz.
+                val audioRate = currentModel?.sampleRate ?: 44100
+                val audioRateLabel = if (audioRate % 1000 == 0) "${audioRate / 1000} kHz"
+                    else String.format(Locale.US, "%.1f kHz", audioRate / 1000.0)
                 PipelineSpecRow(
                     label = stringResource(id = R.string.label_audio_format),
-                    value = "44,100 Hz • Stereo 2-Ch"
+                    value = "$audioRateLabel • Stereo"
                 )
 
                 benchmarkState.result?.let { result ->
                     val resultModel = ModelLoader.findCatalogModel(result.modelId) ?: currentModel
                     val isTimeDomain = resultModel?.isTimeDomain == true
+                    val resultSampleRate = resultModel?.sampleRate ?: 44100
                     PipelineSpecRow(
                         label = stringResource(id = R.string.label_chunk_latency),
                         value = stringResource(
                             R.string.benchmark_processing_new_audio,
-                            result.totalMs,
-                            result.audioFramesPerRun * 1000.0 / 44100.0
+                            formatMs(result.totalMs),
+                            result.audioFramesPerRun * 1000.0 / resultSampleRate
                         )
                     )
                     PipelineSpecRow(
                         label = stringResource(id = R.string.label_breakdown),
-                        value = if (isTimeDomain) "Time-Domain NN: ${result.nnMs}ms" else "STFT: ${result.stftMs}ms • NN: ${result.nnMs}ms • iSTFT: ${result.istftMs}ms"
+                        value = if (isTimeDomain) "Time-Domain NN: ${formatMs(result.nnMs)}ms" else "STFT: ${formatMs(result.stftMs)}ms • NN: ${formatMs(result.nnMs)}ms • iSTFT: ${formatMs(result.istftMs)}ms"
                     )
                 }
             }

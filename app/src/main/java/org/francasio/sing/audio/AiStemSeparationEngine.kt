@@ -34,7 +34,9 @@ class AiStemSeparationEngine(
 
     private val stftEngine = StftEngine()
     private val vrDspEngine = VrDspEngine()
-    private val pitchShiftEngine = PitchShiftEngine(44100, 2)
+    private val bandscnetDsp = BandscnetDsp()
+    private var pitchShiftRate = 44100
+    private var pitchShiftEngine = PitchShiftEngine(pitchShiftRate, 2)
     private val pitchLock = Any()
     private var pitchShiftActive = false
     private var pitchMixBuf = FloatArray(16384)
@@ -52,6 +54,17 @@ class AiStemSeparationEngine(
             initialBackend.modelInfo.compensation,
             initialBackend.modelInfo.isInstrumental
         )
+        syncPitchShiftRate(initialBackend.modelInfo.sampleRate)
+    }
+
+    /** Rubber Band runs at the model's sample rate, so a 48 kHz model needs 48 kHz pitch shifting. */
+    private fun syncPitchShiftRate(sampleRate: Int) {
+        if (sampleRate == pitchShiftRate) return
+        synchronized(pitchLock) {
+            pitchShiftEngine.close()
+            pitchShiftRate = sampleRate
+            pitchShiftEngine = PitchShiftEngine(pitchShiftRate, 2)
+        }
     }
 
     // Circular ring buffers (stereo interleaved: 2 floats per frame)
@@ -73,6 +86,10 @@ class AiStemSeparationEngine(
     private val chunkVocalPcm = FloatArray(CHUNK_SAMPLES * 2)
     private val chunkCenterPcm = FloatArray(CHUNK_SAMPLES * 2)
     private val chunkRawVocalPcm = FloatArray(CHUNK_SAMPLES * 2)
+
+    // Dedicated Band-SCNet worker buffers
+    private val bandscnetSpectralIn = FloatArray(BandscnetDsp.INPUT_SIZE)
+    private val bandscnetSpectralOut = FloatArray(BandscnetDsp.OUTPUT_SIZE)
 
     // Dedicated VR 3-band worker buffers
     private val vrChunkInPcm = FloatArray(512 * 512 * 2)
@@ -153,6 +170,10 @@ class AiStemSeparationEngine(
     val isTimeDomain: Boolean
         get() = currentBackend.modelInfo.isTimeDomain
 
+    /** Oppo Band-SCNet: 48 kHz, 4096-sample blocks, 1536-sample latency. */
+    val isBandScnet: Boolean
+        get() = currentBackend.modelInfo.isBandScnet
+
     val isVr3Band: Boolean
         get() = currentBackend.modelInfo.isVr3Band
 
@@ -186,6 +207,9 @@ class AiStemSeparationEngine(
         java.util.Arrays.fill(pendingVocalPcm, 0.0f)
         java.util.Arrays.fill(centerContextPcm, 0.0f)
         java.util.Arrays.fill(centerContextOutPcm, 0.0f)
+        java.util.Arrays.fill(bandscnetSpectralIn, 0.0f)
+        java.util.Arrays.fill(bandscnetSpectralOut, 0.0f)
+        bandscnetDsp.reset()
         pendingStartFrame = Long.MIN_VALUE
         pendingGeneration = -1L
         hasPreviousVocal = false
@@ -204,6 +228,7 @@ class AiStemSeparationEngine(
                 newBackend.modelInfo.compensation,
                 newBackend.modelInfo.isInstrumental
             )
+            syncPitchShiftRate(newBackend.modelInfo.sampleRate)
             seekGeneration.incrementAndGet()
             inWriteFrames = 0L
             inProcessedFrames = 0L
@@ -707,7 +732,7 @@ class AiStemSeparationEngine(
         var tmMinMs = Long.MAX_VALUE
         var tmMaxMs = 0L
         while (running) {
-            if (isTimeDomain) {
+            if (isTimeDomain || isBandScnet) {
                 // Time-domain inference (Apple Sing Vi-NNet: 4096-frame blocks with lookahead)
                 var blockSize = 0
                 var lookaheadSize = 0
@@ -728,13 +753,19 @@ class AiStemSeparationEngine(
                         } catch (e: InterruptedException) {
                             return
                         }
-                        if (seekGeneration.get() != genBefore || !isTimeDomain) return@withLock
+                        if (seekGeneration.get() != genBefore || (!isTimeDomain && !isBandScnet)) return@withLock
                     }
-                    if (!running || !active || !isTimeDomain) return@withLock
+                    if (!running || !active || (!isTimeDomain && !isBandScnet)) return@withLock
 
                     localBackend = currentBackend
                     blockSize = currentBackend.modelInfo.blockSize
-                    lookaheadSize = currentBackend.modelInfo.lookaheadSize
+                    // Band-SCNet's synthesis window lands one history length behind the
+                    // block start; do not trust a catalog default for it.
+                    lookaheadSize = if (currentBackend.modelInfo.isBandScnet) {
+                        BandscnetDsp.LOOKAHEAD
+                    } else {
+                        currentBackend.modelInfo.lookaheadSize
+                    }
                     myGen = seekGeneration.get()
                     startFrame = inProcessedFrames
                     val available = inWriteFrames - startFrame
@@ -772,7 +803,13 @@ class AiStemSeparationEngine(
                     if (!running || !active || myGen != seekGeneration.get()) continue
                     val nnT0 = System.nanoTime()
                     if (myGen != seekGeneration.get()) continue
-                    backend.runTimeDomain(timeDomainInPcm, timeDomainOutPcm, blockSize)
+                    if (isBandScnet) {
+                        bandscnetDsp.analyze(timeDomainInPcm, bandscnetSpectralIn)
+                        backend.runBandscnet(bandscnetSpectralIn, bandscnetSpectralOut)
+                        bandscnetDsp.synthesize(bandscnetSpectralOut, timeDomainOutPcm)
+                    } else {
+                        backend.runTimeDomain(timeDomainInPcm, timeDomainOutPcm, blockSize)
+                    }
                     val nnMs = (System.nanoTime() - nnT0) / 1_000_000
                     tmBlocks++
                     tmTotalMs += nnMs
@@ -869,7 +906,7 @@ class AiStemSeparationEngine(
                 } finally {
                     processingLock.unlock()
                 }
-                paceWorker(myGen, 88200L)
+                paceWorker(myGen, if (isBandScnet) 96000L else 88200L)
 
             } else if (isVr3Band) {
                 // VR 3-band architecture inference (12_SP-UVR-3B-44100, etc.)
@@ -993,9 +1030,9 @@ class AiStemSeparationEngine(
                         } catch (e: InterruptedException) {
                             return
                         }
-                        if (seekGeneration.get() != genBefore || isTimeDomain || isVr3Band) return@withLock
+                        if (seekGeneration.get() != genBefore || isTimeDomain || isBandScnet || isVr3Band) return@withLock
                     }
-                    if (!running || !active || isTimeDomain || isVr3Band) return@withLock
+                    if (!running || !active || isTimeDomain || isBandScnet || isVr3Band) return@withLock
 
                     localBackend = currentBackend
                     myGen = seekGeneration.get()
@@ -1280,6 +1317,7 @@ class AiStemSeparationEngine(
         withPipelineState {
             stftEngine.close()
             vrDspEngine.close()
+            bandscnetDsp.close()
             synchronized(pitchLock) {
                 pitchShiftEngine.close()
             }

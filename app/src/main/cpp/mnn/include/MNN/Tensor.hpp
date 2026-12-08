@@ -153,6 +153,16 @@ public:
     bool copyToHostTensor(Tensor* hostTensor) const;
 
     /**
+     * @brief for DEVICE tensor, copy data from another DEVICE tensor that lives on the
+     *        same backend. When the backend can do a raw device-to-device transfer this
+     *        avoids the host round trip (and, for GPU backends, the format/precision
+     *        conversion kernels that a host copy implies).
+     * @param deviceTensor  the source device tensor.
+     * @return true when the transfer was issued.
+     */
+    bool copyFromDeviceTensor(const Tensor* deviceTensor);
+
+    /**
      * @brief create HOST tensor from DEVICE tensor, with or without data copying.
      * @param deviceTensor  given device tensor.
      * @param copyData      copy data or not.
