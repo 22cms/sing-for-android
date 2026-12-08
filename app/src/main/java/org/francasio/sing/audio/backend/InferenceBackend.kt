@@ -18,10 +18,6 @@ interface InferenceBackend : AutoCloseable {
         throw UnsupportedOperationException("Time-domain inference not supported by this backend")
     }
 
-    fun runBandScNet(stftInput: FloatArray, stftOutput: FloatArray) {
-        throw UnsupportedOperationException("Band-SCNet inference not supported by this backend")
-    }
-
     fun resetStates() {}
 }
 

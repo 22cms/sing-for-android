@@ -54,12 +54,6 @@ class AiStemSeparationEngine(
         )
     }
 
-    private val bandScNetDsp = BandScNetDsp()
-    private val bandScNetInTensor = FloatArray(BandScNetDsp.INPUT_TENSOR_SIZE)
-    private val bandScNetOutTensor = FloatArray(BandScNetDsp.OUTPUT_TENSOR_SIZE)
-    private val bandScNetVocalOut = FloatArray(BandScNetDsp.BLOCK_SAMPLES * 2)
-    private val bandScNetAccompOut = FloatArray(BandScNetDsp.BLOCK_SAMPLES * 2)
-
     // Circular ring buffers (stereo interleaved: 2 floats per frame)
     private val inRing = FloatArray(RING_SIZE * 2)
     @Volatile private var inWriteFrames = 0L
@@ -162,9 +156,6 @@ class AiStemSeparationEngine(
     val isVr3Band: Boolean
         get() = currentBackend.modelInfo.isVr3Band
 
-    val isBandScNet: Boolean
-        get() = currentBackend.modelInfo.isBandScNet
-
     val isInstrumental: Boolean
         get() = currentBackend.modelInfo.isInstrumental
 
@@ -223,7 +214,6 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             newBackend.resetStates()
-        bandScNetDsp.reset()
             vrDspEngine.reset()
             synchronized(pitchLock) {
                 pitchShiftEngine.reset()
@@ -249,8 +239,7 @@ class AiStemSeparationEngine(
                 centerStartFrame = 0L
                 centerEndFrame = 0L
                 currentBackend.resetStates()
-            bandScNetDsp.reset()
-                vrDspEngine.reset()
+                    vrDspEngine.reset()
                 synchronized(pitchLock) {
                     pitchShiftEngine.reset()
                 }
@@ -334,7 +323,6 @@ class AiStemSeparationEngine(
     val targetCushionFrames: Long
         get() = when {
             isTimeDomain -> 88200L // ~2.0s
-            isBandScNet -> 96000L // ~2.0s @ 48kHz
             isVr3Band -> vrDspEngine.chunkSamples.toLong() + 2L * VrChunking.hopSamples(vrDspEngine.windowFrames)
             else -> PRE_ROLL_FRAMES.toLong() // 478,140 (~10.8s)
         }
@@ -394,13 +382,20 @@ class AiStemSeparationEngine(
         if (pitchSideBuf.size < required) pitchSideBuf = FloatArray(required)
     }
 
-    private fun computeStemGains(isTwoWay: Boolean, vocalLevel: Float): Pair<Float, Float> {
-        if (!isTwoWay) return 1.0f to vocalLevel
+    /** Mix-time gain for each stem. Side vocals are not a function of the Sing slider. */
+    private data class StemGains(val inst: Float, val vocal: Float, val side: Float)
+
+    private fun computeStemGains(isTwoWay: Boolean, vocalLevel: Float): StemGains {
+        // With Preserve Side on, the non-pitch path leaves the side vocals inside the
+        // instrumental stem: they are never scaled by the Sing slider and only follow
+        // instGain in the acapella range. The pitch path must match, or the backing
+        // vocals fade out alongside the lead in the karaoke range.
+        if (!isTwoWay) return StemGains(1.0f, vocalLevel, 1.0f)
         return if (vocalLevel <= 0.5f) {
-            1.0f to (vocalLevel / 0.5f)
+            StemGains(1.0f, vocalLevel / 0.5f, 1.0f)
         } else {
             val beta = ((vocalLevel - 0.5f) / 0.5f).coerceIn(0.0f, 1.0f)
-            (1.0f - beta) to 1.0f
+            StemGains(1.0f - beta, 1.0f, 1.0f - beta)
         }
     }
 
@@ -432,6 +427,7 @@ class AiStemSeparationEngine(
         var isFinalPitchChunk = false
         var instGain = 1.0f
         var vocalGain = vocalLevel
+        var sideGain = 1.0f
 
         val directReturn = lock.withLock {
             if (!active) {
@@ -468,8 +464,9 @@ class AiStemSeparationEngine(
             val isTwoWay = twoWaySlider
             val isInst = isInstrumental
             val gains = computeStemGains(isTwoWay, vocalLevel)
-            instGain = gains.first
-            vocalGain = gains.second
+            instGain = gains.inst
+            vocalGain = gains.vocal
+            sideGain = gains.side
 
             val targetBlendOut: FloatArray
             if (!pitchEnabled) {
@@ -631,16 +628,16 @@ class AiStemSeparationEngine(
             val outCount = if (formantPreserved) {
                 if (isPreserveSideActive) {
                     pitchShiftEngine.processTriple(
-                        pitchInstBuf,
-                        pitchVocalBuf,
-                        pitchSideBuf,
-                        framesToOutput,
-                        instGain,
-                        vocalGain,
-                        vocalGain,
-                        outSamples,
-                        frameCount,
-                        isFinalPitchChunk
+                        instInterleaved = pitchInstBuf,
+                        vocalInterleaved = pitchVocalBuf,
+                        sideInterleaved = pitchSideBuf,
+                        inFrames = framesToOutput,
+                        instGain = instGain,
+                        vocalGain = vocalGain,
+                        sideGain = sideGain,
+                        outInterleaved = outSamples,
+                        maxOutFrames = frameCount,
+                        isFinal = isFinalPitchChunk
                     )
                 } else {
                     pitchShiftEngine.processDual(
@@ -687,8 +684,7 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             currentBackend.resetStates()
-            bandScNetDsp.reset()
-            vrDspEngine.reset()
+                vrDspEngine.reset()
             synchronized(pitchLock) {
                 pitchShiftEngine.reset()
             }
@@ -875,100 +871,6 @@ class AiStemSeparationEngine(
                 }
                 paceWorker(myGen, 88200L)
 
-            } else if (isBandScNet) {
-                val blockSize = BandScNetDsp.BLOCK_SAMPLES
-                val delaySize = BandScNetDsp.HISTORY_SAMPLES
-
-                var localBackend: InferenceBackend? = null
-                var myGen = 0L
-                var startFrame = 0L
-                var isFlushingDelay = false
-
-                lock.withLock {
-                    while (running && (!active || (
-                        if (endOfStreamSignaled) vocalWriteFrames >= inWriteFrames
-                        else (inWriteFrames - inProcessedFrames) < blockSize
-                    ))) {
-                        val genBefore = seekGeneration.get()
-                        try {
-                            workCond.await()
-                        } catch (e: InterruptedException) {
-                            return
-                        }
-                        if (seekGeneration.get() != genBefore || !isBandScNet) return@withLock
-                    }
-                    if (!running || !active || !isBandScNet) return@withLock
-
-                    localBackend = currentBackend
-                    myGen = seekGeneration.get()
-                    startFrame = inProcessedFrames
-                    val available = inWriteFrames - startFrame
-
-                    if (available >= blockSize) {
-                        for (i in 0 until blockSize * 2) {
-                            val idx = ((startFrame * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
-                            timeDomainInPcm[i] = inRing[idx]
-                        }
-                        inProcessedFrames = startFrame + blockSize
-                    } else if (endOfStreamSignaled && available > 0) {
-                        val availCount = available.toInt()
-                        for (i in 0 until availCount * 2) {
-                            val idx = ((startFrame * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
-                            timeDomainInPcm[i] = inRing[idx]
-                        }
-                        java.util.Arrays.fill(timeDomainInPcm, availCount * 2, blockSize * 2, 0.0f)
-                        inProcessedFrames = startFrame + blockSize
-                    } else if (endOfStreamSignaled && vocalWriteFrames < inWriteFrames) {
-                        java.util.Arrays.fill(timeDomainInPcm, 0, blockSize * 2, 0.0f)
-                        isFlushingDelay = true
-                    } else {
-                        return@withLock
-                    }
-                }
-
-                val backend = localBackend ?: continue
-                if (!running || !active || myGen != seekGeneration.get()) continue
-
-                processingLock.lock()
-                try {
-                    if (!running || !active || myGen != seekGeneration.get()) continue
-                    bandScNetDsp.analysisBlock(timeDomainInPcm, bandScNetInTensor)
-                    backend.runBandScNet(bandScNetInTensor, bandScNetOutTensor)
-                    bandScNetDsp.synthesisBlock(bandScNetOutTensor, bandScNetVocalOut, bandScNetAccompOut)
-                    if (isPreserveSideActive) {
-                        stftEngine.centerCutPcm(bandScNetVocalOut, timeDomainVocalPcm, blockSize)
-                    }
-
-                    if (!running || !active || myGen != seekGeneration.get()) continue
-
-                    lock.withLock {
-                        if (!running || !active || myGen != seekGeneration.get()) return@withLock
-                        val outOffset = if (vocalWriteFrames == 0L && startFrame == 0L && !isFlushingDelay) delaySize else 0
-                        val framesToWrite = if (isFlushingDelay) {
-                            minOf(blockSize.toLong(), inWriteFrames - vocalWriteFrames).toInt()
-                        } else {
-                            minOf((blockSize - outOffset).toLong(), inWriteFrames - vocalWriteFrames).toInt()
-                        }
-                        if (framesToWrite > 0) {
-                            val writeBase = vocalWriteFrames
-                            for (i in 0 until framesToWrite * 2) {
-                                val idx = ((writeBase * 2 + i) and (RING_MASK * 2 + 1).toLong()).toInt()
-                                val srcIdx = outOffset * 2 + i
-                                vocalRing[idx] = bandScNetVocalOut[srcIdx]
-                                if (isPreserveSideActive) centerRing[idx] = timeDomainVocalPcm[srcIdx]
-                            }
-                            vocalWriteFrames = writeBase + framesToWrite
-                            pacingCond.signalAll()
-                        }
-                    }
-                } catch (e: Throwable) {
-                    // A backend that cannot run Band-SCNet must not take down the host
-                    // process from this worker thread. Stop the pipeline and surface it.
-                    Log.e(TAG, "Band-SCNet inference error: ${e.message}", e)
-                    deactivate()
-                } finally {
-                    processingLock.unlock()
-                }
             } else if (isVr3Band) {
                 // VR 3-band architecture inference (12_SP-UVR-3B-44100, etc.)
                 var localBackend: InferenceBackend? = null

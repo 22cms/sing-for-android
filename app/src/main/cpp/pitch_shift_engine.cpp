@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -64,7 +66,7 @@ void PitchShiftEngine::StretcherSlot::consumeFifo(size_t frames) {
 }
 
 void PitchShiftEngine::StretcherSlot::init(
-    int sampleRate, int channels, int options, double pitchScale
+    int sampleRate, int channels, int options, double pitchScale, std::int64_t timelineFrame
 ) {
     stretcher = std::make_unique<RubberBand::RubberBandStretcher>(
         static_cast<size_t>(sampleRate),
@@ -74,19 +76,23 @@ void PitchShiftEngine::StretcherSlot::init(
     stretcher->setMaxProcessSize(kMaxProcessFrames);
     stretcher->setTimeRatio(1.0);
     stretcher->setPitchScale(pitchScale);
-    prime();
+    prime(timelineFrame);
 }
 
-void PitchShiftEngine::StretcherSlot::reset(double pitchScale) {
+void PitchShiftEngine::StretcherSlot::reset(double pitchScale, std::int64_t timelineFrame) {
     if (!stretcher) return;
     stretcher->reset();
     stretcher->setTimeRatio(1.0);
     stretcher->setPitchScale(pitchScale);
-    prime();
+    prime(timelineFrame);
 }
 
-void PitchShiftEngine::StretcherSlot::prime() {
+void PitchShiftEngine::StretcherSlot::prime(std::int64_t timelineFrame) {
     clearFifo();
+    // A primed stretcher produces content for the input it is about to receive,
+    // so it is anchored to the engine's current input position. Anchoring at zero
+    // would make a stem resumed mid-stream replay audio the others already played.
+    fifoStartFrame = timelineFrame;
     finalSent = false;
     ended = false;
     if (!stretcher) {
@@ -325,10 +331,10 @@ void PitchShiftEngine::ensureSlots() {
         return;
     }
 
-    slotA_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, false), pitchScale_);
+    slotA_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, false), pitchScale_, inputFrames_);
     if (preserveVocalFormants_) {
-        slotB_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, true), pitchScale_);
-        slotC_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, true), pitchScale_);
+        slotB_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, true), pitchScale_, inputFrames_);
+        slotC_.init(sampleRate_, channels_, buildStretcherOptions(ecoMode_, true), pitchScale_, inputFrames_);
         ensureWorkerStarted();
         ensureWorker2Started();
     } else {
@@ -340,6 +346,8 @@ void PitchShiftEngine::ensureSlots() {
         slotC_.ended = true;
     }
 
+    // Every slot was just re-primed at inputFrames_, so the mix clock restarts there.
+    outCursor_ = inputFrames_;
     configuredSlots_ = true;
     slotEcoMode_ = ecoMode_;
     slotPreserveFormants_ = preserveVocalFormants_;
@@ -424,18 +432,100 @@ bool PitchShiftEngine::configure(
 
 void PitchShiftEngine::reset() {
     inputSeen_ = false;
+    inputFrames_ = 0;
+    outCursor_ = 0;
     pitchScale_ = std::pow(2.0, static_cast<double>(currentSemitones_) / 12.0);
-    slotA_.reset(pitchScale_);
+    slotA_.reset(pitchScale_, inputFrames_);
     if (preserveVocalFormants_ && slotB_.stretcher) {
-        slotB_.reset(pitchScale_);
+        slotB_.reset(pitchScale_, inputFrames_);
     } else {
         slotB_.clearFifo();
     }
     if (preserveVocalFormants_ && slotC_.stretcher) {
-        slotC_.reset(pitchScale_);
+        slotC_.reset(pitchScale_, inputFrames_);
     } else {
         slotC_.clearFifo();
     }
+}
+
+std::int64_t PitchShiftEngine::mixReadyEnd() const {
+    std::int64_t limit = std::numeric_limits<std::int64_t>::max();
+    std::int64_t drainEnd = outCursor_;
+    bool any = false;
+    bool allEnded = true;
+
+    const StretcherSlot* slots[3] = { &slotA_, &slotB_, &slotC_ };
+    for (const StretcherSlot* slot : slots) {
+        if (!slot->active) continue;
+        if (slot->ended && slot->fifoFrames() == 0) continue;
+        const std::int64_t end = slot->fifoStartFrame
+            + static_cast<std::int64_t>(slot->fifoFrames());
+        if (end < limit) limit = end;
+        if (end > drainEnd) drainEnd = end;
+        any = true;
+        if (!slot->ended) allEnded = false;
+    }
+
+    if (!any) return outCursor_;
+    const std::int64_t target = allEnded ? drainEnd : limit;
+    return target > outCursor_ ? target : outCursor_;
+}
+
+int PitchShiftEngine::mixStems(
+    float gainA, float gainB, float gainC, int maxOutFrames, float* outInterleaved
+) {
+    if (maxOutFrames <= 0) return 0;
+
+    // Stems are addressed by absolute frame. A stem whose content starts later than
+    // the cursor (one that was parked and has just been re-primed) contributes
+    // silence for the gap while the other stems keep playing in time, instead of
+    // being paired with frames it does not correspond to.
+    const auto sampleAt = [](const StretcherSlot& slot, std::int64_t t, float& l, float& r) {
+        l = 0.0f;
+        r = 0.0f;
+        if (!slot.active || t < slot.fifoStartFrame) return;
+        const size_t offset = static_cast<size_t>(t - slot.fifoStartFrame);
+        if (offset >= slot.fifoFrames()) return;
+        const size_t idx = (slot.fifoReadFrame + offset) * 2;
+        l = slot.fifo[idx];
+        r = slot.fifo[idx + 1];
+    };
+
+    const std::int64_t readyEnd = mixReadyEnd();
+    const std::int64_t ready = readyEnd > outCursor_ ? readyEnd - outCursor_ : 0;
+    const size_t count = std::min(
+        static_cast<size_t>(ready), static_cast<size_t>(maxOutFrames)
+    );
+
+    for (size_t i = 0; i < count; ++i) {
+        const std::int64_t t = outCursor_ + static_cast<std::int64_t>(i);
+        float al = 0.0f, ar = 0.0f, bl = 0.0f, br = 0.0f, cl = 0.0f, cr = 0.0f;
+        sampleAt(slotA_, t, al, ar);
+        sampleAt(slotB_, t, bl, br);
+        sampleAt(slotC_, t, cl, cr);
+        outInterleaved[i * 2] = sanitizeAndClamp(
+            gainA * al + gainB * bl + gainC * cl
+        );
+        outInterleaved[i * 2 + 1] = sanitizeAndClamp(
+            gainA * ar + gainB * br + gainC * cr
+        );
+    }
+
+    outCursor_ += static_cast<std::int64_t>(count);
+
+    const auto consumeToCursor = [this](StretcherSlot& slot) {
+        if (!slot.active || outCursor_ <= slot.fifoStartFrame) return;
+        const std::int64_t available = static_cast<std::int64_t>(slot.fifoFrames());
+        const std::int64_t n = std::min(outCursor_ - slot.fifoStartFrame, available);
+        if (n <= 0) return;
+        slot.consumeFifo(static_cast<size_t>(n));
+        slot.fifoStartFrame += n;
+    };
+    consumeToCursor(slotA_);
+    consumeToCursor(slotB_);
+    consumeToCursor(slotC_);
+
+    return static_cast<int>(count);
 }
 
 int PitchShiftEngine::processSingle(
@@ -450,6 +540,7 @@ int PitchShiftEngine::processSingle(
 
     const bool useSteps = prepareRampSteps(inFrames);
     slotA_.processWithSteps(inInterleaved, inFrames, rampSteps_, useSteps, isFinal);
+    if (inFrames > 0) inputFrames_ += inFrames;
 
     const size_t avail = slotA_.fifoFrames();
     const size_t toEmit = std::min(avail, static_cast<size_t>(maxOutFrames));
@@ -458,6 +549,8 @@ int PitchShiftEngine::processSingle(
         outInterleaved[i] = sanitizeAndClamp(src[i]);
     }
     slotA_.consumeFifo(toEmit);
+    slotA_.fifoStartFrame += static_cast<std::int64_t>(toEmit);
+    outCursor_ += static_cast<std::int64_t>(toEmit);
 
     return static_cast<int>(toEmit);
 }
@@ -475,6 +568,10 @@ int PitchShiftEngine::processDual(
     if (bypass_ || maxOutFrames <= 0 || !preserveVocalFormants_) return 0;
     ensureSlots();
 
+    // Dual mode never mixes the side stem. A slotC_ left active by a previous triple
+    // session must not leak into this mix, so park it explicitly.
+    if (slotC_.active) { slotC_.clearFifo(); slotC_.active = false; }
+
     const bool needA = (instGain > 1e-6f);
     const bool needB = (vocalGain > 1e-6f);
 
@@ -484,13 +581,17 @@ int PitchShiftEngine::processDual(
         if (inFrames > 0) {
             const int count = std::min(inFrames, maxOutFrames);
             std::fill_n(outInterleaved, count * 2, 0.0f);
+            // Keep both clocks advancing while every stem is parked, so resuming
+            // anchors to the frames the engine is actually receiving.
+            inputFrames_ += inFrames;
+            outCursor_ += count;
             return count;
         }
         return 0;
     }
 
     if (needA && !slotA_.active) {
-        slotA_.reset(pitchScale_);
+        slotA_.reset(pitchScale_, inputFrames_);
         slotA_.active = true;
         PLOG("Dual: resumed inst slotA (gain=%.3f)", instGain);
     } else if (!needA && slotA_.active) {
@@ -500,7 +601,7 @@ int PitchShiftEngine::processDual(
     }
 
     if (needB && !slotB_.active) {
-        slotB_.reset(pitchScale_);
+        slotB_.reset(pitchScale_, inputFrames_);
         slotB_.active = true;
         PLOG("Dual: resumed vocal slotB (gain=%.3f)", vocalGain);
     } else if (!needB && slotB_.active) {
@@ -535,56 +636,8 @@ int PitchShiftEngine::processDual(
         }
     }
 
-    size_t common = SIZE_MAX;
-    if (slotA_.active) common = std::min(common, slotA_.fifoFrames());
-    if (slotB_.active) common = std::min(common, slotB_.fifoFrames());
-    if (common == SIZE_MAX) common = 0;
-
-    size_t emitted = 0;
-
-    if (common > 0) {
-        const size_t count = std::min(common, static_cast<size_t>(maxOutFrames));
-        const float* srcA = slotA_.active ? (slotA_.fifo.data() + slotA_.fifoReadFrame * 2) : nullptr;
-        const float* srcB = slotB_.active ? (slotB_.fifo.data() + slotB_.fifoReadFrame * 2) : nullptr;
-        for (size_t i = 0; i < count; ++i) {
-            const float l = (srcA ? instGain * srcA[i * 2] : 0.0f) + (srcB ? vocalGain * srcB[i * 2] : 0.0f);
-            const float r = (srcA ? instGain * srcA[i * 2 + 1] : 0.0f) + (srcB ? vocalGain * srcB[i * 2 + 1] : 0.0f);
-            outInterleaved[i * 2] = sanitizeAndClamp(l);
-            outInterleaved[i * 2 + 1] = sanitizeAndClamp(r);
-        }
-        if (slotA_.active) slotA_.consumeFifo(count);
-        if (slotB_.active) slotB_.consumeFifo(count);
-        emitted += count;
-    }
-
-    const bool endedA = !slotA_.active || slotA_.ended;
-    const bool endedB = !slotB_.active || slotB_.ended;
-    if (endedA && endedB && emitted < static_cast<size_t>(maxOutFrames)) {
-        const size_t remA = slotA_.active ? slotA_.fifoFrames() : 0;
-        const size_t remB = slotB_.active ? slotB_.fifoFrames() : 0;
-        const size_t maxLeft = static_cast<size_t>(maxOutFrames) - emitted;
-        if (remA > 0) {
-            const size_t count = std::min(remA, maxLeft);
-            const float* srcA = slotA_.fifo.data() + slotA_.fifoReadFrame * 2;
-            for (size_t i = 0; i < count; ++i) {
-                outInterleaved[(emitted + i) * 2] = sanitizeAndClamp(instGain * srcA[i * 2]);
-                outInterleaved[(emitted + i) * 2 + 1] = sanitizeAndClamp(instGain * srcA[i * 2 + 1]);
-            }
-            slotA_.consumeFifo(count);
-            emitted += count;
-        } else if (remB > 0) {
-            const size_t count = std::min(remB, maxLeft);
-            const float* srcB = slotB_.fifo.data() + slotB_.fifoReadFrame * 2;
-            for (size_t i = 0; i < count; ++i) {
-                outInterleaved[(emitted + i) * 2] = sanitizeAndClamp(vocalGain * srcB[i * 2]);
-                outInterleaved[(emitted + i) * 2 + 1] = sanitizeAndClamp(vocalGain * srcB[i * 2 + 1]);
-            }
-            slotB_.consumeFifo(count);
-            emitted += count;
-        }
-    }
-
-    return static_cast<int>(emitted);
+    if (inFrames > 0) inputFrames_ += inFrames;
+    return mixStems(instGain, vocalGain, 0.0f, maxOutFrames, outInterleaved);
 }
 
 int PitchShiftEngine::processTriple(
@@ -613,13 +666,17 @@ int PitchShiftEngine::processTriple(
         if (inFrames > 0) {
             const int count = std::min(inFrames, maxOutFrames);
             std::fill_n(outInterleaved, count * 2, 0.0f);
+            // Keep both clocks advancing while every stem is parked, so resuming
+            // anchors to the frames the engine is actually receiving.
+            inputFrames_ += inFrames;
+            outCursor_ += count;
             return count;
         }
         return 0;
     }
 
     if (needA && !slotA_.active) {
-        slotA_.reset(pitchScale_);
+        slotA_.reset(pitchScale_, inputFrames_);
         slotA_.active = true;
         PLOG("Triple: resumed inst slotA (gain=%.3f)", instGain);
     } else if (!needA && slotA_.active) {
@@ -629,7 +686,7 @@ int PitchShiftEngine::processTriple(
     }
 
     if (needB && !slotB_.active) {
-        slotB_.reset(pitchScale_);
+        slotB_.reset(pitchScale_, inputFrames_);
         slotB_.active = true;
         PLOG("Triple: resumed vocal slotB (gain=%.3f)", vocalGain);
     } else if (!needB && slotB_.active) {
@@ -639,7 +696,7 @@ int PitchShiftEngine::processTriple(
     }
 
     if (needC && !slotC_.active) {
-        slotC_.reset(pitchScale_);
+        slotC_.reset(pitchScale_, inputFrames_);
         slotC_.active = true;
         PLOG("Triple: resumed side slotC (gain=%.3f)", sideGain);
     } else if (!needC && slotC_.active) {
@@ -689,62 +746,21 @@ int PitchShiftEngine::processTriple(
         }
     }
 
-    size_t common = SIZE_MAX;
-    if (slotA_.active) common = std::min(common, slotA_.fifoFrames());
-    if (slotB_.active) common = std::min(common, slotB_.fifoFrames());
-    if (slotC_.active) common = std::min(common, slotC_.fifoFrames());
-    if (common == SIZE_MAX) common = 0;
-
-    size_t emitted = 0;
-
-    if (common > 0) {
-        const size_t count = std::min(common, static_cast<size_t>(maxOutFrames));
-        const float* srcA = slotA_.active ? (slotA_.fifo.data() + slotA_.fifoReadFrame * 2) : nullptr;
-        const float* srcB = slotB_.active ? (slotB_.fifo.data() + slotB_.fifoReadFrame * 2) : nullptr;
-        const float* srcC = slotC_.active ? (slotC_.fifo.data() + slotC_.fifoReadFrame * 2) : nullptr;
-        for (size_t i = 0; i < count; ++i) {
-            const float l = (srcA ? instGain * srcA[i * 2] : 0.0f)
-                          + (srcB ? vocalGain * srcB[i * 2] : 0.0f)
-                          + (srcC ? sideGain * srcC[i * 2] : 0.0f);
-            const float r = (srcA ? instGain * srcA[i * 2 + 1] : 0.0f)
-                          + (srcB ? vocalGain * srcB[i * 2 + 1] : 0.0f)
-                          + (srcC ? sideGain * srcC[i * 2 + 1] : 0.0f);
-            outInterleaved[i * 2] = sanitizeAndClamp(l);
-            outInterleaved[i * 2 + 1] = sanitizeAndClamp(r);
-        }
-        if (slotA_.active) slotA_.consumeFifo(count);
-        if (slotB_.active) slotB_.consumeFifo(count);
-        if (slotC_.active) slotC_.consumeFifo(count);
-        emitted += count;
-    }
-
-    // trailing handling omitted for brevity: if one stream ends, drain others
-    return static_cast<int>(emitted);
+    if (inFrames > 0) inputFrames_ += inFrames;
+    // mixStems also drains whatever is left in a stem whose stream ended, so the
+    // triple path no longer truncates the tail that processDual used to handle.
+    return mixStems(instGain, vocalGain, sideGain, maxOutFrames, outInterleaved);
 }
 
 int PitchShiftEngine::pendingFrames() const {
     if (bypass_ || !configuredSlots_) return 0;
     if (preserveVocalFormants_) {
-        size_t minFifo = SIZE_MAX;
-        size_t maxFifo = 0;
-        bool allEnded = true;
-        if (slotA_.active) {
-            minFifo = std::min(minFifo, slotA_.fifoFrames());
-            maxFifo = std::max(maxFifo, slotA_.fifoFrames());
-            allEnded = allEnded && slotA_.ended;
-        }
-        if (slotB_.active) {
-            minFifo = std::min(minFifo, slotB_.fifoFrames());
-            maxFifo = std::max(maxFifo, slotB_.fifoFrames());
-            allEnded = allEnded && slotB_.ended;
-        }
-        if (slotC_.active) {
-            minFifo = std::min(minFifo, slotC_.fifoFrames());
-            maxFifo = std::max(maxFifo, slotC_.fifoFrames());
-            allEnded = allEnded && slotC_.ended;
-        }
-        if (minFifo == SIZE_MAX) return 0;
-        return static_cast<int>(allEnded ? maxFifo : minFifo);
+        const std::int64_t end = mixReadyEnd();
+        const std::int64_t pending = end > outCursor_ ? end - outCursor_ : 0;
+        const std::int64_t capped = std::min<std::int64_t>(
+            pending, static_cast<std::int64_t>(std::numeric_limits<int>::max())
+        );
+        return static_cast<int>(capped);
     }
     return static_cast<int>(slotA_.fifoFrames());
 }
@@ -752,10 +768,11 @@ int PitchShiftEngine::pendingFrames() const {
 bool PitchShiftEngine::hasPendingOutput() const {
     if (bypass_ || !configuredSlots_ || !inputSeen_) return false;
     if (preserveVocalFormants_) {
-        const bool pendingA = slotA_.active && (!slotA_.ended || slotA_.fifoFrames() > 0);
-        const bool pendingB = slotB_.active && (!slotB_.ended || slotB_.fifoFrames() > 0);
-        const bool pendingC = slotC_.active && (!slotC_.ended || slotC_.fifoFrames() > 0);
-        return pendingA || pendingB || pendingC;
+        const auto pending = [this](const StretcherSlot& slot) {
+            return slot.active && (!slot.ended ||
+                slot.fifoStartFrame + static_cast<std::int64_t>(slot.fifoFrames()) > outCursor_);
+        };
+        return pending(slotA_) || pending(slotB_) || pending(slotC_);
     }
     return !slotA_.ended || slotA_.fifoFrames() > 0;
 }

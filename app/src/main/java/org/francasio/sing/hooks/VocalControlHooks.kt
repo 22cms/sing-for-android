@@ -397,7 +397,8 @@ class VocalControlHooks(
             longPressRunnable?.let { mainHandler.removeCallbacks(it) }
             longPressRunnable = null
             isLongPressed = false
-            resetScale(vocalCtrl)
+            // No resetScale here: the host drives the slider's elastic stretch through
+            // scaleX/scaleY on the control for every MOVE, and any animator of ours fights it.
 
             if (SingSettings.allowZeroFloor &&
                 (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)

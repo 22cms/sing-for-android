@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -82,14 +83,20 @@ private:
         std::vector<float> outCh1;
         std::vector<float> fifo; // interleaved L, R
         size_t fifoReadFrame = 0;
+        // Engine-clock frame index of the first frame in `fifo`. A slot re-primed
+        // mid-stream anchors here, which is what lets the mixer put it back at the
+        // right instant instead of pairing it front-to-front with the running stems.
+        std::int64_t fifoStartFrame = 0;
         size_t discardRemaining = 0;
         bool finalSent = false;
         bool ended = false;
         bool active = true;
 
-        void init(int sampleRate, int channels, int options, double pitchScale);
-        void reset(double pitchScale);
-        void prime();
+        void init(
+            int sampleRate, int channels, int options, double pitchScale, std::int64_t timelineFrame
+        );
+        void reset(double pitchScale, std::int64_t timelineFrame);
+        void prime(std::int64_t timelineFrame);
         void deinterleave(const float* interleavedIn, int inFrames);
         void processChunk(int offsetFrames, int chunkFrames, bool isFinal);
         void drainStretcher();
@@ -106,6 +113,8 @@ private:
     };
 
     void ensureSlots();
+    std::int64_t mixReadyEnd() const;
+    int mixStems(float gainA, float gainB, float gainC, int maxOutFrames, float* outInterleaved);
     float advanceRamp(int frames);
     bool prepareRampSteps(int inFrames);
     void updateStretcherPitchScale(double scale);
@@ -127,6 +136,13 @@ private:
     bool slotPreserveFormants_ = false;
     bool slotEcoMode_ = false;
     bool inputSeen_ = false;
+
+    // Shared timeline. `inputFrames_` counts frames fed since the last full reset;
+    // every (re)primed slot declares its content starts there. `outCursor_` is the
+    // next mix frame, so stems are addressed by absolute frame and can be parked,
+    // resumed or re-primed without ever desynchronising from each other.
+    std::int64_t inputFrames_ = 0;
+    std::int64_t outCursor_ = 0;
 
     std::vector<RampStep> rampSteps_;
 
