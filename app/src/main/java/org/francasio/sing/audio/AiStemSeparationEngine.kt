@@ -134,6 +134,13 @@ class AiStemSeparationEngine(
     @Volatile private var endOfStreamSignaled = false
     /** When the producer first fell behind a pop, for the bounded raw fallback. */
     private var starveSinceMs = 0L
+    /**
+     * Armed by reset()/activate() on the playback thread instead of resetting the
+     * model there. The NN call runs for seconds on a heavy MDX-Net chunk while it
+     * holds [processingLock], so the playback thread must never wait for it. The
+     * worker claims this flag (under [lock]) right before it gathers a chunk.
+     */
+    private var pendingPipelineReset = false
 
     // Feature toggles
     @Volatile var preserveSide: Boolean = false
@@ -193,6 +200,16 @@ class AiStemSeparationEngine(
         java.util.Arrays.fill(inRing, 0.0f)
         java.util.Arrays.fill(vocalRing, 0.0f)
         java.util.Arrays.fill(centerRing, 0.0f)
+        clearScratchLocked()
+    }
+
+    /**
+     * Clears every buffer the inference worker owns, plus the model state. The frame
+     * rings are left alone: a reset also puts both read cursors back to zero, so no
+     * stale frame can be read, and the playback thread may already have pushed the
+     * first buffers of the new position into them.
+     */
+    private fun clearScratchLocked() {
         java.util.Arrays.fill(chunkInPcm, 0.0f)
         java.util.Arrays.fill(chunkStftTensor, 0.0f)
         java.util.Arrays.fill(chunkVocalTensor, 0.0f)
@@ -214,6 +231,26 @@ class AiStemSeparationEngine(
         java.util.Arrays.fill(bandscnetSpectralIn, 0.0f)
         java.util.Arrays.fill(bandscnetSpectralOut, 0.0f)
         bandscnetDsp.reset()
+        pendingStartFrame = Long.MIN_VALUE
+        pendingGeneration = -1L
+        hasPreviousVocal = false
+    }
+
+    /**
+     * Runs on the inference worker only, with [lock] held and no NN call in flight.
+     * Only state that survives between chunks is cleared: every PCM/tensor scratch
+     * buffer is fully rewritten before it is read, so clearing those here would only
+     * add tens of megabytes of memset in front of chunk 0 on a fast device.
+     */
+    private fun applyPendingPipelineResetLocked() {
+        if (!pendingPipelineReset) return
+        pendingPipelineReset = false
+        currentBackend.resetStates()
+        vrDspEngine.reset()
+        bandscnetDsp.reset()
+        synchronized(pitchLock) {
+            pitchShiftEngine.reset()
+        }
         pendingStartFrame = Long.MIN_VALUE
         pendingGeneration = -1L
         hasPreviousVocal = false
@@ -243,6 +280,7 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             starveSinceMs = 0L
+            pendingPipelineReset = false
             newBackend.resetStates()
             vrDspEngine.reset()
             synchronized(pitchLock) {
@@ -256,7 +294,7 @@ class AiStemSeparationEngine(
     }
 
     fun activate() {
-        withPipelineState {
+        lock.withLock {
             if (running && !active) {
                 active = true
                 seekGeneration.incrementAndGet()
@@ -269,12 +307,8 @@ class AiStemSeparationEngine(
                 vocalReadFrames = 0L
                 centerStartFrame = 0L
                 centerEndFrame = 0L
-                currentBackend.resetStates()
-                    vrDspEngine.reset()
-                synchronized(pitchLock) {
-                    pitchShiftEngine.reset()
-                }
-                flushBuffersLocked()
+                // Model/DSP state is cleared by the worker before it first touches it.
+                pendingPipelineReset = true
                 workCond.signalAll()
                 pacingCond.signalAll()
                 Log.i(TAG, "AI engine activated")
@@ -732,7 +766,12 @@ class AiStemSeparationEngine(
     }
 
     fun reset() {
-        withPipelineState {
+        // Called on the playback thread by the VocalsAudioProcessor flush/position-reset
+        // hooks. Take only the short publication lock and let the worker apply the
+        // model reset: waiting on processingLock here blocks the audio thread for the
+        // whole in-flight NN call (seconds on a heavy MDX-Net chunk, which is the only
+        // case that ever stalls long enough to be heard as noise + a skipping clock).
+        lock.withLock {
             seekGeneration.incrementAndGet()
             inWriteFrames = 0L
             inProcessedFrames = 0L
@@ -743,12 +782,7 @@ class AiStemSeparationEngine(
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
             starveSinceMs = 0L
-            currentBackend.resetStates()
-                vrDspEngine.reset()
-            synchronized(pitchLock) {
-                pitchShiftEngine.reset()
-            }
-            flushBuffersLocked()
+            pendingPipelineReset = true
             workCond.signalAll()
             pacingCond.signalAll()
         }
@@ -778,6 +812,9 @@ class AiStemSeparationEngine(
                 var isFlushingDelay = false
 
                 lock.withLock {
+                    // Claim a seek/activation reset before waiting for input, so its
+                    // cost overlaps the host's priming burst instead of delaying chunk 0.
+                    applyPendingPipelineResetLocked()
                     while (running && (!active || (
                         if (endOfStreamSignaled) vocalWriteFrames >= inWriteFrames
                         else (inWriteFrames - inProcessedFrames) < currentBackend.modelInfo.blockSize
@@ -956,6 +993,7 @@ class AiStemSeparationEngine(
                 val minInputNeeded = chunkSamples - offsetSamples
 
                 lock.withLock {
+                    applyPendingPipelineResetLocked()
                     while (running && (!active || (
                         if (endOfStreamSignaled) inProcessedFrames >= inWriteFrames
                         else (inWriteFrames - inProcessedFrames) < minInputNeeded
@@ -1055,6 +1093,7 @@ class AiStemSeparationEngine(
                 var startFrame = 0L
 
                 lock.withLock {
+                    applyPendingPipelineResetLocked()
                     while (running && (!active || (
                         if (endOfStreamSignaled) inProcessedFrames >= inWriteFrames
                         else (inWriteFrames - inProcessedFrames) < CHUNK_SAMPLES

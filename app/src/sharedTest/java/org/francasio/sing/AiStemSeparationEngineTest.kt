@@ -71,25 +71,83 @@ class AiStemSeparationEngineTest {
         }
     }
 
-    @Test fun resetWaitsForInferenceBeforeClearingWorkerBuffers() {
+    @Test fun resetDoesNotWaitForInferenceAndDropsTheStaleChunk() {
         val backend = Backend(blockedCall = 1)
         val engine = AiStemSeparationEngine(backend)
-        val resetDone = CountDownLatch(1)
         try {
             engine.activate()
             engine.pushInput(FloatArray(4096 * 2) { 0.25f }, 4096)
             assertTrue(backend.blocked.await(3, TimeUnit.SECONDS))
-            val resetThread = Thread {
-                try { engine.reset() } finally { resetDone.countDown() }
-            }
-            resetThread.start()
-            assertFalse(resetDone.await(50, TimeUnit.MILLISECONDS))
+            // The playback thread calls reset() for every seek/flush. It must never
+            // wait for the NN call, or the sink stalls for the whole inference.
+            val startedNs = System.nanoTime()
+            engine.reset()
+            val resetMs = (System.nanoTime() - startedNs) / 1_000_000
+            assertTrue("reset took $resetMs ms while an inference was running", resetMs < 50)
+            assertEquals(0L, engine.availableVocalFrames)
+            assertEquals(0L, engine.cushionFrames)
             backend.proceed.release()
-            assertTrue(resetDone.await(3, TimeUnit.SECONDS))
+            // The chunk that was in flight belongs to the old position.
+            Thread.sleep(120)
             assertEquals(0L, engine.availableVocalFrames)
             assertEquals(0L, engine.cushionFrames)
         } finally {
             backend.proceed.release()
+            engine.release()
+        }
+    }
+
+    /**
+     * Time from enable/seek to the first processed chunk. The host only decodes ahead
+     * while the pop returns nothing, so this must stay close to one inference pass and
+     * never grow into seconds of silence or unattenuated audio.
+     */
+    @Test fun firstChunkAfterEnableAndSeekArrivesWithinOneInference() {
+        val inferMs = 300L
+        val block = 2048
+        val input = FloatArray(block * 2) { 0.1f }
+        val out = FloatArray(block * 2)
+        val backend = object : InferenceBackend {
+            override val providerName = "timing test"
+            override val shortProviderName = "test"
+            override val modelInfo = ModelLoader.ModelInfo(
+                id = "test", modelId = "test", modelDisplayName = "test", displayName = "test",
+                targetStem = "vocal", networkType = "stft", numBins = 2048, numFrames = 256,
+                fileName = "test.onnx", fileSizeDesc = ""
+            )
+            override fun run(stftInput: FloatArray, vocalOutput: FloatArray) {
+                Thread.sleep(inferMs)
+                vocalOutput.fill(0f)
+            }
+            override fun close() {}
+        }
+        val engine = AiStemSeparationEngine(backend)
+
+        // Mimics SVAudioRendererV2: push whatever the engine accepts (burst decode),
+        // then pop one host buffer. Returns the wall time until the first stem lands.
+        fun msToFirstStem(deadlineMs: Long): Long {
+            val startedNs = System.nanoTime()
+            while (!engine.isReady && (System.nanoTime() - startedNs) < TimeUnit.MILLISECONDS.toNanos(deadlineMs)) {
+                var pushed = 0
+                while (pushed < 32 && engine.canAcceptInput(block)) {
+                    engine.pushInput(input, block)
+                    pushed++
+                }
+                engine.popVocalAndBlend(out, block, 0f)
+                Thread.sleep(2)
+            }
+            return (System.nanoTime() - startedNs) / 1_000_000
+        }
+
+        try {
+            engine.activate()
+            val enableMs = msToFirstStem(5_000)
+            engine.reset()
+            val seekMs = msToFirstStem(5_000)
+            println("first chunk after enable: ${enableMs} ms, after seek: ${seekMs} ms (inference ${inferMs} ms)")
+            assertTrue("enable waited ${enableMs} ms for the first chunk", enableMs < 1_500)
+            assertTrue("seek waited ${seekMs} ms for the first chunk", seekMs < 1_500)
+        } finally {
             engine.release()
         }
     }
