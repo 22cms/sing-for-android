@@ -28,6 +28,8 @@ class AiStemSeparationEngine(
         const val PRE_ROLL_FRAMES = CHUNK_SAMPLES + HOP_SAMPLES // 478,140 frames (~10.84s initial buffer)
         const val MAX_CUSHION_FRAMES = CHUNK_SAMPLES + 2 * HOP_SAMPLES // 695,160 frames (~15.76s max cushion)
         const val ECO_TARGET_CUSHION_FRAMES = CHUNK_SAMPLES // 261,120 frames (~5.92s target buffer)
+        /** How long a starved producer may hold back the read cursor before the raw fallback. */
+        private const val STARVE_FALLBACK_MS = 250L
         private const val RING_SIZE = 1 shl 20             // 1,048,576 frames (~23.7s ring buffer)
         private const val RING_MASK = RING_SIZE - 1
     }
@@ -130,6 +132,8 @@ class AiStemSeparationEngine(
     @Volatile var active: Boolean = false
     private var isBufferingInitialChunk = false
     @Volatile private var endOfStreamSignaled = false
+    /** When the producer first fell behind a pop, for the bounded raw fallback. */
+    private var starveSinceMs = 0L
 
     // Feature toggles
     @Volatile var preserveSide: Boolean = false
@@ -238,6 +242,7 @@ class AiStemSeparationEngine(
             centerEndFrame = 0L
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
+            starveSinceMs = 0L
             newBackend.resetStates()
             vrDspEngine.reset()
             synchronized(pitchLock) {
@@ -256,6 +261,7 @@ class AiStemSeparationEngine(
                 active = true
                 seekGeneration.incrementAndGet()
                 isBufferingInitialChunk = true
+                starveSinceMs = 0L
                 endOfStreamSignaled = false
                 inWriteFrames = 0L
                 inProcessedFrames = 0L
@@ -348,6 +354,11 @@ class AiStemSeparationEngine(
     val targetCushionFrames: Long
         get() = when {
             isTimeDomain -> 88200L // ~2.0s
+            // Band-SCNet is block-based like the time-domain models: it only needs
+            // one block plus the 1536-sample synthesis history. Falling through to
+            // PRE_ROLL_FRAMES made needsBurst() permanently true (11s target that
+            // the host never queues), so burst decoding ran on every render.
+            isBandScnet -> 2L * modelSampleRate // ~2.0s, matches paceWorker()
             isVr3Band -> vrDspEngine.chunkSamples.toLong() + 2L * VrChunking.hopSamples(vrDspEngine.windowFrames)
             else -> PRE_ROLL_FRAMES.toLong() // 478,140 (~10.8s)
         }
@@ -473,13 +484,36 @@ class AiStemSeparationEngine(
 
             val availableVocal = (vocalWriteFrames - vocalReadFrames).toInt()
             framesToOutput = minOf(frameCount, maxOf(0L, inWriteFrames - vocalReadFrames).toInt())
-            val toBlend = minOf(framesToOutput, maxOf(0, availableVocal))
+            val requested = framesToOutput
+            val toBlend = minOf(requested, maxOf(0, availableVocal))
             var rp = vocalReadFrames
 
             val isEosDrain = endOfStreamSignaled &&
                 vocalWriteFrames >= inWriteFrames &&
-                (vocalReadFrames + framesToOutput >= inWriteFrames)
+                (vocalReadFrames + requested >= inWriteFrames)
             isFinalPitchChunk = isEosDrain
+
+            // A pop can run a whole host buffer ahead of the producer, which is
+            // always lookahead + one block behind the input head. Padding that
+            // tail with the raw input is what makes attenuated vocals pump in
+            // and out, so hold the request back instead: the read cursor lags
+            // and keeps the shortfall queued for the next pop. Only a model
+            // that cannot keep up with real time falls back to the ramp.
+            val missing = requested - toBlend
+            if (missing > 0 && !isEosDrain) {
+                val now = System.currentTimeMillis()
+                if (starveSinceMs == 0L) starveSinceMs = now
+                if (now - starveSinceMs < STARVE_FALLBACK_MS) {
+                    // Hold the whole request: one deferred pop adds a full
+                    // buffer of read lag, which is what the producer was
+                    // missing, and the next pop is fully covered.
+                    framesToOutput = 0
+                }
+                // Otherwise the ramp below fills the tail, so a model that
+                // really cannot keep up still produces continuous audio.
+            } else if (missing == 0) {
+                starveSinceMs = 0L
+            }
 
             if (framesToOutput == 0 && !(pitchEnabled && isEosDrain && hasPitchPendingLocked())) {
                 return@withLock 0
@@ -708,6 +742,7 @@ class AiStemSeparationEngine(
             centerEndFrame = 0L
             endOfStreamSignaled = false
             isBufferingInitialChunk = active
+            starveSinceMs = 0L
             currentBackend.resetStates()
                 vrDspEngine.reset()
             synchronized(pitchLock) {
