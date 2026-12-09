@@ -954,22 +954,52 @@ object OnnxBackendFactory {
     }
 
     private fun verifyQnnPlacement(env: OrtEnvironment, session: OrtSession, modelFile: File): QnnPlacement.Kind {
-        // Current QDQ tests use one FP32 STFT input. Do not invent values/shapes
-        // for other contracts: leave their placement explicitly unverified.
-        val info = session.inputInfo.values.singleOrNull()?.info as? ai.onnxruntime.TensorInfo
-        val shape = info?.shape?.clone()
-        if (info?.type != ai.onnxruntime.OnnxJavaType.FLOAT || shape == null || shape.size != 4) {
-            File(session.endProfiling()).delete()
-            return QnnPlacement.Kind.UNVERIFIED
+        // One synthetic warm-up run is used to read per-node placement, so every
+        // graph input must be a statically-shaped FP32 tensor that can be fed
+        // zeroes. Band-SCNet has 29 of them (STFT input + 28 recurrent states);
+        // anything with another dtype or a symbolic non-batch dimension stays
+        // explicitly unverified rather than being fed invented data.
+        val shapes = LinkedHashMap<String, LongArray>()
+        var totalElements = 0L
+        for ((name, nodeInfo) in session.inputInfo) {
+            val info = nodeInfo.info as? ai.onnxruntime.TensorInfo
+            val shape = info?.shape?.clone()
+            if (info?.type != ai.onnxruntime.OnnxJavaType.FLOAT || shape == null || shape.isEmpty()) {
+                return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
+            }
+            for (i in shape.indices) {
+                val dim = shape[i]
+                if (i == 0 && dim <= 0) {
+                    // Batch (or leading) dimension may be dynamic.
+                    shape[i] = 1
+                } else if (dim <= 0 || dim > Int.MAX_VALUE) {
+                    return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
+                }
+            }
+            totalElements += shape.fold(1L) { size, dim -> size * dim }
+            if (totalElements > 16_777_216L) {
+                return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
+            }
+            shapes[name] = shape
         }
-        if (shape[0] <= 0) shape[0] = 1
-        if (shape.any { it <= 0 || it > Int.MAX_VALUE } || shape.fold(1.0) { size, dim -> size * dim } > 16_777_216) {
-            File(session.endProfiling()).delete()
-            return QnnPlacement.Kind.UNVERIFIED
+        if (shapes.isEmpty()) {
+            return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
         }
-        val count = shape.fold(1L) { size, dim -> size * dim }.toInt()
-        ai.onnxruntime.OnnxTensor.createTensor(env, java.nio.FloatBuffer.allocate(count), shape).use { input ->
-            session.run(mapOf(session.inputNames.single() to input)).use { /* warm-up only */ }
+        val tensors = mutableListOf<ai.onnxruntime.OnnxTensor>()
+        try {
+            val feed = LinkedHashMap<String, ai.onnxruntime.OnnxTensor>(shapes.size)
+            for ((name, shape) in shapes) {
+                val count = shape.fold(1L) { size, dim -> size * dim }.toInt()
+                val tensor = ai.onnxruntime.OnnxTensor.createTensor(env, java.nio.FloatBuffer.allocate(count), shape)
+                tensors.add(tensor)
+                feed[name] = tensor
+            }
+            session.run(feed).use { /* warm-up only */ }
+        } catch (e: Throwable) {
+            Log.w(TAG, "QNN placement warm-up failed for ${modelFile.name}: ${e.javaClass.simpleName}: ${e.message}")
+            return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
+        } finally {
+            tensors.forEach { tensor -> runCatching { tensor.close() } }
         }
         val profile = File(session.endProfiling())
         return try {
@@ -985,6 +1015,19 @@ object OnnxBackendFactory {
         } finally {
             profile.delete()
         }
+    }
+
+    /**
+     * Stops the profiling session enabled for placement verification, discards
+     * its (partial) profile, and returns [placement]. Used on every early exit so
+     * a rejected input contract cannot leave profiling enabled.
+     */
+    private fun endPlacementProfiling(session: OrtSession, placement: QnnPlacement.Kind): QnnPlacement.Kind {
+        try {
+            File(session.endProfiling()).delete()
+        } catch (_: Throwable) {
+        }
+        return placement
     }
 
     private fun createCpuSession(

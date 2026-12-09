@@ -37,6 +37,29 @@ class QnnPlacementTest {
         assertEquals(Kind.UNVERIFIED, QnnPlacement.classify(listOf(qnn, Kernel("x", "Conv", "")), boundary))
     }
 
+    /**
+     * Band-SCNet has 29 graph inputs and 29 graph outputs (STFT bin + 28 recurrent
+     * states), so its QNN partition leaves one QuantizeLinear and one
+     * DequantizeLinear per boundary on the CPU. All 58 are legitimate I/O
+     * conversions and must classify as CPU_IO, not MIXED.
+     */
+    @Test fun classifiesManyBoundaryConversionsAsIo() {
+        val many = (1..29).flatMap { i ->
+            listOf(
+                Node("input_${i}_Q", "QuantizeLinear", listOf("input_$i", "scale", "zp"), listOf("q_$i")),
+                Node("output_${i}_DQ", "DequantizeLinear", listOf("out_q_$i", "scale", "zp"), listOf("output_$i"))
+            )
+        }
+        val io = QnnPlacement.boundaryNodes(many, (1..29).map { "input_$it" }.toSet(), (1..29).map { "output_$it" }.toSet())
+        assertEquals(58, io.size)
+        val kernels = listOf(qnn) + many.map {
+            cpu(it.name, it.op)
+        }
+        assertEquals(Kind.CPU_IO, QnnPlacement.classify(kernels, io))
+        // A single unsupported compute node still has to be reported as mixed.
+        assertEquals(Kind.MIXED, QnnPlacement.classify(kernels + cpu("n130_Conv", "Conv"), io))
+    }
+
     @Test fun parsesOnlyKernelEvents() {
         val file = File.createTempFile("ort-profile", ".json")
         try {
