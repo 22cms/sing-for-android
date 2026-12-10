@@ -11,6 +11,12 @@
     <string name="update_available_later">Più tardi</string>
     <string name="open_apple_music">Apri Apple Music</string>
 
+    <!-- One-time NPU (QDQ16) upgrade suggestion -->
+    <string name="npu_upgrade_heading">Sblocca la tua NPU Hexagon</string>
+    <string name="npu_upgrade_desc">Il tuo dispositivo Snapdragon ha una NPU Hexagon che accetta solo modelli con quantizzazione intera. Al momento %1$s viene eseguito sulla CPU, ma %2$s è pensato per la tua NPU. Il passaggio può rendere Sing più veloce e più fresco, con meno consumo della batteria.</string>
+    <string name="npu_upgrade_switch">Passa a QDQ16</string>
+    <string name="npu_upgrade_later">Non ora</string>
+
     <string name="status_loaded">Modulo caricato</string>
     <string name="status_no_model_selected">Nessun modello selezionato</string>
     <string name="label_xposed_manager_name">Manager Xposed</string>

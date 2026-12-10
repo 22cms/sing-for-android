@@ -1,0 +1,199 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="benchmark_processing_new_audio">%1$s ms (novo áudio: %2$.0f ms)</string>
+    <string name="open_apple_music">Abrir o Apple Music</string>
+
+    <string name="whats_new_heading">Novidades do Sing for Android</string>
+    <string name="whats_new_version">Versão %1$s</string>
+    <string name="whats_new_minor_changes">Mudanças menores</string>
+    <string name="whats_new_close">Fechar</string>
+    <string name="update_available_heading">Nova atualização disponível</string>
+    <string name="update_available_heading_sing">Atualização disponível para o Sing for Android</string>
+    <string name="update_available_downloads">Ir para downloads</string>
+    <string name="update_available_later">Mais tarde</string>
+
+    <!-- One-time NPU (QDQ16) upgrade suggestion -->
+    <string name="npu_upgrade_heading">Desbloqueie sua NPU Hexagon</string>
+    <string name="npu_upgrade_desc">Seu dispositivo Snapdragon tem uma NPU Hexagon que só aceita modelos quantizados em inteiros. O %1$s está sendo executado na CPU, mas o %2$s foi feito para a sua NPU. A troca pode deixar o Sing mais rápido e mais frio, com menos consumo de bateria.</string>
+    <string name="npu_upgrade_switch">Mudar para QDQ16</string>
+    <string name="npu_upgrade_later">Agora não</string>
+
+    <!-- Bottom navigation -->
+    <string name="tab_home">Início</string>
+    <string name="tab_models">Modelos</string>
+    <string name="tab_settings">Configurações</string>
+    <string name="tab_info">Info</string>
+    <string name="title_settings">Configurações</string>
+    <string name="title_backing_vocals">Vocais de apoio</string>
+    <string name="title_slider_behavior">Comportamento do controle</string>
+    <string name="title_advanced">Avançado</string>
+    <string name="title_basic">Básico</string>
+    <string name="title_hardware">Hardware</string>
+    <string name="title_quality">Qualidade</string>
+    <string name="label_inference_benchmark">Benchmark de inferência</string>
+    <string name="setting_pitch_single_row_title">Controles de tom em uma linha</string>
+    <string name="desc_pitch_single_row">Mostra os controles de tom do player em uma linha horizontal em vez de uma grade 2×2.</string>
+    <string name="desc_benchmark_action">Mede a velocidade de separação neste dispositivo</string>
+    <string name="desc_settings_sing">Processamento vocal, comportamento do controle e elegibilidade de músicas</string>
+    <string name="desc_settings_pitch">Controle de mudança de tom, preservação de formantes vocais e comportamento da interface</string>
+    <string name="desc_settings_lyrics">Desfoque, centralização e comportamento da tradução</string>
+    <string name="desc_settings_performance">Alvo de hardware, ritmo térmico e precisão</string>
+    <string name="desc_settings_pipeline">Benchmark, motor, precisão e detalhes de tempo</string>
+
+    <!-- Module Status -->
+    <string name="status_loaded">Módulo carregado</string>
+    <string name="status_no_model_selected">Nenhum modelo selecionado</string>
+    <string name="label_xposed_manager_name">Gerenciador Xposed</string>
+    <string name="label_neural_model">Modelo neural</string>
+    <string name="status_model_format">%1$s • %2$d threads</string>
+    <string name="title_model_selection">Modelos neurais</string>
+    <string name="desc_model_selection">Escolha e baixe o modelo neural que deseja usar no Sing</string>
+    <string name="model_info_title">Hardware, precisão e tipos de modelos</string>
+    <string name="model_info_desc" formatted="false">• ONNX Runtime (NPU Hexagon HTP e CPU): recomendado para processadores Qualcomm Snapdragon com uma NPU Hexagon HTP (FP16) ou CPUs multithread de alto desempenho (FP32).\n\n• Alibaba MNN (OpenCL / Vulkan / NNAPI / CPU): recomendado para todos os outros dispositivos, oferecendo aceleração de hardware multiplataforma em GPUs Qualcomm Adreno, ARM Mali e Samsung Xclipse. A aceleração Qualcomm Hexagon também é compatível, mas com desempenho inferior ao ONNX (~25% menos).\n\n• Saída vocal vs. saída instrumental: um modelo de saída vocal é otimizado para isolar e realçar as faixas vocais, enquanto um modelo de saída instrumental foca em preservar e melhorar os elementos instrumentais de uma faixa. Os dois tipos podem ser usados no modo Karaokê ou Acapela do Sing. Modelos de saída vocal costumam ser mais leves e exigir menos poder de processamento.\n\n• FP16 vs. FP32: o FP16 reduz pela metade a largura de banda de memória e é necessário para a aceleração por NPU. O FP32 oferece precisão total exata e evita underflow em GPUs e CPUs potentes. Executar um modelo FP32 com aceleração por NPU geralmente resulta em uma quantização FP16 em tempo real, por isso são fornecidos modelos pré-quantizados.</string>
+    <string name="badge_recommended">Recomendado</string>
+    <string name="filter_family">Família</string>
+    <string name="filter_all_families">Todas as famílias de modelos</string>
+    <string name="filter_vocal">Saída vocal</string>
+    <string name="filter_instrumental">Saída instrumental</string>
+    <string name="filter_backing_retention">Retenção de vocais de apoio</string>
+    <string name="badge_keeps_backing_vocals">Vocais de apoio mantidos</string>
+    <string name="filter_no_models">Nenhum modelo corresponde aos filtros selecionados</string>
+
+    <!-- Lyrics Settings -->
+    <string name="title_lyrics">Letras</string>
+    <string name="title_lyrics_settings">Melhorias de letras</string>
+
+    <!-- Sing Settings -->
+    <string name="title_sing_settings">Configurações do Sing</string>
+    <string name="setting_preserve_side_title">Preservar canal lateral vocal</string>
+    <string name="desc_preserve_side">Usa um corte espectral central para preservar vocais de apoio, reverberação, alargamento de vocoder e outros efeitos estéreo vocais.</string>
+    <string name="desc_preserve_side_disabled">Este modelo já mantém os vocais de apoio.</string>
+
+    <string name="setting_two_way_slider_title">Modo de controle bidirecional</string>
+    <string name="desc_two_way_slider" formatted="false">Divide o intervalo do controle do Sing: 0–50% reduz os vocais para karaokê, enquanto 50–100% reduz o instrumental para isolar a voz (a capela).</string>
+
+    <string name="setting_center_group_lyrics_title">Centralizar letras de grupo</string>
+    <string name="desc_center_group_lyrics">Centraliza horizontalmente as linhas de letras de coro, conjunto e grupo em músicas de dueto.</string>
+
+    <string name="setting_blur_unfocused_lyrics_title">Desfocar letras inativas</string>
+    <string name="desc_blur_unfocused_lyrics">Aplica um desfoque variável às linhas de letras que não estão sendo cantadas no momento.</string>
+    <string name="setting_english_translation_fallback_title">Tradução para inglês como alternativa</string>
+    <string name="desc_english_translation_fallback">Permite que a API de letras da Apple use uma tradução em inglês quando não houver uma disponível no idioma do sistema.</string>
+    <string name="setting_full_vocal_mute_title">Remover limites do controle</string>
+    <string name="setting_full_vocal_mute_desc" formatted="false">Desbloqueia o mínimo de 0% nos vocais (mudo total) e permite definir o controle em 100% sem desativar o Modo Sing.</string>
+    <string name="setting_smooth_vocal_ramp_title">Transição suave</string>
+    <string name="setting_smooth_vocal_ramp_desc">Suaviza gradualmente as mudanças de volume ao ajustar o controle do Sing em vez de aplicá-las imediatamente.</string>
+
+    <!-- Pitch Shifting Settings -->
+    <string name="title_pitch_shifting">Mudança de tom</string>
+    <string name="setting_enable_pitch_shifting_title">Ativar mudança de tom</string>
+    <string name="desc_enable_pitch_shifting">Substitui o botão Traduzir das letras por um controle de mudança de tom no player enquanto o Modo Sing está ativo.</string>
+    <string name="setting_preserve_vocal_formants_title">Preservar formantes vocais</string>
+    <string name="setting_preserve_vocal_formants_desc">Mantém o timbre natural da voz ao mudar o tom, para que as vozes não soem como esquilos ou gigantes.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">O modelo neural que você está usando mistura os vocais de apoio na saída instrumental, então eles não serão afetados pela preservação de formantes.</string>
+    <string name="setting_pitch_shift_eco_title">Modo econômico de mudança de tom</string>
+    <string name="setting_pitch_shift_eco_desc">Usa o Rubberband R2 (mais rápido) em vez do R3 (mais refinado) para reduzir a carga da CPU durante a mudança de tom.</string>
+    <string name="setting_use_latin_notation_title">Usar notação latina</string>
+    <string name="desc_use_latin_notation">Muda os tons exibidos da notação anglo-saxônica (A, B, C…) para a latina (Dó, Ré, Mi… Dó!).</string>
+
+    <string name="setting_force_song_eligibility_title">Ativar para todas as músicas</string>
+    <string name="desc_force_song_eligibility">Ignora as restrições do servidor e a falta de sincronia das letras para permitir o Sing em todas as faixas.</string>
+
+    <string name="setting_eco_mode_title">Permitir ritmo térmico</string>
+    <string name="setting_eco_mode_desc" formatted="false">Pausa o processo neural quando o buffer de áudio está confortavelmente adiantado. Pode ajudar a reduzir a carga da CPU e a temperatura.</string>
+
+    <string name="setting_mnn_low_precision_title">Baixa precisão</string>
+    <string name="setting_mnn_low_precision_desc" formatted="false">Executa todos os cálculos em 16 bits. Dobra a velocidade de processamento em troca da fidelidade de áudio.</string>
+
+    <string name="setting_force_cpu_title">Forçar inferência na CPU</string>
+    <string name="setting_force_cpu_desc">Desativa a aceleração de hardware GPU/NPU e força o XNNPACK multithread na CPU.</string>
+    <string name="setting_hardware_target_title">Alvo de hardware</string>
+    <string name="setting_hardware_target_desc">Selecione o alvo de processamento: NPU, GPU (OpenCL/Vulkan), NNAPI ou CPU multithread.</string>
+    <string name="hardware_target_npu_desc">A NPU integrada ao seu System-on-a-Chip (mais rápida, baixo consumo)</string>
+    <string name="hardware_target_gpu_desc">Aceleração de GPU móvel OpenCL / Vulkan</string>
+    <string name="hardware_target_nnapi_desc">Aceleração da Android Neural Networks API (obsoleta)</string>
+    <string name="hardware_target_cpu_desc">Execução multithread na CPU (lenta, sempre disponível)</string>
+    <string name="hardware_fallback_badge">Alternativa: %1$s</string>
+    <string name="hardware_fallback_desc">Ativo: %1$s (alternativa de aceleração de hardware)</string>
+
+    <string name="setting_thread_count_title">Threads de inferência</string>
+    <string name="setting_thread_count_badge_format">%1$d threads</string>
+    <string name="setting_thread_count_desc">Controla a alocação de núcleos da CPU para a separação de faixas.</string>
+
+    <!-- Separation Benchmark -->
+    <string name="title_benchmark">Benchmark de inferência</string>
+    <string name="desc_benchmark_subtitle">Testa a velocidade de separação no dispositivo para processamento de áudio em tempo real.</string>
+    <string name="btn_run_benchmark">Executar benchmark</string>
+    <string name="btn_benchmarking">Executando benchmark…</string>
+    <string name="label_processing_speed">Velocidade de processamento</string>
+    <string name="downloading_onnx_runtime">Baixando o ONNX Runtime…</string>
+    <string name="extracting_onnx_runtime">Extraindo o ONNX Runtime…</string>
+    <string name="downloading_qnn_accelerator">Baixando o acelerador QNN…</string>
+    <string name="extracting_qnn_accelerator">Extraindo o acelerador QNN…</string>
+    <string name="downloading">Baixando…</string>
+    <string name="module_version_mismatch">Versão do módulo incompatível</string>
+    <string name="module_version_label">App: %1$s\nMódulo: %2$s</string>
+    <string name="module_version_unknown">Desconhecida</string>
+    <string name="tip_version_mismatch">Force o fechamento ou aplique novamente o patch no app Apple Music para atualizar o motor interno.</string>
+    <string name="benchmark_rtf_format">%1$.2fx em tempo real</string>
+    <string name="benchmark_failed">Falha no benchmark</string>
+    <string name="verdict_fast_enough">Seu dispositivo é rápido o suficiente para a separação de faixas em tempo real. Prepare-se para cantar!</string>
+    <string name="verdict_too_slow">A inferência é mais lenta que a reprodução de áudio em tempo real. Podem ocorrer falhas de áudio.</string>
+    <string name="status_not_loaded">Módulo não carregado</string>
+    <string name="tip_not_loaded">Certifique-se de que o módulo Sing for Android está ativado no gerenciador Xposed de sua escolha.</string>
+    <string name="title_performance_settings">Desempenho</string>
+
+    <string name="open_apple_music_short">Música</string>
+    <string name="action_select_model">Modelos</string>
+    <string name="action_benchmark">Benchmark</string>
+    <string name="title_engine_details">Detalhes de processamento e pipeline</string>
+    <string name="label_audio_pipeline">Pipeline de áudio</string>
+    <string name="label_audio_format">Formato de áudio</string>
+    <string name="label_neural_engine">Motor neural</string>
+    <string name="label_compute_precision">Precisão</string>
+    <string name="label_target_hardware">Hardware de destino</string>
+    <string name="label_chunk_latency">Latência do bloco</string>
+    <string name="label_breakdown">Detalhamento dos tempos</string>
+
+    <!-- Model Downloader -->
+    <string name="btn_download_model">Baixar</string>
+    <string name="btn_downloading_model">Baixando…</string>
+    <string name="status_downloaded">Baixado</string>
+    <string name="btn_delete_model">Excluir</string>
+    <string name="msg_download_first">Baixe este modelo antes de selecioná-lo.</string>
+    <string name="msg_download_first_toast">Baixe um modelo neural primeiro</string>
+    <string name="msg_model_loading_toast">Carregando o modelo neural…</string>
+
+    <!-- Info Screen -->
+    <string name="title_info">Info</string>
+    <string name="action_info">Info</string>
+    <string name="info_theming_title">Aparência e tema</string>
+    <string name="info_material_you_title">Tema Material You</string>
+    <string name="info_material_you_desc">Paleta de cores dinâmica gerada a partir do papel de parede do sistema.</string>
+    <string name="info_github_title">Repositório no GitHub</string>
+    <string name="info_github_desc">Código-fonte, rastreamento de problemas e lançamentos.</string>
+    <string name="info_third_party_title">Projetos de terceiros e de código aberto</string>
+    <string name="show_more">Mostrar mais</string>
+    <string name="show_less">Mostrar menos</string>
+
+    <!-- Qualcomm QNN Unmapped SoC Setup -->
+    <string name="title_qnn_unmapped_soc">SoC Qualcomm desconhecido</string>
+    <string name="desc_qnn_unmapped_soc">Seu processador Qualcomm parece oferecer suporte à aceleração de hardware da NPU Hexagon, mas o modelo específico não foi reconhecido.\n\nVocê pode tentar baixar o ONNX Runtime com suporte completo à NPU (inclui todos os perfis de hardware para máxima compatibilidade), ou ir pelo seguro e usar a versão padrão para CPU.</string>
+    <string name="btn_qnn_try_all_skeletons">Tentar aceleração por NPU</string>
+    <string name="btn_qnn_standard_ort">Usar CPU padrão</string>
+    <string name="btn_cancel">Cancelar</string>
+
+    <!-- Debug Flags Screen -->
+    <string name="title_flags">Sinalizadores de depuração</string>
+    <string name="flag_section">Sinalizadores</string>
+    <string name="flag_force_no_qnn_soc_title">Forçar estado sem Snapdragon/HTP</string>
+    <string name="flag_force_no_qnn_soc_desc">Força a detecção de hardware a não reconhecer o SoC como um Snapdragon com suporte a Hexagon HTP.</string>
+    <string name="flag_force_unknown_qcom_soc_title">Forçar estado de SoC Qualcomm desconhecido</string>
+    <string name="flag_force_unknown_qcom_soc_desc">Força a detecção de hardware a não reconhecer o SoC como um modelo Snapdragon conhecido (e prefere QDQ16, a menos que “Forçar HTP FP16 suportado” também esteja ativado).</string>
+    <string name="flag_force_htp_fp16_supported_title">Forçar HTP FP16 suportado</string>
+    <string name="flag_force_htp_fp16_supported_desc">Força a detecção de hardware a tratar o Hexagon HTP FP16 como suportado, substituindo a detecção de desconhecido/somente QDQ16.</string>
+    <string name="flag_debug_model_fetching_title">Redirecionar busca de modelos e atualizações para localhost</string>
+    <string name="flag_debug_model_fetching_desc">Direciona solicitações de models.json, latest.json e pesos para http://localhost:18200.</string>
+    <string name="flag_pitch_single_row_title">Controles de tom em uma linha</string>
+    <string name="flag_pitch_single_row_desc">Expande os controles de mudança de tom do player para uma única linha horizontal em vez de uma grade 2×2.</string>
+</resources>
