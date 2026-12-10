@@ -23,7 +23,9 @@
   - **OpenCL / Vulkan GPU & NNAPI**: Powered by Alibaba MNN for cross-platform GPU acceleration and NNAPI support.
   - **Multi-threaded CPU Fallback**: High-performance portable fallback with configurable thread.
 - **Multiple Model to choose from**:
-  - **MDX-Net** (Kim Inst, UVR 1-9703) in FP16 / FP32 precision.
+  - **MDX-Net** family: Kim Inst, UVR MDX-NET 1-9703, UVR MDX-NET Karaoke, and UVR MDX-NET Karaoke 2 (FP16 / FP32 / QDQ16).
+  - **Band-SCNet** (Oppo Band-SCNet) lightweight 48 kHz separator.
+  - **VR Arch** (SP-UVR-3B-44100) high-quality vocal separator.
   - **Apple Sing (Vi-NNet)** native reference engine.
 - **Advanced Playback & Slider Controls**:
   - **Two-Way Slider**: 0%–50% attenuates vocals for karaoke singing; 50%–100% attenuates the instrumental track for acapella vocal isolation.
@@ -111,6 +113,8 @@ The resulting APK will be located under `app/build/outputs/apk/`.
 - **[MDX-Net / Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)**: State-of-the-art vocal isolation architectures by Roman Solovyev et al. (Kuielab).
 - **[KissFFT](https://github.com/mborgerding/kissfft)**: Fast Fourier Transform library by Mark Borgerding.
 - **[SpeexDSP](https://github.com/xiph/speexdsp)**: Streaming sample-rate conversion (BSD license).
+- **[Rubber Band](https://breakfastquay.com/rubberband/)**: Time-stretching and pitch-shifting library used by the vocal pitch shift control.
+- **[X-Signer](https://github.com/grimmthejow/X-Signer)**: Application for signing Android APKs; the floating Navigation Bar is based on this project.
 - **[Vector](https://github.com/JingMatrix/Vector) / [LSPatch](https://github.com/JingMatrix/LSPatch)**: Modern ART hooking framework and patcher.
 - **[Apple SF Symbols](https://developer.apple.com/sf-symbols/)**: Iconography reference.
 
