@@ -24,11 +24,12 @@
   - **Multi-threaded CPU Fallback**: High-performance portable fallback with configurable thread.
 - **Multiple Model to choose from**:
   - **MDX-Net** family: Kim Inst, UVR MDX-NET 1-9703, UVR MDX-NET Karaoke, and UVR MDX-NET Karaoke 2 (FP16 / FP32 / QDQ16).
-  - **Band-SCNet** (Oppo Band-SCNet) lightweight 48 kHz separator.
-  - **VR Arch** (SP-UVR-3B-44100) high-quality vocal separator.
+  - **Oppo Band-SCNet**: lightweight 48 kHz separator.
+  - **VR Arch** (SP-UVR-3B-44100): high-quality vocal separator.
   - **Apple Sing (Vi-NNet)** native reference engine.
 - **Advanced Playback & Slider Controls**:
   - **Two-Way Slider**: 0%–50% attenuates vocals for karaoke singing; 50%–100% attenuates the instrumental track for acapella vocal isolation.
+  - **Pitch Shifting with Vocal Formants Preservation**: high quality, per-stem pitch shifting that makes vocals sound natural and human, powered by Rubber Band R3. Alternative R2 mode available for slower hardware.
   - **Bypass all client/server-side limitations**: Enable Sing on all songs, even those iOS will refuse to work with, and allow the slider to go all the way down & up.
   - **Preserve Side Channel**: Keep backing vocals, stereo reverbs, and vocoder vocal effects in the audio mix.
 - **Modern Expressive UI**:
@@ -52,7 +53,7 @@
    - Download the latest APK release from [Releases](https://github.com/22cms/sing-for-android/releases).
    - Install the APK on your device.
 2. **Enable in Xposed Manager**:
-   - If using Vector: Open Vector, enable the **Sing for Android** module, and check **Apple Music** in its scope.
+   - If using LSPosed/Vector: Open LSPosed or Vector, enable the **Sing for Android** module, and check **Apple Music** in its scope.
    - If using LSPatch: Patch the Apple Music APK with the Sing for Android module **in embedded mode** and with signature bypass mode 2.
 3. **Configure Settings**:
    - Launch **Sing for Android** from your launcher (or long-press/right-click the Sing icon in Apple Music).
