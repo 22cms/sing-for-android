@@ -110,7 +110,7 @@ fun SettingsScreen(
                     }
                     item(key = "performance") {
                         SettingActionRow(
-                            icon = SingIcons.cpu,
+                            icon = SingIcons.speedometer70,
                             title = stringResource(id = R.string.title_performance_settings),
                             description = stringResource(id = R.string.desc_settings_performance),
                             trailingIcon = chevron,
@@ -119,7 +119,7 @@ fun SettingsScreen(
                     }
                     item(key = "pipeline") {
                         SettingActionRow(
-                            icon = SingIcons.speedometer70,
+                            icon = SingIcons.waveform,
                             title = stringResource(id = R.string.title_engine_details),
                             description = stringResource(id = R.string.desc_settings_pipeline),
                             trailingIcon = chevron,

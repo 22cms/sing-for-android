@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +62,11 @@ fun StatusCard(
             val isMismatch = isModuleVersionMismatch
 
             val rowContainer = when {
-                isMismatch -> DefaultYellowError.copy(alpha = if (isDarkTheme) 0.22f else 0.38f)
+                isMismatch -> if (isMaterialYou) {
+                    DefaultYellowError.copy(alpha = if (isDarkTheme) 0.22f else 0.38f)
+                } else {
+                    Color.Transparent
+                }
                 isLoaded -> if (isMaterialYou) {
                     if (isDarkTheme) {
                         MaterialTheme.colorScheme.onPrimary.darken(0.5f)
@@ -69,17 +74,21 @@ fun StatusCard(
                         MaterialTheme.colorScheme.onPrimary.lighten(0.3f)
                     }
                 } else {
-                    Primary.copy(alpha = if (isDarkTheme) 0.22f else 0.16f)
+                    Color.Transparent
                 }
                 else -> Color.Transparent
             }
             val rowTitleColor = when {
                 isMismatch -> if (isDarkTheme) DefaultYellowError else Color(0xFF8A5A00)
-                isLoaded -> if (isMaterialYou) MaterialTheme.colorScheme.onPrimaryContainer else TextPrimary
+                isLoaded -> if (isMaterialYou) {
+                    readableOn(rowContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                } else TextPrimary
                 else -> TextPrimary
             }
             val rowSubtitleColor = when {
-                isLoaded && isMaterialYou -> MaterialTheme.colorScheme.onSecondaryContainer
+                isLoaded && isMaterialYou -> {
+                    readableOn(rowContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                }
                 else -> TextSecondary
             }
             // The badge and its glyph never share a color, so the icon stays visible.
@@ -239,3 +248,18 @@ private fun androidx.compose.ui.graphics.Color.lighten(factor: Float): androidx.
         green = green + ((1f - green) * factor),
         blue = blue + ((1f - blue) * factor)
     )
+
+/**
+ * Keeps [preferred] when it has enough contrast against [background], otherwise
+ * falls back to plain white/black so the text stays readable on hand-tinted
+ * containers that do not belong to a Material "container/on-container" pair.
+ */
+private fun readableOn(background: Color, preferred: Color): Color {
+    val backgroundLuminance = background.luminance()
+    val preferredLuminance = preferred.luminance()
+    val contrast =
+        (maxOf(backgroundLuminance, preferredLuminance) + 0.05f) /
+            (minOf(backgroundLuminance, preferredLuminance) + 0.05f)
+    if (contrast >= 3f) return preferred
+    return if (backgroundLuminance > 0.5f) Color(0xFF1C1C1E) else Color.White
+}

@@ -18,6 +18,11 @@ import java.lang.reflect.Modifier
  * loadLyrics() starts. Once its stable native TTML parser returns SongInfo, we
  * can tell whether that locale was delivered. If not, loadLyrics() is repeated
  * once with en-US; the exact English locale returned by the server is then used.
+ *
+ * The repeated load must not reach the lyrics list twice: PlayerLyricsViewFragment
+ * rebuilds every row for each new SongInfo, which cancels the intro (three dots)
+ * animation and re-scrolls the sheet. The first, still untranslated result is
+ * therefore held back in [PublishGate] until the English one is ready.
  */
 class LyricsTranslationFallback(
     private val mainHandler: Handler,
@@ -33,11 +38,33 @@ class LyricsTranslationFallback(
         var fallbackAttempted: Boolean
     )
 
+    /**
+     * Keeps the lyrics LiveData value that belongs to [firstLyrics] away from the
+     * lyrics fragment while the English translation is fetched, then lets exactly
+     * one result through.
+     */
+    private class PublishGate(
+        val liveData: WeakReference<Any>,
+        val firstLyrics: WeakReference<Any>
+    ) {
+        /** First result, seen but not published yet. */
+        @Volatile var heldValue: Any? = null
+        /** True once [heldValue] was captured, so later results are relays. */
+        @Volatile var firstResultHeld = false
+        /**
+         * Set when the English request brought no translation: the retry result is
+         * equivalent to the held one, so the held result is published in its place
+         * instead of rebuilding the list a second time.
+         */
+        @Volatile var useHeldOnRelay = false
+    }
+
     private val stateLock = Any()
     private val invokingFallback = ThreadLocal<Boolean>()
     private var activeLoad: LoadState? = null
     private var localeField: Field? = null
     private var loadLyricsMethod: Method? = null
+    @Volatile private var publishGate: PublishGate? = null
 
     fun install(classLoader: ClassLoader) {
         try {
@@ -79,10 +106,13 @@ class LyricsTranslationFallback(
 
                 if (!SingSettings.englishTranslationFallback) {
                     synchronized(stateLock) { activeLoad = null }
+                    releaseGate()
                     return@registerHook chain.proceed()
                 }
 
                 if (!isFallback) {
+                    // A new song replaces the previous load: its held result is stale.
+                    releaseGate()
                     if (field != null && systemLocale != null) field.set(viewModel, systemLocale)
                     val locale = systemLocale ?: field?.get(viewModel) as? String ?: "en-US"
                     synchronized(stateLock) {
@@ -104,6 +134,8 @@ class LyricsTranslationFallback(
                 songInfoPtr
             }
 
+            hookLyricsPublisher(classLoader)
+
             logInfo("Installed locale-independent English lyrics translation fallback")
         } catch (t: Throwable) {
             logError("Failed to install English lyrics translation fallback", t)
@@ -115,12 +147,79 @@ class LyricsTranslationFallback(
         val state = synchronized(stateLock) {
             activeLoad.also { activeLoad = null }
         } ?: return
+        publishHeldLyrics("fallback turned off")
         val viewModel = state.viewModel.get() ?: return
         try {
             localeField?.set(viewModel, state.originalLocale)
         } catch (t: Throwable) {
             logError("Failed to cancel English lyrics translation fallback", t)
         }
+    }
+
+    /**
+     * PlayerLyricsViewModel publishes its lyrics result with
+     * ExtensionsKt.x(MutableLiveData, value). Hooking it keeps the first, still
+     * untranslated result away from the fragment until the English one arrives.
+     */
+    private fun hookLyricsPublisher(classLoader: ClassLoader) {
+        val extensionsClass = ReflectionUtils.findClass(
+            "com.apple.android.music.utils.ExtensionsKt",
+            classLoader
+        )
+        val mutableLiveDataClass = ReflectionUtils.findClass(
+            "androidx.lifecycle.MutableLiveData",
+            classLoader
+        )
+        val setValueMethod = if (extensionsClass != null && mutableLiveDataClass != null) {
+            ReflectionUtils.findMethod(extensionsClass, "x", mutableLiveDataClass, Any::class.java)
+        } else {
+            null
+        }
+        if (setValueMethod == null) {
+            logInfo("English translation fallback: lyrics publisher not found, the list may refresh twice")
+            return
+        }
+        registerHook(setValueMethod) { chain -> handleLyricsPublish(chain) }
+        logInfo("Hooked lyrics result publishing for the English translation fallback")
+    }
+
+    private fun handleLyricsPublish(chain: XposedInterface.Chain): Any? {
+        val gate = publishGate ?: return chain.proceed()
+        return try {
+            val liveData = chain.getArg(0)
+            if (liveData == null || liveData !== gate.liveData.get()) {
+                return chain.proceed()
+            }
+            val value = chain.getArg(1)
+            if (!gate.firstResultHeld) {
+                if (firstLyricsPtr(value) !== gate.firstLyrics.get()) return chain.proceed()
+                gate.heldValue = value
+                gate.firstResultHeld = true
+                logInfo("Holding the untranslated lyrics result until the English one is ready")
+                null
+            } else {
+                val held = gate.heldValue
+                publishGate = null
+                gate.heldValue = null
+                if (gate.useHeldOnRelay && held != null) {
+                    chain.proceed(arrayOf(liveData, held))
+                } else if (firstLyricsPtr(value) == null && held != null) {
+                    // The English request failed: keep the lyrics we already parsed.
+                    chain.proceed(arrayOf(liveData, held))
+                } else {
+                    chain.proceed()
+                }
+            }
+        } catch (t: Throwable) {
+            logError("Failed to gate the lyrics result", t)
+            chain.proceed()
+        }
+    }
+
+    private fun firstLyricsPtr(value: Any?): Any? = try {
+        ReflectionUtils.callMethod(value, "getFirst")
+    } catch (_: Throwable) {
+        null
     }
 
     private fun handleParsedSongInfo(songInfoPtr: Any) {
@@ -130,6 +229,7 @@ class LyricsTranslationFallback(
 
         if (!SingSettings.englishTranslationFallback) {
             localeField?.set(viewModel, state.originalLocale)
+            releaseGate()
             clearState(state)
             return
         }
@@ -140,6 +240,7 @@ class LyricsTranslationFallback(
             val requestedLocale = field.get(viewModel) as? String ?: state.originalLocale
 
             if (hasTranslation(songInfo, requestedLocale)) {
+                releaseGate()
                 clearState(state)
                 return
             }
@@ -151,6 +252,8 @@ class LyricsTranslationFallback(
                     "Using Apple lyrics translation fallback $availableEnglish " +
                         "for ${state.itemKey} (requested $requestedLocale)"
                 )
+                // The pending publish already carries this translation: let it through.
+                releaseGate()
                 clearState(state)
                 return
             }
@@ -158,16 +261,24 @@ class LyricsTranslationFallback(
             if (state.fallbackAttempted) {
                 field.set(viewModel, state.originalLocale)
                 logInfo("No Apple English lyrics translation available for ${state.itemKey}")
+                val gate = publishGate
+                if (gate != null) {
+                    gate.useHeldOnRelay = true
+                } else {
+                    publishHeldLyrics("no English translation available")
+                }
                 clearState(state)
                 return
             }
 
             state.fallbackAttempted = true
+            installGate(viewModel, songInfoPtr)
             mainHandler.post {
                 val currentState = synchronized(stateLock) { activeLoad }
                 if (currentState !== state) return@post
                 if (!SingSettings.englishTranslationFallback) {
                     field.set(viewModel, state.originalLocale)
+                    publishHeldLyrics("fallback turned off")
                     clearState(state)
                     return@post
                 }
@@ -181,6 +292,7 @@ class LyricsTranslationFallback(
                     )
                 } catch (t: Throwable) {
                     field.set(viewModel, state.originalLocale)
+                    publishHeldLyrics("English request failed")
                     clearState(state)
                     logError("Failed to request English lyrics translation fallback", t)
                 } finally {
@@ -190,6 +302,50 @@ class LyricsTranslationFallback(
         } catch (t: Throwable) {
             clearState(state)
             logError("Failed to inspect lyrics translations", t)
+        }
+    }
+
+    /**
+     * Starts holding the lyrics result of the first parse. The retry that arrives
+     * later is the only result the lyrics list will rebuild for.
+     */
+    private fun installGate(viewModel: Any, firstLyrics: Any) {
+        val liveData = try {
+            ReflectionUtils.callMethod(viewModel, "getLyricsResult")
+                ?: ReflectionUtils.getObjectField(viewModel, "mLyricsResult")
+        } catch (_: Throwable) {
+            ReflectionUtils.getObjectField(viewModel, "mLyricsResult")
+        }
+        if (liveData == null) {
+            logInfo("English translation fallback: lyrics result not reachable, the list may refresh twice")
+            return
+        }
+        val gate = PublishGate(WeakReference(liveData), WeakReference(firstLyrics))
+        publishGate = gate
+        mainHandler.postDelayed({
+            publishHeldGate(gate, "English translation did not arrive in time")
+        }, PUBLISH_TIMEOUT_MS)
+    }
+
+    private fun releaseGate() {
+        publishGate = null
+    }
+
+    private fun publishHeldLyrics(reason: String) {
+        val gate = publishGate ?: return
+        publishHeldGate(gate, reason)
+    }
+
+    private fun publishHeldGate(gate: PublishGate, reason: String) {
+        if (publishGate !== gate) return
+        val value = gate.heldValue ?: return
+        publishGate = null
+        gate.heldValue = null
+        try {
+            ReflectionUtils.callMethod(gate.liveData.get(), "setValue", value)
+            logInfo("Published the lyrics parsed before the English fallback ($reason)")
+        } catch (t: Throwable) {
+            logError("Failed to publish the held lyrics result", t)
         }
     }
 
@@ -277,5 +433,8 @@ class LyricsTranslationFallback(
 
     companion object {
         private const val ENGLISH_REQUEST_LOCALE = "en-US"
+
+        /** Upper bound for the English request; after this the first result is shown. */
+        private const val PUBLISH_TIMEOUT_MS = 2500L
     }
 }

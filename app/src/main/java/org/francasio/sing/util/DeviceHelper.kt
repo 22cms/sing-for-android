@@ -178,6 +178,25 @@ object DeviceHelper {
         classifyHtpFp16Support(getSocId(), getSocCandidates(), arch, hmx)
     }
 
+    /**
+     * True when the best ONNX precision for this device's Hexagon HTP is
+     * integer QDQ16: the device has an HTP, it is not pinned to the plain CPU
+     * ORT path, and FP16 is either known-unsupported or not confirmed.
+     *
+     * This is deliberately the same rule the model picker uses to highlight
+     * QDQ16, so the upgrade suggestion and the picker never disagree.
+     */
+    fun prefersQdq16Models(context: Context?): Boolean {
+        if (!isQualcommWithHexagonHtp) return false
+        if (context != null &&
+            org.francasio.sing.provider.SingSettings.getQnnUnmappedSocMode(context) ==
+            org.francasio.sing.provider.SingSettings.QNN_UNMAPPED_STANDARD_ORT
+        ) {
+            return false
+        }
+        return getHtpFp16Support(context) != HtpFp16Support.SUPPORTED
+    }
+
     fun getHtpFp16Support(context: Context?): HtpFp16Support {
         if (!isQualcommWithHexagonHtp) return HtpFp16Support.UNSUPPORTED
 

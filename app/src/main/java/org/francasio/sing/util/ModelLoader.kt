@@ -183,6 +183,10 @@ object ModelLoader {
             modelId == "apple_sing" || resolvedFamily.equals("Vi-NNet", ignoreCase = true)
         val isOnnx: Boolean get() = engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)
         val isMnn: Boolean get() = engine.equals(SingSettings.ENGINE_MNN, ignoreCase = true)
+
+        /** 16-bit integer quantized ONNX graph built for Qualcomm Hexagon HTP. */
+        val isQdq16: Boolean
+            get() = isOnnx && precision.equals("QDQ16", ignoreCase = true)
         val runtimeBadge: String get() = when {
             engine.equals(SingSettings.ENGINE_NATIVE, ignoreCase = true) -> "Native"
             engine.equals(SingSettings.ENGINE_MNN, ignoreCase = true) -> "MNN"
@@ -335,6 +339,29 @@ object ModelLoader {
         }
         AVAILABLE_MODELS = combined
         catalogVersion++
+    }
+
+    /**
+     * Returns the QDQ16 ONNX version of the model family the user is currently
+     * running, or null when there is nothing to suggest (already on QDQ16, no
+     * QDQ16 sibling, or the selection is not in the catalog yet).
+     *
+     * Used by the one-time "switch to Hexagon NPU" prompt shown after an app
+     * update on devices whose HTP is integer-only.
+     */
+    fun findQdq16UpgradeFor(selectedModelId: String): ModelInfo? {
+        val selected = findCatalogModel(selectedModelId) ?: return null
+        if (selected.isQdq16) return null
+        val definition = MODEL_DEFINITIONS.firstOrNull { def ->
+            def.versions.any { it.id == selected.id }
+        } ?: MODEL_DEFINITIONS.firstOrNull { it.id == selected.modelId } ?: return null
+
+        val qdqVersion = definition.versions.firstOrNull {
+            it.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) &&
+                it.precision.equals("QDQ16", ignoreCase = true)
+        } ?: return null
+        if (qdqVersion.id == selected.id) return null
+        return findCatalogModel(qdqVersion.id)
     }
 
     fun isVersionRecommended(engine: String, precision: String): Boolean {
@@ -559,6 +586,16 @@ object ModelLoader {
     )
 
     /**
+     * The tunnel catalog is a development convenience. It is fetched at most
+     * once per process: [loadModels] is a hot path (settings sync, backend
+     * creation, engine init) and used to re-download the catalog on every call,
+     * which produced a burst of duplicate requests at launch. [refreshModels]
+     * remains the explicit way to re-fetch from the network.
+     */
+    @Volatile
+    private var tunnelCatalogAttempted = false
+
+    /**
      * Catalog straight from the dev server on the laptop, reached through the
      * adb-reverse tunnel (phone 127.0.0.1:18200 -> laptop :18200). Returns null
      * when the tunnel/server is absent (connection refused, ~instant), so the
@@ -588,13 +625,29 @@ object ModelLoader {
         return null
     }
 
+    /**
+     * Claims the one-time tunnel fetch for this process. Concurrent callers
+     * return null immediately and fall through to the local cache instead of
+     * issuing their own request.
+     */
+    private fun fetchTunnelCatalogOnce(context: Context): List<ModelDefinition>? {
+        if (tunnelCatalogAttempted) return null
+        synchronized(catalogLock) {
+            if (tunnelCatalogAttempted) return null
+            tunnelCatalogAttempted = true
+        }
+        return fetchCatalogFromTunnel(context)
+    }
+
     fun loadModels(context: Context?): List<ModelDefinition> {
         if (context == null) return MODEL_DEFINITIONS
         loadSelectedModel(context)
 
-        // 0. Live catalog from dev server via adb-reverse tunnel (debug only, off main thread)
+        // 0. Live catalog from dev server via adb-reverse tunnel (debug only,
+        // off main thread). One attempt per process: this method is called from
+        // many hot paths and must not re-fetch the catalog every time.
         if (SingSettings.isDebug(context) && Looper.myLooper() != Looper.getMainLooper()) {
-            fetchCatalogFromTunnel(context)?.let { return it }
+            fetchTunnelCatalogOnce(context)?.let { return it }
         }
 
         // 1. Check shared /sdcard/Download/sing_models/models.json (for unrooted LSPatch)

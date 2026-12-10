@@ -769,11 +769,8 @@ private fun ModelVersionRow(
     }
 }
 
-private fun isQdq16Preferred(context: android.content.Context): Boolean {
-    if (!DeviceHelper.isQualcommWithHexagonHtp) return false
-    if (SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_STANDARD_ORT) return false
-    return DeviceHelper.getHtpFp16Support(context) != DeviceHelper.HtpFp16Support.SUPPORTED
-}
+private fun isQdq16Preferred(context: android.content.Context): Boolean =
+    DeviceHelper.prefersQdq16Models(context)
 
 private fun isQdq16Precision(precision: String, precisionBadge: String): Boolean =
     precision.equals("QDQ16", ignoreCase = true) ||

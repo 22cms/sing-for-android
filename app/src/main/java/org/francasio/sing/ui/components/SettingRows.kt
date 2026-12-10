@@ -18,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -28,7 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,6 +40,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +60,14 @@ private val SettingRowContentPadding =
 private val SettingRowLeadingSpace = 18.dp   // match content padding for the custom rows
 private val SettingRowTopSpace = 15.dp
 private val SettingRowBetweenSpace = 12.dp   // space between icon and text
-private val SettingRowIconSize = 24.dp
+private val SettingRowIconSize = 26.dp
+
+// M3 list items switch from centering their content to top-aligning it once the
+// inner height reaches the expressive breakpoint (60.dp). On those taller rows
+// the leading icon ends up hugging the top edge, so nudge it down a little to
+// sit with the headline text instead of the ceiling.
+private val SettingRowTallThreshold = SettingRowTopSpace * 2 + 60.dp
+private val SettingRowTallIconTopPadding = 2.dp
 
 /**
  * Rows sit inside a [GroupedCardItem], which already draws the rounded container.
@@ -73,8 +86,30 @@ private fun flatListItemShapes() =
     )
 
 @Composable
-private fun transparentListItemColors() =
-    ListItemDefaults.colors().copy(containerColor = Color.Transparent)
+private fun transparentListItemColors(): ListItemColors =
+    // Use the colors(...) factory rather than the deprecated copy(): the old
+    // copy drops the disabled supporting/overline colors, which leaves the
+    // description dark on greyed-out rows.
+    ListItemDefaults.colors(containerColor = Color.Transparent)
+
+/**
+ * The leading icon of a list item. On rows tall enough for M3 to top-align the
+ * content, a small top inset keeps the icon from sitting flush against the
+ * ceiling, aligning it with the headline instead.
+ */
+@Composable
+private fun SettingRowLeadingIcon(
+    icon: Painter,
+    tallRow: Boolean
+) {
+    Icon(
+        painter = icon,
+        contentDescription = null,
+        modifier = Modifier
+            .padding(top = if (tallRow) SettingRowTallIconTopPadding else 0.dp)
+            .size(SettingRowIconSize)
+    )
+}
 
 @Composable
 fun AppSwitch(
@@ -117,21 +152,21 @@ fun SettingSwitchRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    var tallRow by remember { mutableStateOf(false) }
+    val tallThresholdPx = with(LocalDensity.current) { SettingRowTallThreshold.roundToPx() }
     ListItem(
         // The row is the toggle target, so the switch itself stays a visual only.
-        modifier = modifier.toggleable(
-            value = checked,
-            enabled = enabled,
-            role = Role.Switch,
-            onValueChange = onCheckedChange
-        ),
+        modifier = modifier
+            .onSizeChanged { tallRow = it.height >= tallThresholdPx }
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            ),
         enabled = enabled,
         leadingContent = {
-            Icon(
-                painter = icon,
-                contentDescription = null,
-                modifier = Modifier.size(SettingRowIconSize)
-            )
+            SettingRowLeadingIcon(icon = icon, tallRow = tallRow)
         },
         trailingContent = {
             AppSwitch(
@@ -199,15 +234,13 @@ fun SettingActionRow(
     modifier: Modifier = Modifier,
     trailingIcon: Painter? = null
 ) {
+    var tallRow by remember { mutableStateOf(false) }
+    val tallThresholdPx = with(LocalDensity.current) { SettingRowTallThreshold.roundToPx() }
     ListItem(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.onSizeChanged { tallRow = it.height >= tallThresholdPx },
         leadingContent = {
-            Icon(
-                painter = icon,
-                contentDescription = null,
-                modifier = Modifier.size(SettingRowIconSize)
-            )
+            SettingRowLeadingIcon(icon = icon, tallRow = tallRow)
         },
         trailingContent = if (trailingIcon != null) {
             {

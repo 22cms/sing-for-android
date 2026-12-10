@@ -55,6 +55,7 @@ import org.francasio.sing.ui.theme.BackgroundDark
 import org.francasio.sing.audio.backend.InferenceBackend
 import org.francasio.sing.audio.backend.OnnxBackendFactory
 import org.francasio.sing.audio.backend.OnnxInferenceBackend
+import org.francasio.sing.util.DeviceHelper
 import org.francasio.sing.util.ModelDownloader
 import org.francasio.sing.util.ModelLoader
 import org.francasio.sing.R
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private var runtimeDownloadStarted = false
     private val showWhatsNewState = mutableStateOf(false)
     private val availableUpdateState = mutableStateOf<UpdateInfo?>(null)
+    private val npuUpgradeSuggestionState = mutableStateOf<ModelLoader.ModelInfo?>(null)
 
     private fun syncUiStatesWithSettings() {
         selectedModelIdState.value = SingSettings.selectedModelId
@@ -159,6 +161,9 @@ class MainActivity : ComponentActivity() {
 
         SingSettings.loadLocal(this)
         ModelLoader.loadModels(this)
+        // The cached catalog may already contain the QDQ16 sibling; the
+        // refresh callback below retries once a freshly fetched catalog lands.
+        maybeScheduleNpuUpgradePrompt(isUpdated)
         SingSettings.onLocalSettingsChanged = { runOnUiThread { syncUiStatesWithSettings() } }
         syncUiStatesWithSettings()
         bgExecutor.execute {
@@ -173,13 +178,19 @@ class MainActivity : ComponentActivity() {
                         SingSettings.broadcastSettings(this)
                     }
                 }
+                runOnUiThread { maybeScheduleNpuUpgradePrompt(isUpdated) }
             }
             val update = UpdateChecker.check(
                 this,
                 packageInfo.versionName ?: XposedStatus.getAppVersion(this)
             )
             if (update != null) {
-                runOnUiThread { availableUpdateState.value = update }
+                runOnUiThread {
+                    // Let the update sheet win; the NPU suggestion is still
+                    // pending and will be offered on the next launch.
+                    npuUpgradeSuggestionState.value = null
+                    availableUpdateState.value = update
+                }
             }
         }
 
@@ -228,6 +239,7 @@ class MainActivity : ComponentActivity() {
             val appVersion by appVersionState
             val moduleVersion by moduleVersionState
             val xposedManagerInfo by xposedManagerInfoState
+            val npuUpgradeSuggestion by npuUpgradeSuggestionState
 
             var backProgress by remember { mutableFloatStateOf(0f) }
             var isPredictiveBackActive by remember { mutableStateOf(false) }
@@ -649,7 +661,7 @@ class MainActivity : ComponentActivity() {
                             showWhatsNewState.value = false
                         }
                     )
-                } else {
+                } else if (availableUpdateState.value != null) {
                     availableUpdateState.value?.let { update ->
                         val deferUpdate = {
                             UpdateChecker.defer(this@MainActivity, update.tagName)
@@ -665,6 +677,17 @@ class MainActivity : ComponentActivity() {
                             onSecondaryAction = deferUpdate
                         )
                     }
+                } else if (npuUpgradeSuggestion != null) {
+                    val suggestion = npuUpgradeSuggestion!!
+                    val activeModel = currentModelInfo(selectedModelId)
+                    NpuUpgradeDialog(
+                        currentModelName = activeModel?.let {
+                            "${it.modelDisplayName} (${it.displayName})"
+                        } ?: selectedModelId,
+                        suggestedModel = suggestion,
+                        onSwitch = { acceptNpuUpgrade(suggestion) },
+                        onDismiss = { dismissNpuUpgrade() }
+                    )
                 }
             }
         }
@@ -672,6 +695,69 @@ class MainActivity : ComponentActivity() {
 
     private fun currentModelInfo(modelId: String): ModelLoader.ModelInfo? =
         if (modelId.isEmpty()) null else ModelLoader.findCatalogModel(modelId)
+
+    /**
+     * Shows the one-time "switch to QDQ16" sheet after an update, but only when
+     * the current model actually has a QDQ16 sibling and the device's HTP needs
+     * integer precision. Called again after the catalog refresh because the
+     * QDQ16 entries may only arrive with the freshly fetched catalog.
+     */
+    private fun maybeScheduleNpuUpgradePrompt(isUpdated: Boolean) {
+        if (!isUpdated) return
+        if (npuUpgradeSuggestionState.value != null) return
+        if (NpuUpgradeNotice.wasAsked(this)) return
+        if (!DeviceHelper.prefersQdq16Models(this)) return
+        val upgrade = ModelLoader.findQdq16UpgradeFor(SingSettings.selectedModelId) ?: return
+        npuUpgradeSuggestionState.value = upgrade
+    }
+
+    private fun acceptNpuUpgrade(info: ModelLoader.ModelInfo) {
+        NpuUpgradeNotice.markAsked(this)
+        npuUpgradeSuggestionState.value = null
+
+        val downloaded = ModelDownloader.getDownloadState(this, info) is ModelDownloader.DownloadState.Completed
+        if (downloaded) {
+            switchToNpuModel(info)
+            startNpuBenchmark()
+            return
+        }
+
+        // Show the download in the model list, where the row already renders
+        // progress and the completed selection.
+        if (currentTabState.value != AppTab.MODELS) {
+            tabOriginState.value = currentTabState.value
+            currentTabState.value = AppTab.MODELS
+        }
+        // Integer-only HTPs are often absent from libQnnHtp's skeleton table;
+        // use the "try all skeletons" mode the picker recommends for them.
+        if (NativeLibDownloader.isUnmappedQualcommHtp(this) &&
+            SingSettings.getQnnUnmappedSocMode(this).isEmpty()
+        ) {
+            SingSettings.setQnnUnmappedSocMode(this, SingSettings.QNN_UNMAPPED_ALL_SKELETONS)
+            qnnUnmappedSocModeState.value = SingSettings.QNN_UNMAPPED_ALL_SKELETONS
+        }
+        ModelDownloader.startDownload(this, info) {
+            switchToNpuModel(info)
+            startNpuBenchmark()
+        }
+    }
+
+    /** Verifies the NPU switch right away and shows the result. */
+    private fun startNpuBenchmark() {
+        subPageState.value = AppSubPage.PIPELINE
+        runBenchmarkForSelection()
+    }
+
+    private fun dismissNpuUpgrade() {
+        NpuUpgradeNotice.markAsked(this)
+        npuUpgradeSuggestionState.value = null
+    }
+
+    private fun switchToNpuModel(info: ModelLoader.ModelInfo) {
+        hardwareTargetState.value = SingSettings.TARGET_NPU
+        SingSettings.saveLocalString(this, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_NPU)
+        selectModel(info.id)
+    }
 
     /** Applies the hardware-target rules that belong to the selected model. */
     private fun selectModel(modelId: String) {

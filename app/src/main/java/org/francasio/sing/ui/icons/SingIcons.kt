@@ -63,5 +63,6 @@ object SingIcons {
     val updateNotice: Painter @Composable get() = painterResource(R.drawable.ic_update_notice)
     val vocalsCheckmark: Painter @Composable get() = painterResource(R.drawable.ic_vocals_checkmark)
     val warningSign: Painter @Composable get() = painterResource(R.drawable.ic_warning_sign)
+    val waveform: Painter @Composable get() = painterResource(R.drawable.ic_waveform)
     val xmarkCircle: Painter @Composable get() = painterResource(R.drawable.ic_xmark_circle)
 }

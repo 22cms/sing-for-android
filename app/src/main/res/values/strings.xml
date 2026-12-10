@@ -22,6 +22,12 @@
     <string name="update_available_downloads">Go to downloads</string>
     <string name="update_available_later">Later</string>
 
+    <!-- One-time NPU (QDQ16) upgrade suggestion -->
+    <string name="npu_upgrade_heading">Unlock your Hexagon NPU</string>
+    <string name="npu_upgrade_desc">Your Snapdragon device has a Hexagon NPU that only accepts integer-quantized models. %1$s is currently running on the CPU, but %2$s is built for your NPU. Switching can make Sing faster and cooler, with less battery drain.</string>
+    <string name="npu_upgrade_switch">Switch to QDQ16</string>
+    <string name="npu_upgrade_later">Not now</string>
+
     <!-- Bottom navigation -->
     <string name="tab_home">Home</string>
     <string name="tab_models">Models</string>
