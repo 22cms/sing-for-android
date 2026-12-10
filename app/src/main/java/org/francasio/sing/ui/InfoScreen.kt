@@ -220,7 +220,7 @@ fun InfoScreen(
                         } else {
                             if (isDarkTheme) Color(0xFF1C1C1E) else Color.White
                         },
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(52.dp)
                     )
                 }
 

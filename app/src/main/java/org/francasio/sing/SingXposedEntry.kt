@@ -25,6 +25,7 @@ import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.clock.MediaClockSyncHook
 import org.francasio.sing.hooks.AudioPipelineHooks
 import org.francasio.sing.hooks.LyricsHooks
+import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
 import org.francasio.sing.update.UpdatePopupInjector
 import org.francasio.sing.util.ReflectionUtils
@@ -98,6 +99,15 @@ class SingXposedEntry : XposedModule() {
             defaultVocalFloor = { defaultM0 },
             onSingModeChanged = ::onSingModeChanged,
             onSeekOrSkip = ::onPlaybackSeekOrSkip,
+            logInfo = ::logInfo,
+            logError = ::logError
+        )
+    }
+
+    private val nowPlayingMenuHooks by lazy {
+        NowPlayingMenuHooks(
+            resolveModuleApkPath = { resolvedModulePath },
+            nowPlayingUi = { lyricsHooks.currentLyricsFragment?.get() },
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -934,6 +944,9 @@ class SingXposedEntry : XposedModule() {
         audioPipelineHooks.install(cl)
         hookPlaybackController(cl)
         lyricsHooks.install(cl)
+        nowPlayingMenuHooks.install(cl) { executable, hooker ->
+            hookMethod(executable, hooker = hooker)
+        }
         hookCrossFade(cl)
         MediaClockSyncHook.hook(this, cl)
     }

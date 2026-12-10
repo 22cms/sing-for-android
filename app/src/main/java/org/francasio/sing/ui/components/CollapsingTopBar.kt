@@ -343,7 +343,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                         contentDescription = null,
                         tint = TextPrimary,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(32.dp)
                             .graphicsLayer {
                                 alpha = morphIconAlpha
                                 rotationZ = morphIconRotation
@@ -412,7 +412,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
                         painter = navigationIcon.icon,
                         contentDescription = null,
                         tint = TextPrimary,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
             }
@@ -520,7 +520,7 @@ fun BoxScope.TopBarActionButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = TextPrimary,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(26.dp)
         )
     }
 }
