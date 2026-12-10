@@ -1,5 +1,9 @@
 package org.francasio.sing.ui
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.heightIn
+import org.francasio.sing.ui.components.PageSurface
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -38,7 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +58,7 @@ import org.francasio.sing.ui.components.SectionHeader
 import org.francasio.sing.ui.components.SettingActionRow
 import org.francasio.sing.ui.components.SettingSwitchRow
 import org.francasio.sing.ui.components.rememberCollapsingProgress
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.Accent1_100
 import org.francasio.sing.ui.theme.Accent1_700
 import org.francasio.sing.ui.theme.BackgroundDark
@@ -82,6 +86,7 @@ fun InfoScreen(
     onToggleMaterialYou: (Boolean) -> Unit,
     onVersionClick: () -> Unit,
     onOpenFlags: () -> Unit = {},
+    showBack: Boolean = true,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -114,6 +119,13 @@ fun InfoScreen(
         )
         add(
             ThirdPartyProject(
+                name = "Rubber Band",
+                authors = "Breakfast Quay",
+                description = "Time-stretching and pitch-shifting library used by the vocal pitch shift control."
+            )
+        )
+        add(
+            ThirdPartyProject(
                 name = "SF Symbols",
                 authors = "Apple Inc.",
                 description = "Iconography and glyph styling inspired by Apple system design language."
@@ -140,18 +152,23 @@ fun InfoScreen(
                 description = "DSP library derived from the Speex codec"
             )
         )
+        add(
+            ThirdPartyProject(
+                name = "XSigner-Compose",
+                authors = "Grimmthejow",
+                description = "Jetpack Compose application for signing Android APKs. The floating Navigation Bar is based on this project"
+            )
+        )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BackgroundDark)
-    ) {
+    PageSurface {
         // Scrollable content
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState),
+                .verticalScroll(scrollState)
+                .heightIn(min = LocalConfiguration.current.screenHeightDp.dp + headerLayout.collapseRange * 2)
+                .padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
@@ -195,7 +212,7 @@ fun InfoScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_sing),
+                        painter = SingIcons.sing,
                         contentDescription = null,
                         tint = if (isMaterialYou) {
                             if (isDarkTheme) Accent1_100
@@ -264,7 +281,7 @@ fun InfoScreen(
 
             GroupedCardItem(index = 0, total = 1) {
                 SettingSwitchRow(
-                    icon = painterResource(id = R.drawable.ic_palette),
+                    icon = SingIcons.palette,
                     title = stringResource(id = R.string.info_material_you_title),
                     description = stringResource(id = R.string.info_material_you_desc),
                     checked = materialYou,
@@ -277,7 +294,7 @@ fun InfoScreen(
             // 3. Source Code / GitHub
             GroupedCardItem(index = 0, total = 1) {
                 SettingActionRow(
-                    icon = painterResource(id = R.drawable.ic_code),
+                    icon = SingIcons.code,
                     title = stringResource(id = R.string.info_github_title),
                     description = stringResource(id = R.string.info_github_desc),
                     trailingIcon = rememberVectorPainter(Icons.AutoMirrored.Filled.ExitToApp),
@@ -352,7 +369,11 @@ fun InfoScreen(
             progress = progress,
             title = stringResource(id = R.string.title_info),
             maxContentWidth = CollapsingTopBarDefaults.DefaultMaxContentWidth,
-            navigationIcon = NavigationIcon.Back(onBack = onBack)
+            navigationIcon = if (showBack) {
+                NavigationIcon.Back(onBack = onBack)
+            } else {
+                NavigationIcon.None
+            }
         )
     }
 }

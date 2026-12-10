@@ -6,45 +6,52 @@ import android.os.Bundle
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.ui.components.BottomTabBar
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
+import org.francasio.sing.ui.theme.BackgroundDark
 import org.francasio.sing.audio.backend.InferenceBackend
 import org.francasio.sing.audio.backend.OnnxBackendFactory
 import org.francasio.sing.audio.backend.OnnxInferenceBackend
@@ -59,19 +66,14 @@ import kotlin.math.sin
 
 import org.francasio.sing.util.XposedStatus
 
-enum class AppScreen {
-    MAIN,
-    MODEL_SELECTION,
-    INFO,
-    FLAGS
-}
-
 class MainActivity : ComponentActivity() {
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val isModuleLoadedState = mutableStateOf(false)
     private val selectedModelIdState = mutableStateOf(SingSettings.DEFAULT_MODEL_ID)
-    private val currentScreenState = mutableStateOf(AppScreen.MAIN)
+    private val currentTabState = mutableStateOf(AppTab.HOME)
+    private val subPageState = mutableStateOf<AppSubPage?>(null)
+    private val tabOriginState = mutableStateOf<AppTab?>(null)
     private val openedFromMusicState = mutableStateOf(false)
     private val preserveSideState = mutableStateOf(false)
     private val twoWaySliderState = mutableStateOf(false)
@@ -80,6 +82,7 @@ class MainActivity : ComponentActivity() {
     private val enablePitchShiftingState = mutableStateOf(false)
     private val preserveVocalFormantsState = mutableStateOf(false)
     private val pitchShiftEcoModeState = mutableStateOf(false)
+    private val pitchSingleRowModeState = mutableStateOf(false)
     private val useLatinNotationState = mutableStateOf(false)
     private val forceSongEligibilityState = mutableStateOf(false)
     private val blurUnfocusedLyricsState = mutableStateOf(true)
@@ -112,6 +115,7 @@ class MainActivity : ComponentActivity() {
         enablePitchShiftingState.value = SingSettings.enablePitchShifting
         preserveVocalFormantsState.value = SingSettings.preserveVocalFormants
         pitchShiftEcoModeState.value = SingSettings.pitchShiftEcoMode
+        pitchSingleRowModeState.value = SingSettings.getPitchSingleRowMode(this)
         useLatinNotationState.value = SingSettings.useLatinNotation
         forceSongEligibilityState.value = SingSettings.forceSongEligibility
         blurUnfocusedLyricsState.value = SingSettings.blurUnfocusedLyrics
@@ -197,7 +201,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val isModuleLoaded by isModuleLoadedState
             val selectedModelId by selectedModelIdState
-            val currentScreen by currentScreenState
+            val currentTab by currentTabState
+            val subPage by subPageState
+            val tabOrigin by tabOriginState
             val openedFromMusic by openedFromMusicState
             val preserveSide by preserveSideState
             val twoWaySlider by twoWaySliderState
@@ -206,6 +212,7 @@ class MainActivity : ComponentActivity() {
             val enablePitchShifting by enablePitchShiftingState
             val preserveVocalFormants by preserveVocalFormantsState
             val pitchShiftEcoMode by pitchShiftEcoModeState
+            val pitchSingleRowMode by pitchSingleRowModeState
             val useLatinNotation by useLatinNotationState
             val forceSongEligibility by forceSongEligibilityState
             val blurUnfocusedLyrics by blurUnfocusedLyricsState
@@ -222,35 +229,39 @@ class MainActivity : ComponentActivity() {
             val moduleVersion by moduleVersionState
             val xposedManagerInfo by xposedManagerInfoState
 
-            var scrollToSelectedOnOpen by remember { mutableStateOf(false) }
             var backProgress by remember { mutableFloatStateOf(0f) }
             var isPredictiveBackActive by remember { mutableStateOf(false) }
             var closedViaPredictiveBack by remember { mutableStateOf(false) }
-            val mainScreenScale = remember { Animatable(1f) }
-            val mainScreenAlpha = remember { Animatable(1f) }
-            val coroutineScope = rememberCoroutineScope()
+            val tabContentScale = remember { Animatable(1f) }
+            val tabContentAlpha = remember { Animatable(1f) }
 
-            LaunchedEffect(currentScreen) {
-                if (currentScreen != AppScreen.MAIN) {
+            val isOverlayVisible = subPage != null
+            // Keep the page on screen while the close animation runs, otherwise
+            // the exit slide has nothing to move out and closing looks instant.
+            var lastSubPage by remember { mutableStateOf(subPage) }
+            if (subPage != null && lastSubPage != subPage) lastSubPage = subPage
+
+            LaunchedEffect(isOverlayVisible) {
+                if (isOverlayVisible) {
                     backProgress = 0f
                     isPredictiveBackActive = false
                     closedViaPredictiveBack = false
-                    launch { mainScreenScale.animateTo(0.92f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
-                    launch { mainScreenAlpha.animateTo(0.7f, tween(durationMillis = 240, easing = FastOutSlowInEasing)) }
+                    launch { tabContentScale.animateTo(0.92f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
+                    launch { tabContentAlpha.animateTo(0.7f, tween(durationMillis = 240, easing = FastOutSlowInEasing)) }
                 } else {
                     if (!closedViaPredictiveBack) {
-                        launch { mainScreenScale.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
-                        launch { mainScreenAlpha.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing)) }
+                        launch { tabContentScale.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
+                        launch { tabContentAlpha.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing)) }
                     } else {
-                        mainScreenScale.snapTo(1f)
-                        mainScreenAlpha.snapTo(1f)
+                        tabContentScale.snapTo(1f)
+                        tabContentAlpha.snapTo(1f)
                         closedViaPredictiveBack = false
                     }
                 }
             }
 
             AppleMusicSingTheme(dynamicColor = materialYou) {
-                if (currentScreen != AppScreen.MAIN) {
+                if (isOverlayVisible) {
                     PredictiveBackHandler(enabled = true) { progressFlow: Flow<BackEventCompat> ->
                         var receivedProgress = false
                         try {
@@ -266,15 +277,15 @@ class MainActivity : ComponentActivity() {
                                     anim.animateTo(1f, animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)) {
                                         backProgress = value
                                     }
-                                    mainScreenScale.snapTo(1f)
-                                    mainScreenAlpha.snapTo(1f)
-                                    currentScreenState.value = AppScreen.MAIN
+                                    tabContentScale.snapTo(1f)
+                                    tabContentAlpha.snapTo(1f)
+                                    subPageState.value = null
                                     isPredictiveBackActive = false
                                     // Keep backProgress at 1f so unmounting frame does not jump back to center
                                 }
                             } else {
                                 closedViaPredictiveBack = false
-                                currentScreenState.value = AppScreen.MAIN
+                                subPageState.value = null
                             }
                         } catch (e: CancellationException) {
                             withContext(NonCancellable) {
@@ -289,178 +300,328 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    val activeModelInfo = ModelLoader.findCatalogModel(selectedModelId)
-                    val canPreserveSide = activeModelInfo?.keepsBackingVocals != true
+                // A tab that was opened from another tab, or the whole app when it
+                // was opened by the Apple Music gesture, still has a back target.
+                BackHandler(enabled = !isOverlayVisible && (tabOrigin != null || openedFromMusic)) {
+                    val origin = tabOrigin
+                    if (origin != null) {
+                        tabOriginState.value = null
+                        currentTabState.value = origin
+                    } else {
+                        finish()
+                    }
+                }
 
-                    MainScreen(
-                        isModuleLoaded = isModuleLoaded,
-                        isModuleVersionMismatch = isModuleVersionMismatch,
-                        appVersion = appVersion,
-                        moduleVersion = moduleVersion,
-                        xposedManagerInfo = xposedManagerInfo,
-                        preserveSide = preserveSide,
-                        canPreserveSide = canPreserveSide,
-                        twoWaySlider = twoWaySlider,
-                        allowZeroFloor = allowZeroFloor,
-                        smoothVocalRamp = smoothVocalRamp,
-                        enablePitchShifting = enablePitchShifting,
-                        preserveVocalFormants = preserveVocalFormants,
-                        pitchShiftEcoMode = pitchShiftEcoMode,
-                        useLatinNotation = useLatinNotation,
-                        forceSongEligibility = forceSongEligibility,
-                        blurUnfocusedLyrics = blurUnfocusedLyrics,
-                        centerGroupLyrics = centerGroupLyrics,
-                        englishTranslationFallback = englishTranslationFallback,
-                        ecoMode = ecoMode,
-                        mnnLowPrecision = mnnLowPrecision,
-                        hardwareTarget = hardwareTarget,
-                        selectedModelId = selectedModelId,
-                        threadCount = threadCount,
-                        benchmarkState = currentBenchmarkState,
-                        activeProvider = if (currentBenchmarkState.result?.provider?.isNotBlank() == true) currentBenchmarkState.result!!.provider else SingSettings.activeProvider,
-                        openedFromMusic = openedFromMusic,
-                        onPreserveSideChange = { isChecked ->
-                            preserveSideState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PRESERVE_SIDE, isChecked)
+                Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+                    // Read the catalog version so a background catalog update
+                    // recomposes the pages that show model information.
+                    val catalogVersion = ModelLoader.catalogVersion
+                    val activeModelInfo = remember(catalogVersion, selectedModelId) {
+                        currentModelInfo(selectedModelId)
+                    }
+                    val canPreserveSide = activeModelInfo?.keepsBackingVocals != true
+                    val isOnnxModel = activeModelInfo?.engine?.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) == true
+                    val isViNNetModel = activeModelInfo?.isViNNet == true ||
+                        SingSettings.sanitizeModelId(selectedModelId).startsWith("apple_sing")
+                    val activeProvider = if (currentBenchmarkState.result?.provider?.isNotBlank() == true) {
+                        currentBenchmarkState.result!!.provider
+                    } else {
+                        SingSettings.activeProvider
+                    }
+                    val isBenchmarkEnabled = !currentBenchmarkState.isRunning &&
+                        selectedModelId.isNotEmpty() && activeModelInfo != null
+
+                    LaunchedEffect(isOnnxModel, isViNNetModel, hardwareTarget) {
+                        if (isViNNetModel) {
+                            if (hardwareTarget != SingSettings.TARGET_CPU) {
+                                hardwareTargetState.value = SingSettings.TARGET_CPU
+                                SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_CPU)
+                                SingSettings.broadcastSettings(this@MainActivity)
+                            }
+                        } else if (isOnnxModel &&
+                            hardwareTarget != SingSettings.TARGET_NPU &&
+                            hardwareTarget != SingSettings.TARGET_GPU &&
+                            hardwareTarget != SingSettings.TARGET_CPU
+                        ) {
+                            hardwareTargetState.value = SingSettings.TARGET_NPU
+                            SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_NPU)
                             SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onTwoWaySliderChange = { isChecked ->
-                            twoWaySliderState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_TWO_WAY_SLIDER, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onAllowZeroFloorChange = { isChecked ->
-                            allowZeroFloorState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ALLOW_ZERO_FLOOR, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onSmoothVocalRampChange = { isChecked ->
-                            smoothVocalRampState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_SMOOTH_VOCAL_RAMP, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onEnablePitchShiftingChange = { isChecked ->
-                            enablePitchShiftingState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ENABLE_PITCH_SHIFTING, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onPreserveVocalFormantsChange = { isChecked ->
-                            preserveVocalFormantsState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PRESERVE_VOCAL_FORMANTS, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onPitchShiftEcoModeChange = { isChecked ->
-                            pitchShiftEcoModeState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PITCH_SHIFT_ECO_MODE, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onUseLatinNotationChange = { isChecked ->
-                            useLatinNotationState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_USE_LATIN_NOTATION, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onForceSongEligibilityChange = { isChecked ->
-                            forceSongEligibilityState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_FORCE_SONG_ELIGIBILITY, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onBlurUnfocusedLyricsChange = { isChecked ->
-                            blurUnfocusedLyricsState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_BLUR_UNFOCUSED_LYRICS, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onCenterGroupLyricsChange = { isChecked ->
-                            centerGroupLyricsState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_CENTER_GROUP_LYRICS, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onEnglishTranslationFallbackChange = { isChecked ->
-                            englishTranslationFallbackState.value = isChecked
-                            SingSettings.saveLocal(
-                                this@MainActivity,
-                                SingSettings.KEY_ENGLISH_TRANSLATION_FALLBACK,
-                                isChecked
-                            )
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onEcoModeChange = { isChecked ->
-                            ecoModeState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ECO_MODE, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onMnnLowPrecisionChange = { isChecked ->
-                            mnnLowPrecisionState.value = isChecked
-                            SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_MNN_LOW_PRECISION, isChecked)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onHardwareTargetChange = { target ->
-                            hardwareTargetState.value = target
-                            SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, target)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onThreadCountChange = { threads ->
-                            threadCountState.intValue = threads
-                            SingSettings.saveLocalInt(this@MainActivity, SingSettings.KEY_THREAD_COUNT, threads)
-                            SingSettings.broadcastSettings(this@MainActivity)
-                        },
-                        onNavigateToModelSelection = { scrollToSelected ->
-                            scrollToSelectedOnOpen = scrollToSelected
-                            backProgress = 0f
-                            isPredictiveBackActive = false
-                            closedViaPredictiveBack = false
-                            currentScreenState.value = AppScreen.MODEL_SELECTION
-                        },
-                        onNavigateToInfo = {
-                            backProgress = 0f
-                            isPredictiveBackActive = false
-                            closedViaPredictiveBack = false
-                            currentScreenState.value = AppScreen.INFO
-                        },
-                        onOpenFlags = {
-                            backProgress = 0f
-                            isPredictiveBackActive = false
-                            closedViaPredictiveBack = false
-                            currentScreenState.value = AppScreen.FLAGS
-                        },
-                        onBackFromMusic = {
+                        }
+                    }
+
+                    val tabShowBack = tabOrigin != null || openedFromMusic
+                    val onTabBack: () -> Unit = {
+                        val origin = tabOrigin
+                        if (origin != null) {
+                            tabOriginState.value = null
+                            currentTabState.value = origin
+                        } else {
                             finish()
-                        },
-                        onRunBenchmark = {
-                            if (selectedModelId.isEmpty()) return@MainScreen
-                            benchmarkState.value = benchmarkState.value.copy(isRunning = true)
-                            val currentThreads = threadCount
-                            val currentTarget = hardwareTarget
-                            val currentModelId = selectedModelId
-                            bgExecutor.execute {
-                                runBenchmark(currentThreads, currentTarget, currentModelId) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
-                                    runOnUiThread {
-                                        benchmarkState.value = BenchmarkUiState(
-                                            isRunning = false,
-                                            result = BenchmarkResult(
-                                                rtf = rtf,
-                                                totalMs = totalMs,
-                                                stftMs = stftMs,
-                                                nnMs = nnMs,
-                                                istftMs = istftMs,
-                                                threadCount = currentThreads,
-                                                provider = provider,
-                                                modelId = currentModelId,
-                                                audioFramesPerRun = audioFrames
-                                            )
-                                        )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = if (isPredictiveBackActive) (0.92f + backProgress * 0.08f) else tabContentScale.value
+                                val a = if (isPredictiveBackActive) (0.7f + backProgress * 0.3f) else tabContentAlpha.value
+                                scaleX = s
+                                scaleY = s
+                                alpha = a
+                            }
+                    ) {
+                        AnimatedContent(
+                            targetState = currentTab,
+                            modifier = Modifier.fillMaxSize(),
+                            label = "tab",
+                            transitionSpec = {
+                                val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                                (
+                                    slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                                    ) { width -> direction * width / 6 } +
+                                        fadeIn(animationSpec = tween(durationMillis = 180))
+                                    ) togetherWith (
+                                    slideOutHorizontally(
+                                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                                    ) { width -> -direction * width / 6 } +
+                                        fadeOut(animationSpec = tween(durationMillis = 140))
+                                    )
+                            }
+                        ) { tab ->
+                        when (tab) {
+                            AppTab.HOME -> HomeScreen(
+                                isModuleLoaded = isModuleLoaded,
+                                isModuleVersionMismatch = isModuleVersionMismatch,
+                                appVersion = appVersion,
+                                moduleVersion = moduleVersion,
+                                xposedManagerInfo = xposedManagerInfo,
+                                selectedModelId = selectedModelId,
+                                threadCount = threadCount,
+                                openedFromMusic = openedFromMusic,
+                                onOpenModels = {
+                                    if (currentTabState.value != AppTab.MODELS) {
+                                        tabOriginState.value = currentTabState.value
+                                    }
+                                    currentTabState.value = AppTab.MODELS
+                                },
+                                onOpenBenchmark = { subPageState.value = AppSubPage.PIPELINE },
+                                isBenchmarkEnabled = isBenchmarkEnabled,
+                                onOpenLyrics = { subPageState.value = AppSubPage.LYRICS },
+                                onBackFromMusic = { finish() }
+                            )
+                            AppTab.MODELS -> ModelSelectionScreen(
+                                selectedModelId = selectedModelId,
+                                onModelSelect = { modelId -> selectModel(modelId) },
+                                showBack = tabShowBack,
+                                onBack = onTabBack
+                            )
+                            AppTab.SETTINGS -> SettingsScreen(
+                                showBack = tabShowBack,
+                                onBack = onTabBack,
+                                onOpenSubPage = { page -> subPageState.value = page }
+                            )
+                            AppTab.INFO -> InfoScreen(
+                                materialYou = materialYou,
+                                onToggleMaterialYou = { enabled ->
+                                    materialYouState.value = enabled
+                                    SingSettings.setMaterialYou(this@MainActivity, enabled)
+                                },
+                                onVersionClick = { showWhatsNewState.value = true },
+                                onOpenFlags = { subPageState.value = AppSubPage.FLAGS },
+                                showBack = tabShowBack,
+                                onBack = onTabBack
+                            )
+                        }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isOverlayVisible,
+                        enter = slideInHorizontally(
+                            initialOffsetX = { fullWidth -> fullWidth },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+                        exit = if (closedViaPredictiveBack || isPredictiveBackActive) {
+                            ExitTransition.None
+                        } else {
+                            slideOutHorizontally(
+                                targetOffsetX = { fullWidth -> fullWidth },
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                            ) + fadeOut(animationSpec = tween(durationMillis = 200))
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (isPredictiveBackActive || backProgress > 0.001f) {
+                                        val s = 1f - backProgress * 0.10f
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = backProgress * size.width
+                                        alpha = (1f - backProgress * 0.15f).coerceIn(0f, 1f)
+                                        clip = true
+                                        shape = RoundedCornerShape((backProgress * 28).dp)
+                                        shadowElevation = (backProgress * 16).dp.toPx()
                                     }
                                 }
+                        ) {
+                            val closeOverlay: () -> Unit = {
+                                closedViaPredictiveBack = false
+                                subPageState.value = null
                             }
-                        },
-                        modifier = Modifier.graphicsLayer {
-                            val s = if (isPredictiveBackActive) (0.92f + backProgress * 0.08f) else mainScreenScale.value
-                            val a = if (isPredictiveBackActive) (0.7f + backProgress * 0.3f) else mainScreenAlpha.value
-                            scaleX = s
-                            scaleY = s
-                            alpha = a
+                            when (lastSubPage) {
+                                AppSubPage.SING_SETTINGS,
+                                AppSubPage.PITCH_SHIFTING,
+                                AppSubPage.LYRICS,
+                                AppSubPage.PERFORMANCE,
+                                AppSubPage.PIPELINE -> SettingsCategoryScreen(
+                                    subPage = lastSubPage ?: AppSubPage.SING_SETTINGS,
+                                    preserveSide = preserveSide,
+                                    canPreserveSide = canPreserveSide,
+                                    twoWaySlider = twoWaySlider,
+                                    allowZeroFloor = allowZeroFloor,
+                                    smoothVocalRamp = smoothVocalRamp,
+                                    enablePitchShifting = enablePitchShifting,
+                                    preserveVocalFormants = preserveVocalFormants,
+                                    pitchShiftEcoMode = pitchShiftEcoMode,
+                                    useLatinNotation = useLatinNotation,
+                                    pitchSingleRowMode = pitchSingleRowMode,
+                                    forceSongEligibility = forceSongEligibility,
+                                    blurUnfocusedLyrics = blurUnfocusedLyrics,
+                                    centerGroupLyrics = centerGroupLyrics,
+                                    englishTranslationFallback = englishTranslationFallback,
+                                    ecoMode = ecoMode,
+                                    mnnLowPrecision = mnnLowPrecision,
+                                    hardwareTarget = hardwareTarget,
+                                    threadCount = threadCount,
+                                    benchmarkState = currentBenchmarkState,
+                                    isBenchmarkEnabled = isBenchmarkEnabled,
+                                    currentModel = activeModelInfo,
+                                    isOnnxModel = isOnnxModel,
+                                    isViNNetModel = isViNNetModel,
+                                    activeProvider = activeProvider,
+                                    onPreserveSideChange = { isChecked ->
+                                        preserveSideState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PRESERVE_SIDE, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onTwoWaySliderChange = { isChecked ->
+                                        twoWaySliderState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_TWO_WAY_SLIDER, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onAllowZeroFloorChange = { isChecked ->
+                                        allowZeroFloorState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ALLOW_ZERO_FLOOR, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onSmoothVocalRampChange = { isChecked ->
+                                        smoothVocalRampState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_SMOOTH_VOCAL_RAMP, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onEnablePitchShiftingChange = { isChecked ->
+                                        enablePitchShiftingState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ENABLE_PITCH_SHIFTING, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onPreserveVocalFormantsChange = { isChecked ->
+                                        preserveVocalFormantsState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PRESERVE_VOCAL_FORMANTS, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onPitchShiftEcoModeChange = { isChecked ->
+                                        pitchShiftEcoModeState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_PITCH_SHIFT_ECO_MODE, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onUseLatinNotationChange = { isChecked ->
+                                        useLatinNotationState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_USE_LATIN_NOTATION, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onPitchSingleRowModeChange = { isChecked ->
+                                        pitchSingleRowModeState.value = isChecked
+                                        SingSettings.setPitchSingleRowMode(this@MainActivity, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onForceSongEligibilityChange = { isChecked ->
+                                        forceSongEligibilityState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_FORCE_SONG_ELIGIBILITY, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onBlurUnfocusedLyricsChange = { isChecked ->
+                                        blurUnfocusedLyricsState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_BLUR_UNFOCUSED_LYRICS, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onCenterGroupLyricsChange = { isChecked ->
+                                        centerGroupLyricsState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_CENTER_GROUP_LYRICS, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onEnglishTranslationFallbackChange = { isChecked ->
+                                        englishTranslationFallbackState.value = isChecked
+                                        SingSettings.saveLocal(
+                                            this@MainActivity,
+                                            SingSettings.KEY_ENGLISH_TRANSLATION_FALLBACK,
+                                            isChecked
+                                        )
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onEcoModeChange = { isChecked ->
+                                        ecoModeState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ECO_MODE, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onMnnLowPrecisionChange = { isChecked ->
+                                        mnnLowPrecisionState.value = isChecked
+                                        SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_MNN_LOW_PRECISION, isChecked)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onHardwareTargetChange = { target ->
+                                        hardwareTargetState.value = target
+                                        SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, target)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onThreadCountChange = { threads ->
+                                        threadCountState.intValue = threads
+                                        SingSettings.saveLocalInt(this@MainActivity, SingSettings.KEY_THREAD_COUNT, threads)
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onRunBenchmark = { runBenchmarkForSelection() },
+                                    onBack = closeOverlay
+                                )
+                                AppSubPage.FLAGS -> FlagsScreen(onBack = closeOverlay)
+                                null -> Unit
+                            }
                         }
-                    )
+                    }
+
+                    AnimatedVisibility(
+                        visible = !isOverlayVisible,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        enter = slideInVertically(
+                            initialOffsetY = { fullHeight -> fullHeight },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(durationMillis = 160)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { fullHeight -> fullHeight },
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(durationMillis = 140))
+                    ) {
+                        BottomTabBar(
+                            selectedTab = currentTab,
+                            onTabSelected = { tab ->
+                                tabOriginState.value = null
+                                subPageState.value = null
+                                currentTabState.value = tab
+                            }
+                        )
+                    }
 
                     if (showRuntimeDownloadDialogState.value) {
                         AlertDialog(
@@ -474,160 +635,6 @@ class MainActivity : ComponentActivity() {
                             },
                             confirmButton = {}
                         )
-                    }
-
-                    AnimatedVisibility(
-                        visible = (currentScreen == AppScreen.MODEL_SELECTION),
-                        enter = slideInHorizontally(
-                            initialOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
-                        exit = if (closedViaPredictiveBack || isPredictiveBackActive) {
-                            ExitTransition.None
-                        } else {
-                            slideOutHorizontally(
-                                targetOffsetX = { fullWidth -> fullWidth },
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-                            ) + fadeOut(animationSpec = tween(durationMillis = 200))
-                        }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    if (isPredictiveBackActive || backProgress > 0.001f) {
-                                        val s = 1f - backProgress * 0.10f
-                                        scaleX = s
-                                        scaleY = s
-                                        translationX = backProgress * size.width
-                                        alpha = (1f - backProgress * 0.15f).coerceIn(0f, 1f)
-                                        clip = true
-                                        shape = RoundedCornerShape((backProgress * 28).dp)
-                                        shadowElevation = (backProgress * 16).dp.toPx()
-                                    }
-                                }
-                        ) {
-                            ModelSelectionScreen(
-                                selectedModelId = selectedModelId,
-                                scrollToSelected = scrollToSelectedOnOpen,
-                                onModelSelect = { modelId ->
-                                    selectedModelIdState.value = modelId
-                                    SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_SELECTED_MODEL, modelId)
-                                    val info = ModelLoader.findCatalogModel(modelId)
-                                    if (info?.isViNNet == true || modelId.startsWith("apple_sing")) {
-                                        hardwareTargetState.value = SingSettings.TARGET_CPU
-                                        SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_CPU)
-                                    } else if (info?.engine?.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) == true) {
-                                        if (hardwareTargetState.value != SingSettings.TARGET_NPU &&
-                                            hardwareTargetState.value != SingSettings.TARGET_GPU &&
-                                            hardwareTargetState.value != SingSettings.TARGET_CPU
-                                        ) {
-                                            hardwareTargetState.value = SingSettings.TARGET_NPU
-                                            SingSettings.saveLocalString(this@MainActivity, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_NPU)
-                                        }
-                                    }
-                                    SingSettings.broadcastSettings(this@MainActivity)
-                                },
-                                onBack = {
-                                    closedViaPredictiveBack = false
-                                    currentScreenState.value = AppScreen.MAIN
-                                }
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = (currentScreen == AppScreen.INFO),
-                        enter = slideInHorizontally(
-                            initialOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
-                        exit = if (closedViaPredictiveBack || isPredictiveBackActive) {
-                            ExitTransition.None
-                        } else {
-                            slideOutHorizontally(
-                                targetOffsetX = { fullWidth -> fullWidth },
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-                            ) + fadeOut(animationSpec = tween(durationMillis = 200))
-                        }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    if (isPredictiveBackActive || backProgress > 0.001f) {
-                                        val s = 1f - backProgress * 0.10f
-                                        scaleX = s
-                                        scaleY = s
-                                        translationX = backProgress * size.width
-                                        alpha = (1f - backProgress * 0.15f).coerceIn(0f, 1f)
-                                        clip = true
-                                        shape = RoundedCornerShape((backProgress * 28).dp)
-                                        shadowElevation = (backProgress * 16).dp.toPx()
-                                    }
-                                }
-                        ) {
-                            InfoScreen(
-                                materialYou = materialYou,
-                                onToggleMaterialYou = { enabled ->
-                                    materialYouState.value = enabled
-                                    SingSettings.setMaterialYou(this@MainActivity, enabled)
-                                },
-                                onVersionClick = {
-                                    showWhatsNewState.value = true
-                                },
-                                onOpenFlags = {
-                                    backProgress = 0f
-                                    isPredictiveBackActive = false
-                                    closedViaPredictiveBack = false
-                                    currentScreenState.value = AppScreen.FLAGS
-                                },
-                                onBack = {
-                                    closedViaPredictiveBack = false
-                                    currentScreenState.value = AppScreen.MAIN
-                                }
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = (currentScreen == AppScreen.FLAGS),
-                        enter = slideInHorizontally(
-                            initialOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
-                        exit = if (closedViaPredictiveBack || isPredictiveBackActive) {
-                            ExitTransition.None
-                        } else {
-                            slideOutHorizontally(
-                                targetOffsetX = { fullWidth -> fullWidth },
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-                            ) + fadeOut(animationSpec = tween(durationMillis = 200))
-                        }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    if (isPredictiveBackActive || backProgress > 0.001f) {
-                                        val s = 1f - backProgress * 0.10f
-                                        scaleX = s
-                                        scaleY = s
-                                        translationX = backProgress * size.width
-                                        alpha = (1f - backProgress * 0.15f).coerceIn(0f, 1f)
-                                        clip = true
-                                        shape = RoundedCornerShape((backProgress * 28).dp)
-                                        shadowElevation = (backProgress * 16).dp.toPx()
-                                    }
-                                }
-                        ) {
-                            FlagsScreen(
-                                onBack = {
-                                    closedViaPredictiveBack = false
-                                    currentScreenState.value = AppScreen.MAIN
-                                }
-                            )
-                        }
                     }
                 }
 
@@ -658,6 +665,57 @@ class MainActivity : ComponentActivity() {
                             onSecondaryAction = deferUpdate
                         )
                     }
+                }
+            }
+        }
+    }
+
+    private fun currentModelInfo(modelId: String): ModelLoader.ModelInfo? =
+        if (modelId.isEmpty()) null else ModelLoader.findCatalogModel(modelId)
+
+    /** Applies the hardware-target rules that belong to the selected model. */
+    private fun selectModel(modelId: String) {
+        selectedModelIdState.value = modelId
+        SingSettings.saveLocalString(this, SingSettings.KEY_SELECTED_MODEL, modelId)
+        val info = ModelLoader.findCatalogModel(modelId)
+        if (info?.isViNNet == true || modelId.startsWith("apple_sing")) {
+            hardwareTargetState.value = SingSettings.TARGET_CPU
+            SingSettings.saveLocalString(this, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_CPU)
+        } else if (info?.engine?.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) == true) {
+            if (hardwareTargetState.value != SingSettings.TARGET_NPU &&
+                hardwareTargetState.value != SingSettings.TARGET_GPU &&
+                hardwareTargetState.value != SingSettings.TARGET_CPU
+            ) {
+                hardwareTargetState.value = SingSettings.TARGET_NPU
+                SingSettings.saveLocalString(this, SingSettings.KEY_HARDWARE_TARGET, SingSettings.TARGET_NPU)
+            }
+        }
+        SingSettings.broadcastSettings(this)
+    }
+
+    private fun runBenchmarkForSelection() {
+        val modelId = selectedModelIdState.value
+        if (modelId.isEmpty()) return
+        benchmarkState.value = benchmarkState.value.copy(isRunning = true)
+        val currentThreads = threadCountState.intValue
+        val currentTarget = hardwareTargetState.value
+        bgExecutor.execute {
+            runBenchmark(currentThreads, currentTarget, modelId) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
+                runOnUiThread {
+                    benchmarkState.value = BenchmarkUiState(
+                        isRunning = false,
+                        result = BenchmarkResult(
+                            rtf = rtf,
+                            totalMs = totalMs,
+                            stftMs = stftMs,
+                            nnMs = nnMs,
+                            istftMs = istftMs,
+                            threadCount = currentThreads,
+                            provider = provider,
+                            modelId = modelId,
+                            audioFramesPerRun = audioFrames
+                        )
+                    )
                 }
             }
         }
@@ -733,9 +791,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleScreenIntent(intent: Intent?) {
         if (intent == null) return
-        val screen = intent.getStringExtra("open_screen")
-        if (screen == "model_selection") {
-            currentScreenState.value = AppScreen.MODEL_SELECTION
+        when (intent.getStringExtra("open_screen")) {
+            "model_selection" -> {
+                if (currentTabState.value != AppTab.MODELS) {
+                    tabOriginState.value = currentTabState.value
+                }
+                subPageState.value = null
+                currentTabState.value = AppTab.MODELS
+            }
         }
     }
 

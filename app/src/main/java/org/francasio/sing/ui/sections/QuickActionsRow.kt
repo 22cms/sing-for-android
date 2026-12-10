@@ -1,6 +1,12 @@
 package org.francasio.sing.ui.sections
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,25 +24,26 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.*
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun QuickActionsRow(
     isBenchmarkEnabled: Boolean,
-    onNavigateToModelSelection: (scrollToSelected: Boolean) -> Unit,
+    onOpenLyrics: () -> Unit,
     onRunBenchmark: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -82,7 +89,7 @@ fun QuickActionsRow(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_music_app_icon),
+                            painter = SingIcons.musicAppIcon,
                             contentDescription = null,
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp)
@@ -115,12 +122,12 @@ fun QuickActionsRow(
             }
         )
 
-        // Model Selection action
+        // Lyrics settings action
         customItem(
             buttonGroupContent = {
                 val interactionSource = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { onNavigateToModelSelection(false) },
+                    onClick = { onOpenLyrics() },
                     modifier = Modifier
                         .animateWidth(interactionSource)
                         .weight(1f)
@@ -137,14 +144,14 @@ fun QuickActionsRow(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_ai_models),
+                            painter = SingIcons.lyricsBlur,
                             contentDescription = null,
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = stringResource(id = R.string.action_select_model),
+                            text = stringResource(id = R.string.title_lyrics),
                             color = TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -156,9 +163,9 @@ fun QuickActionsRow(
             },
             menuContent = { menuState ->
                 DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.action_select_model)) },
+                    text = { Text(stringResource(id = R.string.title_lyrics)) },
                     onClick = {
-                        onNavigateToModelSelection(false)
+                        onOpenLyrics()
                         menuState.dismiss()
                     }
                 )
@@ -190,7 +197,7 @@ fun QuickActionsRow(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_speedometer_70),
+                            painter = SingIcons.speedometer70,
                             contentDescription = null,
                             tint = if (isBenchmarkEnabled) TextPrimary else TextPrimary.copy(alpha = 0.35f),
                             modifier = Modifier.size(18.dp)
@@ -221,3 +228,23 @@ fun QuickActionsRow(
     }
 }
 
+/**
+ * Grows a quick action while a finger is on it, with an elastic spring, then
+ * lets it settle back on release.
+ */
+@Composable
+private fun Modifier.animateWidth(interactionSource: InteractionSource): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val growth by animateFloatAsState(
+        targetValue = if (pressed) 1.07f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "quickActionGrow"
+    )
+    return this.graphicsLayer {
+        scaleX = growth
+        scaleY = growth
+    }
+}

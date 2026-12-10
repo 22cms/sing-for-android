@@ -1,42 +1,33 @@
 package org.francasio.sing.ui.sections
 
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import org.francasio.sing.R
+import androidx.compose.ui.unit.Dp
 import org.francasio.sing.ui.components.CollapsingTopBarDefaults
 import org.francasio.sing.ui.components.ExpressiveCollapsingTopBar
 import org.francasio.sing.ui.components.NavigationIcon
-import org.francasio.sing.ui.components.TopBarActionButton
 
+/**
+ * The Sing for Android title bar used by every page.
+ *
+ * [navigationIcon] decides what sits in the leading slot: the branded icon that
+ * morphs into a back arrow, a plain back arrow, or nothing at all. Tab pages pass
+ * [NavigationIcon.None] when there is nowhere to go back to, and the title then
+ * starts at the same inset as a page without a leading control.
+ */
 @Composable
-fun BoxScope.MainTopBar(
+fun BoxScope.SingTopBar(
     progress: Float,
-    openedFromMusic: Boolean,
-    onBackFromMusic: () -> Unit,
-    onNavigateToInfo: () -> Unit
+    title: String,
+    navigationIcon: NavigationIcon,
+    subtitle: String? = null,
+    maxContentWidth: Dp? = CollapsingTopBarDefaults.DefaultMaxContentWidth
 ) {
     ExpressiveCollapsingTopBar(
         progress = progress,
-        title = stringResource(id = R.string.app_name),
-        maxContentWidth = CollapsingTopBarDefaults.DefaultMaxContentWidth,
-        navigationIcon = if (openedFromMusic) {
-            NavigationIcon.Morphing(
-                icon = painterResource(id = R.drawable.ic_sing),
-                onBack = onBackFromMusic
-            )
-        } else {
-            NavigationIcon.Fading(painterResource(id = R.drawable.ic_sing))
-        },
-        trailingAction = {
-            TopBarActionButton(
-                icon = Icons.Outlined.Info,
-                contentDescription = stringResource(id = R.string.action_info),
-                onClick = onNavigateToInfo
-            )
-        }
+        title = title,
+        subtitle = subtitle,
+        maxContentWidth = maxContentWidth,
+        navigationIcon = navigationIcon
     )
 }

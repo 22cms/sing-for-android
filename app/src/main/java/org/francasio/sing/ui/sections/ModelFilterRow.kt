@@ -30,12 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.Accent2_900
 import org.francasio.sing.ui.theme.DividerDark
 import org.francasio.sing.ui.theme.LocalIsMaterialYou
@@ -54,6 +54,7 @@ fun ModelFilterRow(
     onStemFilterChange: (String?) -> Unit,
     backingRetentionOnly: Boolean,
     onBackingRetentionChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val isMaterialYou = LocalIsMaterialYou.current
@@ -82,6 +83,7 @@ fun ModelFilterRow(
             FilterChip(
                 selected = selectedFamilyFilter != null,
                 onClick = { isFamilyMenuExpanded = true },
+                enabled = enabled,
                 label = {
                     Text(
                         text = selectedFamilyFilter ?: stringResource(R.string.filter_family),
@@ -91,7 +93,7 @@ fun ModelFilterRow(
                 },
                 leadingIcon = {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_neural_network),
+                        painter = SingIcons.neuralNetwork,
                         contentDescription = null,
                         modifier = Modifier.size(FilterChipDefaults.IconSize)
                     )
@@ -168,6 +170,7 @@ fun ModelFilterRow(
             onClick = {
                 onStemFilterChange(if (selectedStemFilter == "vocal") null else "vocal")
             },
+            enabled = enabled,
             label = {
                 Text(
                     text = stringResource(R.string.filter_vocal),
@@ -177,7 +180,7 @@ fun ModelFilterRow(
             },
             leadingIcon = {
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_sing),
+                    painter = SingIcons.sing,
                     contentDescription = null,
                     modifier = Modifier.size(FilterChipDefaults.IconSize)
                 )
@@ -197,6 +200,7 @@ fun ModelFilterRow(
             onClick = {
                 onStemFilterChange(if (selectedStemFilter == "instrumental") null else "instrumental")
             },
+            enabled = enabled,
             label = {
                 Text(
                     text = stringResource(R.string.filter_instrumental),
@@ -206,7 +210,7 @@ fun ModelFilterRow(
             },
             leadingIcon = {
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_instrumental),
+                    painter = SingIcons.instrumental,
                     contentDescription = null,
                     modifier = Modifier.size(FilterChipDefaults.IconSize)
                 )
@@ -226,6 +230,7 @@ fun ModelFilterRow(
             onClick = {
                 onBackingRetentionChange(!backingRetentionOnly)
             },
+            enabled = enabled,
             label = {
                 Text(
                     text = stringResource(R.string.filter_backing_retention),
@@ -235,7 +240,7 @@ fun ModelFilterRow(
             },
             leadingIcon = {
                 Icon(
-                    painter = painterResource(id = R.drawable.ic_preserve_sides),
+                    painter = SingIcons.preserveSides,
                     contentDescription = null,
                     modifier = Modifier.size(FilterChipDefaults.IconSize)
                 )

@@ -121,7 +121,7 @@ fun rememberCollapsingTopBarLayout(
         ).size
     }
     return with(density) {
-        CollapsingTopBarLayout(width, titleSize.height.toDp(), subtitleSize?.height?.toDp() ?: 0.dp)
+        CollapsingTopBarLayout(titleWidth = width, titleHeight = titleSize.height.toDp(), subtitleHeight = subtitleSize?.height?.toDp() ?: 0.dp)
     }
 }
 
@@ -148,9 +148,11 @@ fun rememberCollapsingProgress(
             .collect { isScrolling ->
                 if (wasScrolling && !isScrolling) {
                     val value = scrollState.value
-                    val collapseRangeInt = collapseRangePx.toInt()
-                    if (value in 1 until collapseRangeInt) {
-                        val target = if (value >= collapseRangePx / 2f) collapseRangeInt else 0
+                    // The real range is the smaller of the collapse distance and
+                    // the space the page can actually scroll.
+                    val rangeInt = minOf(collapseRangePx, scrollState.maxValue.toFloat()).toInt()
+                    if (rangeInt > 0 && value in 1 until rangeInt) {
+                        val target = if (value >= rangeInt / 2f) rangeInt else 0
                         scrollState.animateScrollTo(target)
                     }
                 }
@@ -158,8 +160,13 @@ fun rememberCollapsingProgress(
             }
     }
 
-    return if (collapseRangePx > 0f) {
-        (scrollState.value.toFloat() / collapseRangePx).coerceIn(0f, 1f)
+    // When the page cannot scroll the full collapse distance, the end of the
+    // scroll counts as fully collapsed. A short page can then always hide the
+    // title bar, whatever its height.
+    val maxScrollPx = scrollState.maxValue.toFloat()
+    val effectiveRangePx = minOf(collapseRangePx, maxScrollPx)
+    return if (effectiveRangePx > 0f) {
+        (scrollState.value.toFloat() / effectiveRangePx).coerceIn(0f, 1f)
     } else 0f
 }
 

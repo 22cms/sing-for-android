@@ -2,6 +2,7 @@ package org.francasio.sing.ui.sections
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,17 +18,21 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
 import org.francasio.sing.ui.components.GroupedSection
+import org.francasio.sing.ui.components.expressiveRowShape
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.*
 import org.francasio.sing.util.ModelLoader
 
@@ -49,9 +54,49 @@ fun StatusCard(
 
     GroupedSection(title = null, modifier = modifier) {
         item {
+            // The module state is the main message of the home page, so the row
+            // takes the accent color, like the primary action of a page. A
+            // version mismatch tints the whole row yellow instead of blue.
+            val isLoaded = isModuleLoaded && !isModuleVersionMismatch
+            val isMismatch = isModuleVersionMismatch
+
+            val rowContainer = when {
+                isMismatch -> DefaultYellowError.copy(alpha = if (isDarkTheme) 0.22f else 0.38f)
+                isLoaded -> if (isMaterialYou) {
+                    if (isDarkTheme) {
+                        MaterialTheme.colorScheme.onPrimary.darken(0.5f)
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary.lighten(0.3f)
+                    }
+                } else {
+                    Primary.copy(alpha = if (isDarkTheme) 0.22f else 0.16f)
+                }
+                else -> Color.Transparent
+            }
+            val rowTitleColor = when {
+                isMismatch -> if (isDarkTheme) DefaultYellowError else Color(0xFF8A5A00)
+                isLoaded -> if (isMaterialYou) MaterialTheme.colorScheme.onPrimaryContainer else TextPrimary
+                else -> TextPrimary
+            }
+            val rowSubtitleColor = when {
+                isLoaded && isMaterialYou -> MaterialTheme.colorScheme.onSecondaryContainer
+                else -> TextSecondary
+            }
+            // The badge and its glyph never share a color, so the icon stays visible.
+            val badgeContainer = when {
+                isMismatch -> DefaultYellowError
+                isLoaded -> if (isMaterialYou) MaterialTheme.colorScheme.primaryContainer else Primary
+                else -> TextSecondary.copy(alpha = 0.15f)
+            }
+            val badgeIconColor = when {
+                isMismatch -> Color(0xFF3E2723)
+                isLoaded -> if (isMaterialYou) MaterialTheme.colorScheme.onPrimaryContainer else Color.White
+                else -> TextSecondary
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(rowContainer)
                     .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Row(
@@ -62,36 +107,14 @@ fun StatusCard(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isModuleVersionMismatch) {
-                                   if (isMaterialYou) DefaultYellowError else DefaultYellowError.copy(alpha = 0.2f)
-                                } else if (isModuleLoaded) {
-                                    if (isMaterialYou) {
-                                        if (isDarkTheme) Primary else MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        TextPrimary.copy(alpha = 0.15f)
-                                    }
-                                } else {
-                                    TextSecondary.copy(alpha = 0.15f)
-                                }
-                            ),
+                            .background(badgeContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            painter = if (isModuleVersionMismatch) painterResource(id = R.drawable.ic_warning_sign)
-                            else if (isModuleLoaded) painterResource(id = R.drawable.ic_checkmark_circle) else painterResource(id = R.drawable.ic_xmark_circle),
+                            painter = if (isModuleVersionMismatch) SingIcons.warningSign
+                            else if (isModuleLoaded) SingIcons.checkmarkCircle else SingIcons.xmarkCircle,
                             contentDescription = null,
-                            tint = if (isModuleVersionMismatch) {
-                                if (isMaterialYou) androidx.compose.ui.graphics.Color(0xFF3E2723) else DefaultYellowError
-                            } else if (isModuleLoaded) {
-                                if (isMaterialYou) {
-                                    if (isDarkTheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    TextPrimary
-                                }
-                            } else {
-                                TextSecondary
-                            },
+                            tint = badgeIconColor,
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -102,7 +125,7 @@ fun StatusCard(
                         Text(
                             text = stringResource(id = if (isModuleVersionMismatch) R.string.module_version_mismatch
                             else if (isModuleLoaded) R.string.status_loaded else R.string.status_not_loaded),
-                            color = TextPrimary,
+                            color = rowTitleColor,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -113,7 +136,7 @@ fun StatusCard(
                                 } else {
                                     xposedManagerInfo.ifEmpty { "Active Service" }
                                 },
-                                color = TextSecondary,
+                                color = rowSubtitleColor,
                                 fontSize = 12.5.sp
                             )
                         }
@@ -146,10 +169,16 @@ fun StatusCard(
                 else -> selectedModelId
             }
 
+            val interactionSource = remember { MutableInteractionSource() }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigateToModelSelection(true) }
+                    .expressiveRowShape(interactionSource)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple()
+                    ) { onNavigateToModelSelection(true) }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -161,7 +190,7 @@ fun StatusCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_neural_network),
+                        painter = SingIcons.neuralNetwork,
                         contentDescription = null,
                         tint = TextPrimary,
                         modifier = Modifier.size(22.dp)
@@ -198,3 +227,15 @@ fun StatusCard(
         }
     }
 }
+
+/** Darkens a color, like the accent card of xsigner-compose does. */
+private fun androidx.compose.ui.graphics.Color.darken(factor: Float): androidx.compose.ui.graphics.Color =
+    copy(red = red * (1f - factor), green = green * (1f - factor), blue = blue * (1f - factor))
+
+/** Lightens a color, like the accent card of xsigner-compose does. */
+private fun androidx.compose.ui.graphics.Color.lighten(factor: Float): androidx.compose.ui.graphics.Color =
+    copy(
+        red = red + ((1f - red) * factor),
+        green = green + ((1f - green) * factor),
+        blue = blue + ((1f - blue) * factor)
+    )

@@ -26,6 +26,7 @@ import org.francasio.sing.clock.MediaClockSyncHook
 import org.francasio.sing.hooks.AudioPipelineHooks
 import org.francasio.sing.hooks.LyricsHooks
 import org.francasio.sing.hooks.VocalControlHooks
+import org.francasio.sing.update.UpdatePopupInjector
 import org.francasio.sing.util.ReflectionUtils
 import java.io.File
 import java.io.FileOutputStream
@@ -74,6 +75,15 @@ class SingXposedEntry : XposedModule() {
         logInfo = ::logInfo,
         logError = ::logError
     )
+
+    private val updatePopupInjector by lazy {
+        UpdatePopupInjector(
+            mainHandler = mainHandler,
+            moduleApkPath = { resolvedModulePath },
+            logInfo = ::logInfo,
+            logError = ::logError
+        )
+    }
 
     private val vocalControlHooks by lazy {
         VocalControlHooks(
@@ -988,6 +998,11 @@ class SingXposedEntry : XposedModule() {
 
         val appContext = context.applicationContext ?: context
         hostAppContext = appContext
+        try {
+            updatePopupInjector.install(appContext)
+        } catch (t: Throwable) {
+            logError("Failed to install update popup injector", t)
+        }
         audioProcessorBridge.initializeWhenIdle(appContext, mainHandler)
     }
 

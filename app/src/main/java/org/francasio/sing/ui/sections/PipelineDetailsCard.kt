@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -21,14 +23,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +44,8 @@ import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.BenchmarkUiState
 import org.francasio.sing.ui.components.PipelineSpecRow
 import org.francasio.sing.ui.components.SectionHeader
+import org.francasio.sing.ui.icons.SingIcons
+import org.francasio.sing.ui.theme.BackgroundDark
 import org.francasio.sing.ui.theme.*
 import org.francasio.sing.util.DeviceHelper
 import org.francasio.sing.util.ModelLoader
@@ -66,13 +73,16 @@ fun PipelineDetailsCard(
     isViNNetModel: Boolean = currentModel?.isViNNet == true,
     activeProvider: String,
     onRunBenchmark: () -> Unit,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val isMaterialYou = LocalIsMaterialYou.current
     val context = LocalContext.current
 
     Column(modifier = modifier.fillMaxWidth()) {
-        SectionHeader(title = stringResource(id = R.string.title_engine_details))
+        if (showHeader) {
+            SectionHeader(title = stringResource(id = R.string.title_engine_details))
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -84,7 +94,7 @@ fun PipelineDetailsCard(
                 // Header
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_speedometer_70),
+                        painter = SingIcons.speedometer70,
                         contentDescription = null,
                         tint = TextPrimary,
                         modifier = Modifier.size(24.dp)
@@ -109,9 +119,20 @@ fun PipelineDetailsCard(
 
                 val btnTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
 
+                val benchmarkInteraction = remember { MutableInteractionSource() }
+                val isBenchmarkPressed by benchmarkInteraction.collectIsPressedAsState()
+                // Pill at rest, squircle while pressed or while disabled.
+                val benchmarkCorner by animateFloatAsState(
+                    targetValue = if (isBenchmarkPressed || !isBenchmarkEnabled) 8f else 24f,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    label = "benchmarkButtonShape"
+                )
+
                 Button(
                     onClick = onRunBenchmark,
                     enabled = isBenchmarkEnabled,
+                    interactionSource = benchmarkInteraction,
+                    shape = RoundedCornerShape(benchmarkCorner.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),

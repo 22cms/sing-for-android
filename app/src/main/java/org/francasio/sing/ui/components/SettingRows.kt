@@ -1,10 +1,8 @@
 package org.francasio.sing.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,13 +10,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -31,20 +31,50 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.*
+
+// Row metrics. The sizes follow the M3 Expressive list item tokens, the padding
+// is the previous in-app padding so the rows keep their roomier look.
+private val SettingRowContentPadding =
+    PaddingValues(start = 18.dp, top = 15.dp, end = 18.dp, bottom = 15.dp)
+private val SettingRowLeadingSpace = 18.dp   // match content padding for the custom rows
+private val SettingRowTopSpace = 15.dp
+private val SettingRowBetweenSpace = 12.dp   // space between icon and text
+private val SettingRowIconSize = 24.dp
+
+/**
+ * Rows sit inside a [GroupedCardItem], which already draws the rounded container.
+ * Square row shapes keep the card corners visible as they are, and the card clips
+ * the ripple, so nothing draws a second rounded corner over it.
+ */
+@Composable
+private fun flatListItemShapes() =
+    ListItemDefaults.shapes(
+        shape = RectangleShape,
+        selectedShape = RectangleShape,
+        pressedShape = RectangleShape,
+        focusedShape = RectangleShape,
+        hoveredShape = RectangleShape,
+        draggedShape = RectangleShape
+    )
+
+@Composable
+private fun transparentListItemColors() =
+    ListItemDefaults.colors().copy(containerColor = Color.Transparent)
 
 @Composable
 fun AppSwitch(
@@ -75,6 +105,7 @@ fun AppSwitch(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingSwitchRow(
     icon: Painter,
@@ -86,52 +117,53 @@ fun SettingSwitchRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val contentAlpha = if (enabled) 1f else 0.38f
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            tint = TextPrimary.copy(alpha = contentAlpha),
-            modifier = Modifier.size(24.dp)
-        )
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
+    ListItem(
+        // The row is the toggle target, so the switch itself stays a visual only.
+        modifier = modifier.toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onCheckedChange
+        ),
+        enabled = enabled,
+        leadingContent = {
+            Icon(
+                painter = icon,
+                contentDescription = null,
+                modifier = Modifier.size(SettingRowIconSize)
+            )
+        },
+        trailingContent = {
+            AppSwitch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled
+            )
+        },
+        supportingContent = when {
+            descriptionContent != null -> descriptionContent
+            description.isNotEmpty() -> {
+                {
+                    Text(
+                        text = description,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+            else -> null
+        },
+        shapes = flatListItemShapes(),
+        colors = transparentListItemColors(),
+        contentPadding = SettingRowContentPadding,
+        content = {
             Text(
                 text = title,
-                color = TextPrimary.copy(alpha = contentAlpha),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            if (descriptionContent != null) {
-                descriptionContent()
-            } else {
-                Text(
-                    text = description,
-                    color = TextSecondary.copy(alpha = contentAlpha),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
         }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        AppSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled
-        )
-    }
+    )
 }
 
 @Composable
@@ -142,7 +174,8 @@ fun SettingSwitchRow(
     descriptionContent: (@Composable () -> Unit)? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     SettingSwitchRow(
         icon = rememberVectorPainter(icon),
@@ -151,10 +184,12 @@ fun SettingSwitchRow(
         descriptionContent = descriptionContent,
         checked = checked,
         onCheckedChange = onCheckedChange,
-        modifier = modifier
+        modifier = modifier,
+        enabled = enabled
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingActionRow(
     icon: Painter,
@@ -164,48 +199,49 @@ fun SettingActionRow(
     modifier: Modifier = Modifier,
     trailingIcon: Painter? = null
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 15.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            tint = TextPrimary,
-            modifier = Modifier.size(24.dp)
-        )
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
+    ListItem(
+        onClick = onClick,
+        modifier = modifier,
+        leadingContent = {
+            Icon(
+                painter = icon,
+                contentDescription = null,
+                modifier = Modifier.size(SettingRowIconSize)
+            )
+        },
+        trailingContent = if (trailingIcon != null) {
+            {
+                Icon(
+                    painter = trailingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(SettingRowIconSize)
+                )
+            }
+        } else {
+            null
+        },
+        supportingContent = if (description.isNotEmpty()) {
+            {
+                Text(
+                    text = description,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+        } else {
+            null
+        },
+        shapes = flatListItemShapes(),
+        colors = transparentListItemColors(),
+        contentPadding = SettingRowContentPadding,
+        content = {
             Text(
                 text = title,
-                color = TextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Text(
-                text = description,
-                color = TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 2.dp)
-            )
         }
-
-        if (trailingIcon != null) {
-            Spacer(modifier = Modifier.width(12.dp))
-            Icon(
-                painter = trailingIcon,
-                contentDescription = null,
-                tint = TextSecondary,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -257,20 +293,25 @@ fun SettingHardwareTargetRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 15.dp)
+            .padding(
+                start = SettingRowLeadingSpace,
+                end = SettingRowLeadingSpace,
+                top = SettingRowTopSpace,
+                bottom = SettingRowTopSpace
+            )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                painter = painterResource(id = R.drawable.ic_cpu_sparkle),
+                painter = SingIcons.cpuSparkle,
                 contentDescription = null,
-                tint = TextPrimary,
-                modifier = Modifier.size(24.dp)
+                tint = TextSecondary,
+                modifier = Modifier.size(SettingRowIconSize)
             )
 
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(SettingRowBetweenSpace))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -289,8 +330,7 @@ fun SettingHardwareTargetRow(
                     },
                     color = TextSecondary,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(top = 2.dp)
+                    lineHeight = 16.sp
                 )
             }
         }
@@ -313,7 +353,7 @@ fun SettingHardwareTargetRow(
                             targets.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                             else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                         },
-                        colors = ToggleButtonDefaults.toggleButtonColors(
+                        colors = ToggleButtonDefaults.colors(
                             containerColor = SurfaceContainerHigh,
                             contentColor = TextSecondary,
                             checkedContainerColor = Primary,
@@ -349,7 +389,12 @@ fun SettingSliderRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 15.dp)
+            .padding(
+                start = SettingRowLeadingSpace,
+                end = SettingRowLeadingSpace,
+                top = SettingRowTopSpace,
+                bottom = SettingRowTopSpace
+            )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -358,11 +403,11 @@ fun SettingSliderRow(
             Icon(
                 painter = icon,
                 contentDescription = null,
-                tint = TextPrimary,
-                modifier = Modifier.size(24.dp)
+                tint = TextSecondary,
+                modifier = Modifier.size(SettingRowIconSize)
             )
 
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(SettingRowBetweenSpace))
 
             Text(
                 text = title,

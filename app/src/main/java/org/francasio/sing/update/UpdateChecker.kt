@@ -28,8 +28,8 @@ object UpdateChecker {
     private const val CACHE_DURATION_MS = 12L * 60L * 60L * 1000L
     private const val DEFER_DURATION_MS = 24L * 60L * 60L * 1000L
 
-    fun check(context: Context, currentVersion: String): UpdateInfo? {
-        val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    fun check(context: Context, currentVersion: String, forceDebug: Boolean = false): UpdateInfo? {
+        val debug = forceDebug || (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val cached = prefs.getString(KEY_CACHED_RESPONSE, null)
@@ -54,8 +54,8 @@ object UpdateChecker {
         return if (deferred) null else release
     }
 
-    fun defer(context: Context, tagName: String) {
-        if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) return
+    fun defer(context: Context, tagName: String, forceDebug: Boolean = false) {
+        if (forceDebug || (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)) return
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_DEFERRED_TAG, tagName)

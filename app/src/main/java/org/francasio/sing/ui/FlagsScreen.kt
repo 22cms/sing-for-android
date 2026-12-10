@@ -1,5 +1,9 @@
 package org.francasio.sing.ui
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.heightIn
+import org.francasio.sing.ui.components.PageSurface
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -80,19 +84,14 @@ fun FlagsScreen(
     var debugModelFetching by remember {
         mutableStateOf(SingSettings.getDebugModelFetching(context))
     }
-    var pitchSingleRowMode by remember {
-        mutableStateOf(SingSettings.getPitchSingleRowMode(context))
-    }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BackgroundDark)
-    ) {
+    PageSurface {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState),
+                .verticalScroll(scrollState)
+                .heightIn(min = LocalConfiguration.current.screenHeightDp.dp + headerLayout.collapseRange * 2)
+                .padding(bottom = 96.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
@@ -149,16 +148,6 @@ fun FlagsScreen(
                             onCheckedChange = { isChecked ->
                                 forceHtpFp16 = isChecked
                                 SingSettings.setForceHtpFp16SupportedState(context, isChecked)
-                            }
-                        )
-                        FlagSwitchRow(
-                            title = stringResource(id = R.string.flag_pitch_single_row_title),
-                            codeName = SingSettings.KEY_PITCH_SINGLE_ROW_MODE,
-                            description = stringResource(id = R.string.flag_pitch_single_row_desc),
-                            checked = pitchSingleRowMode,
-                            onCheckedChange = { isChecked ->
-                                pitchSingleRowMode = isChecked
-                                SingSettings.setPitchSingleRowMode(context, isChecked)
                             }
                         )
                     }

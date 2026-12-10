@@ -3,8 +3,7 @@ package org.francasio.sing.ui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,8 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.francasio.sing.R
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.Accent2_900
 import org.francasio.sing.ui.theme.LocalIsMaterialYou
 import org.francasio.sing.ui.theme.Primary
@@ -87,7 +87,8 @@ fun ReleaseHighlightsSheet(
     mode: ReleaseSheetMode,
     onDismiss: () -> Unit,
     onPrimaryAction: () -> Unit,
-    onSecondaryAction: () -> Unit = onDismiss
+    onSecondaryAction: () -> Unit = onDismiss,
+    updateHeadingRes: Int = R.string.update_available_heading
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -115,21 +116,24 @@ fun ReleaseHighlightsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
-                    .draggable(
-                        state = sheetState.anchoredDraggableState.draggableState,
-                        orientation = Orientation.Vertical,
-                        enabled = sheetState.isVisible,
-                        startDragImmediately = sheetState.anchoredDraggableState.isAnimationRunning,
-                        onDragStopped = { velocity ->
-                            coroutineScope
-                                .launch { sheetState.settle(velocity) }
-                                .invokeOnCompletion {
-                                    if (!sheetState.isVisible && !isConfirming) {
-                                        onDismiss()
+                    .pointerInput(Unit) {
+                        var dragged = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragged = 0f },
+                            onDragEnd = {
+                                if (dragged > 24.dp.toPx()) {
+                                    coroutineScope.launch {
+                                        sheetState.hide()
+                                        if (!isConfirming) onDismiss()
                                     }
                                 }
-                        }
-                    ),
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragged += dragAmount
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 BottomSheetDefaults.DragHandle()
@@ -147,7 +151,7 @@ fun ReleaseHighlightsSheet(
                     text = if (update == null) {
                         stringResource(R.string.whats_new_heading)
                     } else {
-                        stringResource(R.string.update_available_heading)
+                        stringResource(updateHeadingRes)
                     },
                     color = TextPrimary,
                     fontSize = 30.sp,
@@ -309,7 +313,7 @@ private fun FeatureRow(feature: WhatsNewFeature) {
                 modifier = Modifier.size(36.dp)
             )
             is Int -> Icon(
-                painter = painterResource(icon),
+                painter = SingIcons.painter(icon),
                 contentDescription = null,
                 tint = Primary,
                 modifier = Modifier.size(36.dp)

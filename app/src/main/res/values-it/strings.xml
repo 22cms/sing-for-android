@@ -6,6 +6,7 @@
     <string name="whats_new_minor_changes">Cambiamenti minori</string>
     <string name="whats_new_close">Chiudi</string>
     <string name="update_available_heading">Nuovo aggiornamento disponibile</string>
+    <string name="update_available_heading_sing">Aggiornamento per Sing for Android disponibile</string>
     <string name="update_available_downloads">Vai ai download</string>
     <string name="update_available_later">Più tardi</string>
     <string name="open_apple_music">Apri Apple Music</string>
@@ -16,7 +17,7 @@
     <string name="label_neural_model">Modello neurale</string>
     <string name="status_model_format">%1$s • %2$d thread</string>
     <string name="title_model_selection">Modelli neurali</string>
-    <string name="desc_model_selection">Seleziona e scarica il modello neurale che intendi usare per la modalità Sing.</string>
+    <string name="desc_model_selection">Scegli e scarica il modello neurale che più ti piace da usare per la modalità Sing.</string>
     <string name="model_info_title">Hardware, precisione e categorie di modelli</string>
     <string name="model_info_desc" formatted="false">• ONNX Runtime (Hexagon HTP NPU &amp; CPU): Consigliato per processori Qualcomm Snapdragon dotati di una NPU Hexagon HTP (FP16), o CPU multithread ad alte prestazioni (FP32).\n\n• Alibaba MNN (OpenCL / Vulkan / NNAPI / CPU): Consigliato per tutti gli altri dispositivi, offre accelerazione hardware multipiattaforma su GPU Qualcomm Adreno, ARM Mali e Samsung Xclipse. L\'accelerazione Qualcomm Hexagon è anch\'essa supportata, ma con prestazioni inferiori rispetto a ONNX (~25% in meno).\n\n• Output Vocale vs Output Strumentale: Un modello con Output Vocale è ottimizzato per isolare ed amplificare le tracce vocali, mentre un modello con Output Strumentale si concentra sulla conservazione e sull\'enhancement degli elementi strumentali di una traccia. Entrambi i tipi di modelli possono essere utilizzati per la modalità Karaoke o Acapella di Sing. I modelli di Output Vocale tendono ad essere più leggeri e a richiedere meno potenza computazionale.\n\n• FP16 vs FP32: L\'FP16 dimezza la larghezza di banda della memoria ed è richiesto per l\'accelerazione NPU. L\'FP32 fornisce la piena precisione ed evita l\'underflow su GPU e CPU potenti. L\'esecuzione di un modello FP32 con accelerazione NPU comporterà solitamente una quantizzazione FP16 al volo, motivo per cui vengono forniti modelli pre-quantizzati.</string>
     <string name="badge_recommended">Consigliato</string>
@@ -27,7 +28,7 @@
     <string name="filter_backing_retention">Conserva cori</string>
     <string name="filter_no_models">Nessun modello corrisponde ai filtri selezionati</string>
     <string name="title_lyrics">Testi</string>
-    <string name="title_lyrics_settings">Testi</string>
+    <string name="title_lyrics_settings">Migliorie per i testi</string>
 
     <string name="title_sing_settings">Impostazioni di Sing</string>
     <string name="setting_preserve_side_title">Conserva le voci sui canali side</string>
@@ -53,7 +54,7 @@
     <string name="setting_preserve_vocal_formants_title">Preserva formanti vocali</string>
     <string name="setting_preserve_vocal_formants_desc">Mantiene naturale il timbro della voce durante il pitch shift ed evita effetti "scoiattolo" o "gigante".</string>
     <string name="setting_preserve_vocal_formants_kara_warning">Il modello neurale che stai utilizzando unisce i cori di accompagnamento all\'output strumentale, quindi non saranno influenzati dalla conservazione delle formanti.</string>
-    <string name="setting_pitch_shift_eco_title">Modalità eco</string>
+    <string name="setting_pitch_shift_eco_title">Transposizione eco</string>
     <string name="setting_pitch_shift_eco_desc">Usa il motore Rubber Band R2 (Leggero) invece di R3 (Preciso) per ridurre il carico sulla CPU.</string>
     <string name="setting_use_latin_notation_title">Usa notazione latina</string>
     <string name="desc_use_latin_notation">Cambia le tonalità mostrate dalla notazione anglosassone (A, B, C…) a quella latina (Do, Re, Mi… Do!).</string>
@@ -123,7 +124,6 @@
     <!-- Info Screen -->
     <string name="title_info">Info</string>
     <string name="action_info">Info</string>
-    <string name="info_app_subtitle">Attenuazione vocale in tempo reale per Apple Music</string>
     <string name="info_theming_title">Aspetto e tema</string>
     <string name="info_material_you_title">Tema Material You</string>
     <string name="info_material_you_desc">Palette di colori dinamica generata dallo sfondo di sistema.</string>
@@ -139,4 +139,26 @@
     <string name="btn_qnn_try_all_skeletons">Prova accelerazione NPU</string>
     <string name="btn_qnn_standard_ort">Usa CPU standard</string>
     <string name="btn_cancel">Annulla</string>
+
+    <!-- Bottom navigation and settings index -->
+    <string name="tab_home">Home</string>
+    <string name="tab_models">Modelli</string>
+    <string name="tab_settings">Impostazioni</string>
+    <string name="tab_info">Info</string>
+    <string name="title_settings">Impostazioni</string>
+    <string name="title_backing_vocals">Cori di accompagnamento</string>
+    <string name="title_slider_behavior">Comportamento dello slider</string>
+    <string name="title_advanced">Avanzate</string>
+    <string name="title_basic">Base</string>
+    <string name="title_hardware">Hardware</string>
+    <string name="title_quality">Qualità</string>
+    <string name="label_inference_benchmark">Benchmark di inferenza</string>
+    <string name="setting_pitch_single_row_title">Controlli tonalità su una riga</string>
+    <string name="desc_pitch_single_row">Mostra i controlli della tonalità su una riga orizzontale invece di una griglia 2×2.</string>
+    <string name="desc_benchmark_action">Misura la velocità di separazione su questo dispositivo</string>
+    <string name="desc_settings_sing">Gestione vocale, comportamento dello slider e idoneità dei brani</string>
+    <string name="desc_settings_pitch">Trasposizione, conservazione delle formanti e comportamento dell\'interfaccia</string>
+    <string name="desc_settings_lyrics">Sfocatura, centratura e comportamento della traduzione</string>
+    <string name="desc_settings_performance">Target hardware, pacing termico e precisione</string>
+    <string name="desc_settings_pipeline">Benchmark, motore, precisione e dettagli sui tempi</string>
 </resources>

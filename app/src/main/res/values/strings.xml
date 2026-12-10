@@ -17,9 +17,32 @@
     <string name="whats_new_minor_changes">Minor changes</string>
     <string name="whats_new_close">Close</string>
     <string name="update_available_heading">New update available</string>
+    <string name="update_available_heading_sing">Update available for Sing for Android</string>
     <string name="update_available_version" translatable="false">v%1$s ➔ v%2$s</string>
     <string name="update_available_downloads">Go to downloads</string>
     <string name="update_available_later">Later</string>
+
+    <!-- Bottom navigation -->
+    <string name="tab_home">Home</string>
+    <string name="tab_models">Models</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_info">Info</string>
+    <string name="title_settings">Settings</string>
+    <string name="title_backing_vocals">Backing vocals</string>
+    <string name="title_slider_behavior">Slider behavior</string>
+    <string name="title_advanced">Advanced</string>
+    <string name="title_basic">Basic</string>
+    <string name="title_hardware">Hardware</string>
+    <string name="title_quality">Quality</string>
+    <string name="label_inference_benchmark">Inference benchmark</string>
+    <string name="setting_pitch_single_row_title">Single-row pitch controls</string>
+    <string name="desc_pitch_single_row">Shows the in-player pitch controls in one horizontal row instead of a 2×2 grid.</string>
+    <string name="desc_benchmark_action">Measure separation speed on this device</string>
+    <string name="desc_settings_sing">Vocal handling, slider behavior and song eligibility</string>
+    <string name="desc_settings_pitch">Pitch shift control, vocal formants preservation and UI behavior</string>
+    <string name="desc_settings_lyrics">Blur, centering and translation behavior</string>
+    <string name="desc_settings_performance">Hardware target, Thermal pacing and precision</string>
+    <string name="desc_settings_pipeline">Benchmark, engine, precision and timing details</string>
 
     <!-- Module Status -->
     <string name="status_loaded">Module loaded</string>
@@ -28,7 +51,7 @@
     <string name="label_neural_model">Neural model</string>
     <string name="status_model_format">%1$s • %2$d threads</string>
     <string name="title_model_selection">Neural models</string>
-    <string name="desc_model_selection">Download and select the neural model that you wish to use for Sing</string>
+    <string name="desc_model_selection">Choose and download the neural model that you\'d like to use for Sing</string>
     <string name="model_info_title">Hardware, precision &amp; model types</string>
     <string name="model_info_desc" formatted="false">• ONNX Runtime (NPU &amp; CPU): Recommended for Qualcomm Snapdragon processors equipped with a Hexagon HTP NPU (FP16), or high-performance multi-threaded CPUs (FP32).\n\n• Alibaba MNN (OpenCL / Vulkan / NNAPI / CPU): Recommended for all other devices, providing cross-platform hardware acceleration across Qualcomm Adreno, ARM Mali, and Samsung Xclipse GPUs. Qualcomm Hexagon acceleration is also supported, but with lower performance than ONNX (~25% less).\n\n• Vocal Output vs Instrumental Output: A Vocal Output model is optimized for isolating and boosting vocal tracks, while an Instrumental Output model focuses on preserving and enhancing the instrumental elements of a track. Both kinds of models can be used for Sing\'s Vocal Attenuation or Acapella mode. Vocal Output models tend to be more lightweight and require less computational power.\n\n• FP16 vs FP32: FP16 halves memory bandwidth and is required for NPU acceleration. FP32 provides exact full precision and prevents underflow on GPUs and powerful CPUs. Running an FP32 model under NPU acceleration will usually result in an on-the-fly FP16 quantization, hence prequantized models are provided.</string>
     <string name="badge_recommended">Recommended</string>
@@ -42,7 +65,7 @@
 
     <!-- Lyrics Settings -->
     <string name="title_lyrics">Lyrics</string>
-    <string name="title_lyrics_settings">Lyrics</string>
+    <string name="title_lyrics_settings">Lyrics enhancements</string>
 
     <!-- Sing Settings -->
     <string name="title_sing_settings">Sing settings</string>
@@ -65,8 +88,8 @@
     <string name="setting_smooth_vocal_ramp_title">Smooth ramping</string>
     <string name="setting_smooth_vocal_ramp_desc">Gradually smooths out volume changes when adjusting the Sing slider instead of applying them immediately.</string>
     <!-- Pitch Shifting Settings -->
-    <string name="title_pitch_shifting">Pitch Shifting</string>
-    <string name="setting_enable_pitch_shifting_title">Enable Pitch Shifting</string>
+    <string name="title_pitch_shifting">Pitch shifting</string>
+    <string name="setting_enable_pitch_shifting_title">Enable pitch shifting</string>
     <string name="desc_enable_pitch_shifting">Replaces the lyrics Translate button with an in-player pitch shift control while Sing mode is active.</string>
     <string name="setting_preserve_vocal_formants_title">Preserve vocal formants</string>
     <string name="setting_preserve_vocal_formants_desc">Keeps natural vocal timbre when pitch shifting so voices don\'t sound like chipmunks or giants.</string>
@@ -148,7 +171,7 @@
     <!-- Info Screen -->
     <string name="title_info">Info</string>
     <string name="action_info">Info</string>
-    <string name="info_app_subtitle">Real-time vocal attenuation for Apple Music</string>
+    <string name="info_app_subtitle" translatable="false">i guess we doin sing now</string>
     <string name="info_theming_title">Appearance &amp; theme</string>
     <string name="info_material_you_title">Material You theme</string>
     <string name="info_material_you_desc">Dynamic color palette generated from your system wallpaper.</string>

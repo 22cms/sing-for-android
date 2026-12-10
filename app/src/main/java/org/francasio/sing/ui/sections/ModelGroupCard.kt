@@ -52,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,7 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.francasio.sing.R
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.theme.Accent2_900
+import org.francasio.sing.ui.theme.BackgroundDark
 import org.francasio.sing.ui.theme.CardDark
 import org.francasio.sing.ui.theme.DividerDark
 import org.francasio.sing.ui.theme.LocalIsMaterialYou
@@ -254,7 +255,7 @@ fun ModelGroupCard(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_sing),
+                                    painter = SingIcons.sing,
                                     contentDescription = null,
                                     tint = TextSecondary,
                                     modifier = Modifier.size(13.dp)
@@ -281,7 +282,7 @@ fun ModelGroupCard(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_instrumental),
+                                    painter = SingIcons.instrumental,
                                     contentDescription = null,
                                     tint = TextSecondary,
                                     modifier = Modifier.size(13.dp)
@@ -748,7 +749,7 @@ private fun ModelVersionRow(
                         .height(36.dp)
                 ) {
                     Icon(
-                        painter = painterResource(id = R.drawable.ic_cloud_download),
+                        painter = SingIcons.cloudDownload,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
