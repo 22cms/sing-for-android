@@ -9,6 +9,7 @@ import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.drawable.Drawable
+import android.text.TextUtils
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -16,8 +17,10 @@ import android.view.ViewTreeObserver
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import io.github.libxposed.api.XposedInterface
+import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 /**
@@ -40,6 +43,10 @@ class NowPlayingMenuHooks(
     private val resolveModuleApkPath: () -> String?,
     /** The player lyrics fragment captured by LyricsHooks; its presence means now playing. */
     private val nowPlayingUi: () -> Any?,
+    /** Name of the lyrics source in use, for the "Lyrics from: ..." row. */
+    private val currentLyricsSource: () -> String,
+    /** Opens the "Lyrics Source" card above the player. */
+    private val openLyricsSourceCard: (android.app.Activity) -> Unit,
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
@@ -48,6 +55,7 @@ class NowPlayingMenuHooks(
         const val HOST_PACKAGE = "com.apple.android.music"
         const val MODULE_PACKAGE = "org.francasio.sing"
         const val FALLBACK_TITLE = "Sing Settings"
+        const val FALLBACK_LYRICS_SOURCE_TITLE = "Lyrics from: %1\$s"
         /** Host rows draw a 24dp icon and indent the title after it. */
         const val ICON_SIZE_DP = 24
         const val HOST_ROW_CLASS = "com.apple.android.music.model.CommonHeaderCollectionItem"
@@ -67,16 +75,15 @@ class NowPlayingMenuHooks(
     @Volatile
     private var targetDataSource: Any? = null
 
-    /** Host row model returned for the extra list position. */
-    @Volatile
-    private var injectedRowModel: Any? = null
+    private class InjectedRow(val title: String, val model: Any, val action: () -> Unit)
 
-    /** Row count of [targetDataSource] before the extra row (0 = none injected). */
+    /** Extra rows returned after the host's own rows. */
+    @Volatile
+    private var injectedRows: List<InjectedRow> = emptyList()
+
+    /** Row count of [targetDataSource] before the extra rows (-1 = none injected). */
     @Volatile
     private var hostRowCount: Int = -1
-
-    @Volatile
-    private var injectedRowTitle: String? = null
 
     fun install(cl: ClassLoader, hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit) {
         hookMethodRef = hookMethod
@@ -107,10 +114,15 @@ class NowPlayingMenuHooks(
             val fragment = chain.thisObject
             try {
                 if (sheetView != null && isNowPlayingSheet(fragment)) {
-                    injectRow(sheetView, fragment)
+                    injectRows(sheetView, fragment)
+                } else {
+                    // Any other menu must not show the rows of an earlier sheet.
+                    targetDataSource = null
+                    injectedRows = emptyList()
+                    hostRowCount = -1
                 }
             } catch (t: Throwable) {
-                logError("Failed to inject Sing Settings row: ${t.message}", t)
+                logError("Failed to inject now-playing menu rows: ${t.message}", t)
             }
             sheetView
         }
@@ -125,6 +137,9 @@ class NowPlayingMenuHooks(
      * A fragment-tree walk is used as a fallback.
      */
     private fun isNowPlayingSheet(fragment: Any): Boolean {
+        // Every menu is the same host sheet, so the screen behind it decides.
+        if (!isPlayerScreenOpen(fragment)) return false
+
         val ui = try {
             nowPlayingUi()
         } catch (_: Throwable) {
@@ -190,6 +205,52 @@ class NowPlayingMenuHooks(
         return false
     }
 
+    /**
+     * True only while the now-playing screen is open.
+     *
+     * The player is a bottom sheet over the library: `player_sheet_container` keeps
+     * its full height when it is collapsed, so the check uses where the sheet sits
+     * on screen, plus the alpha the host fades the player in with.
+     */
+    private fun isPlayerScreenOpen(fragment: Any): Boolean {
+        val activity = try {
+            ReflectionUtils.callMethod(fragment, "getActivity") as? android.app.Activity
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        val decor = try {
+            activity.window?.decorView
+        } catch (_: Throwable) {
+            null
+        } as? View ?: return false
+        val screenHeight = decor.height
+        if (screenHeight <= 0) return false
+
+        val sheetId = activity.resources
+            .getIdentifier("player_sheet_container", "id", HOST_PACKAGE)
+        if (sheetId == 0) return false
+        val sheet = decor.findViewById<View>(sheetId) ?: return false
+        if (!sheet.isShown) {
+            logInfo("Sing Settings menu: player sheet hidden; rows skipped")
+            return false
+        }
+
+        val location = IntArray(2)
+        sheet.getLocationOnScreen(location)
+        val topFraction = location[1].toFloat() / screenHeight
+        val coordinatorId = activity.resources
+            .getIdentifier("player_coordinator", "id", HOST_PACKAGE)
+        val coordinator = if (coordinatorId != 0) {
+            decor.findViewById<View>(coordinatorId)
+        } else {
+            null
+        }
+        val alpha = coordinator?.alpha ?: 1f
+        val open = topFraction <= 0.35f && alpha > 0.5f
+        logInfo("Sing Settings menu: player top=$topFraction alpha=$alpha open=$open")
+        return open
+    }
+
     private fun scanFragmentManager(manager: Any, depth: Int, seen: StringBuilder): Boolean {
         if (depth > 5) return false
         val fragments = try {
@@ -222,36 +283,87 @@ class NowPlayingMenuHooks(
         return false
     }
 
-    private fun injectRow(sheetView: View, fragment: Any) {
+    private fun injectRows(sheetView: View, fragment: Any) {
         val context = sheetView.context
-        val title = moduleString(context, "title_sing_settings") ?: FALLBACK_TITLE
-        val icon = moduleDrawable(context, "ic_sing", hostColor(context, "label_color"))
-            ?.let { FixedSizeDrawable(it, dp(context, ICON_SIZE_DP)) }
+        val loader = fragment.javaClass.classLoader
+        val rows = mutableListOf<InjectedRow>()
 
-        val model = buildRowModel(fragment.javaClass.classLoader, title, icon)
-        if (model == null) {
-            logInfo("Sing Settings: host row model not available; menu row disabled")
+        // Sing Settings sits on top of the extra rows.
+        val settingsTitle = moduleString(context, "title_sing_settings") ?: FALLBACK_TITLE
+        val settingsIcon = moduleDrawable(context, "ic_sing", hostColor(context, "label_color"))
+            ?.let { FixedSizeDrawable(it, dp(context, ICON_SIZE_DP)) }
+        buildRowModel(loader, settingsTitle, settingsIcon)?.let { model ->
+            rows.add(InjectedRow(settingsTitle, model) {
+                dismissSheet(fragment)
+                launchSingSettings(sheetView.context)
+            })
+        }
+
+        // The "Lyrics from" row shows only while third-party sources are on in Settings, and
+        // it is the last row of the menu.
+        if (SingSettings.isThirdPartyLyricsEnabled(context)) {
+            val sourceLabel = try {
+                currentLyricsSource()
+            } catch (_: Throwable) {
+                null
+            } ?: "Apple Music"
+            val lyricsTitle =
+                (moduleString(context, "lyrics_source_row") ?: FALLBACK_LYRICS_SOURCE_TITLE)
+                    .format(sourceLabel)
+            // Same icon as SingIcons.lyricsPlusBadge (R.drawable.ic_lyrics_plus_badge).
+            val lyricsIcon =
+                moduleDrawable(context, "ic_lyrics_plus_badge", hostColor(context, "label_color"))
+                ?.let { FixedSizeDrawable(it, dp(context, ICON_SIZE_DP)) }
+            buildRowModel(loader, lyricsTitle, lyricsIcon)?.let { model ->
+                rows.add(InjectedRow(lyricsTitle, model) { openLyricsSourceSheet(fragment) })
+            }
+        }
+
+        if (rows.isEmpty()) {
+            logInfo("Now-playing menu: host row model not available; rows disabled")
             return
         }
 
         val listId = sheetView.resources.getIdentifier("action_sheet_list", "id", HOST_PACKAGE)
         val list = if (listId != 0) sheetView.findViewById<View>(listId) else null
 
-        val dataSource = findDataSource(fragment)
+        // The sheet's own view model exposes getDataSource(), a Kotlin getter whose name does
+        // not change between builds. The object scan is the fallback for a sheet that keeps
+        // the data source somewhere else.
+        val dataSource = findDataSourceViaViewModel(fragment)
+            ?: findDataSource(fragment)
             ?: list?.let { findDataSource(it) }
         if (dataSource == null) {
-            logInfo("Sing Settings: action sheet data source not found; menu row disabled")
+            logInfo("Now-playing menu: action sheet data source not found; rows disabled")
             return
         }
 
         targetDataSource = dataSource
-        injectedRowModel = model
-        injectedRowTitle = title
+        injectedRows = rows
         hostRowCount = -1
 
         hookDataSource(dataSource)
-        installRowClick(sheetView, list, title, fragment)
-        logInfo("Sing Settings: extra row registered on ${dataSource.javaClass.name}")
+        installRowClicks(sheetView, list, rows)
+        logInfo("Now-playing menu: ${rows.size} extra rows registered on ${dataSource.javaClass.name}")
+    }
+
+    /** Closes the sheet, then opens the lyrics source card above the player. */
+    private fun openLyricsSourceSheet(fragment: Any) {
+        dismissSheet(fragment)
+        val activity = try {
+            ReflectionUtils.callMethod(fragment, "getActivity") as? android.app.Activity
+        } catch (_: Throwable) {
+            null
+        }
+        if (activity == null) {
+            logInfo("Lyrics source card: player activity not found")
+            return
+        }
+        try {
+            openLyricsSourceCard(activity)
+        } catch (t: Throwable) {
+            logError("Failed to open the lyrics source card: ${t.message}", t)
+        }
     }
 
     /** Builds a real host row model so the list renders and measures it like any other entry. */
@@ -267,7 +379,40 @@ class NowPlayingMenuHooks(
         }
     }
 
-    /** Finds the sheet's row data source: any object exposing getItemCount/getItemAtIndex. */
+    /**
+     * The sheet's row data source, through the view model of the fragment. Only the getter name
+     * is used, never the class or field name of the view model.
+     */
+    private fun findDataSourceViaViewModel(fragment: Any): Any? {
+        var cls: Class<*>? = fragment.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (field in cls.declaredFields) {
+                if (Modifier.isStatic(field.modifiers) || field.type.isPrimitive) continue
+                val value = try {
+                    field.isAccessible = true
+                    field.get(fragment)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val hasGetter = try {
+                    ReflectionUtils.findMethod(value.javaClass, "getDataSource") != null
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!hasGetter) continue
+                val dataSource = try {
+                    ReflectionUtils.callMethod(value, "getDataSource")
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                if (isDataSource(dataSource)) return dataSource
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    /** Finds the sheet's row data source: any object exposing a count and an item getter. */
     private fun findDataSource(root: Any): Any? {
         return scanForDataSource(root, 0)
     }
@@ -299,14 +444,43 @@ class NowPlayingMenuHooks(
         return null
     }
 
-    private fun isDataSource(value: Any): Boolean {
-        return try {
-            value.javaClass.getMethod("getItemCount")
-            value.javaClass.getMethod("getItemAtIndex", Int::class.javaPrimitiveType)
-            true
-        } catch (_: Throwable) {
-            false
+    private class DataSourceAccessors(val count: Method, val item: Method)
+
+    private fun isDataSource(value: Any): Boolean = dataSourceAccessors(value) != null
+
+    /**
+     * Count and item getters of a data source, by their Kotlin names. The item getter must take
+     * an int and return an object, so a list-like helper cannot be mistaken for the rows.
+     */
+    private fun dataSourceAccessors(value: Any): DataSourceAccessors? {
+        val cls = value.javaClass
+        var count: Method? = null
+        for (name in listOf("getItemCount", "getCount")) {
+            val method = try {
+                ReflectionUtils.findMethod(cls, name)
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            if (method.returnType != Int::class.javaPrimitiveType || method.parameterTypes.isNotEmpty()) {
+                continue
+            }
+            count = method
+            break
         }
+        if (count == null) return null
+
+        var item: Method? = null
+        for (name in listOf("getItemAtIndex", "getItem")) {
+            val method = try {
+                ReflectionUtils.findMethod(cls, name, Integer.TYPE)
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            if (method.returnType == Void.TYPE || method.returnType.isPrimitive) continue
+            item = method
+            break
+        }
+        return item?.let { DataSourceAccessors(count!!, it) }
     }
 
     private fun hookDataSource(dataSource: Any) {
@@ -314,26 +488,19 @@ class NowPlayingMenuHooks(
         val cls = dataSource.javaClass
         if (!hookedDataSourceClasses.add(cls.name)) return
 
-        val countMethod = try {
-            cls.getMethod("getItemCount")
-        } catch (t: Throwable) {
-            null
-        }
-        val itemMethod = try {
-            cls.getMethod("getItemAtIndex", Int::class.javaPrimitiveType)
-        } catch (t: Throwable) {
-            null
-        }
-        if (countMethod == null || itemMethod == null) {
+        val accessors = dataSourceAccessors(dataSource)
+        if (accessors == null) {
             logInfo("Sing Settings: data source methods not found on ${cls.name}")
             return
         }
+        val countMethod = accessors.count
+        val itemMethod = accessors.item
 
         hookMethod(countMethod) { chain ->
             val raw = chain.proceed() as? Int ?: 0
             if (chain.thisObject === targetDataSource) {
                 hostRowCount = raw
-                raw + 1
+                raw + injectedRows.size
             } else {
                 raw
             }
@@ -345,12 +512,11 @@ class NowPlayingMenuHooks(
             } catch (_: Throwable) {
                 null
             }) as? Int ?: -1
-            val model = injectedRowModel
-            if (chain.thisObject === targetDataSource && model != null &&
-                position >= 0 && position == hostRowCount
+            val rows = injectedRows
+            if (chain.thisObject === targetDataSource && rows.isNotEmpty() && hostRowCount >= 0 &&
+                position >= hostRowCount && position < hostRowCount + rows.size
             ) {
-                logInfo("Sing Settings: extra row requested at position $position")
-                model
+                rows[position - hostRowCount].model
             } else {
                 chain.proceed()
             }
@@ -359,20 +525,26 @@ class NowPlayingMenuHooks(
     }
 
     /**
-     * The host binds its own click handler on every row view, so the extra row gets a click
+     * The host binds its own click handler on every row view, so each extra row gets a click
      * listener of its own after each layout pass. Rows are found by their title text.
      */
-    private fun installRowClick(sheetView: View, list: View?, title: String, fragment: Any) {
+    private fun installRowClicks(sheetView: View, list: View?, rows: List<InjectedRow>) {
         val container = list as? ViewGroup ?: sheetView as? ViewGroup ?: return
         val listener = ViewTreeObserver.OnGlobalLayoutListener {
-            val row = findRowView(container, title) ?: return@OnGlobalLayoutListener
-            row.setOnClickListener {
-                logInfo("Sing Settings row tapped in now-playing menu")
-                dismissSheet(fragment)
-                launchSingSettings(sheetView.context)
+            for (row in rows) {
+                val rowView = findRowView(container, row.title) ?: continue
+                rowView.setOnClickListener {
+                    logInfo("Menu row tapped in now-playing menu: ${row.title}")
+                    try {
+                        row.action()
+                    } catch (t: Throwable) {
+                        logError("Menu row action failed: ${t.message}", t)
+                    }
+                }
+                rowView.isClickable = true
+                rowView.isFocusable = true
+                keepTitleOnOneLine(rowView, row.title)
             }
-            row.isClickable = true
-            row.isFocusable = true
         }
         sheetView.viewTreeObserver.addOnGlobalLayoutListener(listener)
     }
@@ -381,6 +553,25 @@ class NowPlayingMenuHooks(
         for (i in 0 until group.childCount) {
             val child = group.getChildAt(i)
             if (containsText(child, title, 0)) return child
+        }
+        return null
+    }
+
+    /**
+     * A long title such as "Lyrics from: LyricsPlus (QQ)" would wrap to a second line and make
+     * the row taller than the host rows, so it is cut off with "..." instead.
+     */
+    private fun keepTitleOnOneLine(rowView: View, title: String) {
+        val textView = findTitleTextView(rowView, title) ?: return
+        textView.maxLines = 1
+        textView.ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun findTitleTextView(view: View, text: String): TextView? {
+        if (view is TextView && view.text?.toString() == text) return view
+        val group = view as? ViewGroup ?: return null
+        for (i in 0 until group.childCount) {
+            findTitleTextView(group.getChildAt(i), text)?.let { return it }
         }
         return null
     }
