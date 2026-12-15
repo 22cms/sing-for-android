@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private val selectedModelIdState = mutableStateOf(SingSettings.DEFAULT_MODEL_ID)
     private val currentTabState = mutableStateOf(AppTab.HOME)
     private val subPageState = mutableStateOf<AppSubPage?>(null)
+    private val randomTweakState = mutableStateOf<SettingsTweak?>(null)
     private val tabOriginState = mutableStateOf<AppTab?>(null)
     private val openedFromMusicState = mutableStateOf(false)
     private val preserveSideState = mutableStateOf(false)
@@ -89,6 +90,14 @@ class MainActivity : ComponentActivity() {
     private val blurUnfocusedLyricsState = mutableStateOf(true)
     private val centerGroupLyricsState = mutableStateOf(true)
     private val englishTranslationFallbackState = mutableStateOf(true)
+    private val thirdPartyLyricsState = mutableStateOf(false)
+    private val spicyLyricsKeyState = mutableStateOf("")
+    private val lyricsTranslationState = mutableStateOf(false)
+    private val geminiTranslationState = mutableStateOf(false)
+    private val geminiApiKeyState = mutableStateOf("")
+    private val geminiModelState = mutableStateOf(
+        org.francasio.sing.lyrics.LyricsTranslator.DEFAULT_MODEL
+    )
     private val ecoModeState = mutableStateOf(true)
     private val mnnLowPrecisionState = mutableStateOf(true)
     private val hardwareTargetState = mutableStateOf(SingSettings.TARGET_NPU)
@@ -123,6 +132,12 @@ class MainActivity : ComponentActivity() {
         blurUnfocusedLyricsState.value = SingSettings.blurUnfocusedLyrics
         centerGroupLyricsState.value = SingSettings.centerGroupLyrics
         englishTranslationFallbackState.value = SingSettings.englishTranslationFallback
+        thirdPartyLyricsState.value = SingSettings.thirdPartyLyrics
+        spicyLyricsKeyState.value = SingSettings.spicyLyricsKey
+        lyricsTranslationState.value = SingSettings.lyricsTranslation
+        geminiTranslationState.value = SingSettings.geminiTranslation
+        geminiApiKeyState.value = SingSettings.getGeminiApiKey(this)
+        geminiModelState.value = SingSettings.getGeminiModel(this)
         ecoModeState.value = SingSettings.ecoMode
         mnnLowPrecisionState.value = SingSettings.mnnLowPrecision
         hardwareTargetState.value = SingSettings.hardwareTarget
@@ -214,6 +229,7 @@ class MainActivity : ComponentActivity() {
             val selectedModelId by selectedModelIdState
             val currentTab by currentTabState
             val subPage by subPageState
+            val randomTweak by randomTweakState
             val tabOrigin by tabOriginState
             val openedFromMusic by openedFromMusicState
             val preserveSide by preserveSideState
@@ -229,6 +245,12 @@ class MainActivity : ComponentActivity() {
             val blurUnfocusedLyrics by blurUnfocusedLyricsState
             val centerGroupLyrics by centerGroupLyricsState
             val englishTranslationFallback by englishTranslationFallbackState
+            val thirdPartyLyrics by thirdPartyLyricsState
+            val spicyLyricsKey by spicyLyricsKeyState
+            val lyricsTranslation by lyricsTranslationState
+            val geminiTranslation by geminiTranslationState
+            val geminiApiKey by geminiApiKeyState
+            val geminiModel by geminiModelState
             val ecoMode by ecoModeState
             val mnnLowPrecision by mnnLowPrecisionState
             val hardwareTarget by hardwareTargetState
@@ -312,16 +334,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // A tab that was opened from another tab, or the whole app when it
-                // was opened by the Apple Music gesture, still has a back target.
-                BackHandler(enabled = !isOverlayVisible && (tabOrigin != null || openedFromMusic)) {
-                    val origin = tabOrigin
-                    if (origin != null) {
-                        tabOriginState.value = null
-                        currentTabState.value = origin
-                    } else {
-                        finish()
-                    }
+                // A tab opened from another tab goes back to that tab. Do not
+                // intercept root back when the app came from Apple Music: the
+                // system default finish() keeps the predictive back animation.
+                BackHandler(enabled = !isOverlayVisible && tabOrigin != null) {
+                    val origin = tabOrigin ?: return@BackHandler
+                    tabOriginState.value = null
+                    currentTabState.value = origin
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
@@ -420,7 +439,14 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenBenchmark = { subPageState.value = AppSubPage.PIPELINE },
                                 isBenchmarkEnabled = isBenchmarkEnabled,
-                                onOpenLyrics = { subPageState.value = AppSubPage.LYRICS },
+                                onRandomTweak = {
+                                    val tweak = SettingsTweak.random().resolved(
+                                        pitchShiftingEnabled = enablePitchShiftingState.value,
+                                        thirdPartyLyricsEnabled = thirdPartyLyricsState.value
+                                    )
+                                    randomTweakState.value = tweak
+                                    subPageState.value = tweak.page
+                                },
                                 onBackFromMusic = { finish() }
                             )
                             AppTab.MODELS -> ModelSelectionScreen(
@@ -432,7 +458,10 @@ class MainActivity : ComponentActivity() {
                             AppTab.SETTINGS -> SettingsScreen(
                                 showBack = tabShowBack,
                                 onBack = onTabBack,
-                                onOpenSubPage = { page -> subPageState.value = page }
+                                onOpenSubPage = { page ->
+                                    randomTweakState.value = null
+                                    subPageState.value = page
+                                }
                             )
                             AppTab.INFO -> InfoScreen(
                                 materialYou = materialYou,
@@ -482,6 +511,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val closeOverlay: () -> Unit = {
                                 closedViaPredictiveBack = false
+                                randomTweakState.value = null
                                 subPageState.value = null
                             }
                             when (lastSubPage) {
@@ -505,6 +535,12 @@ class MainActivity : ComponentActivity() {
                                     blurUnfocusedLyrics = blurUnfocusedLyrics,
                                     centerGroupLyrics = centerGroupLyrics,
                                     englishTranslationFallback = englishTranslationFallback,
+                                    thirdPartyLyrics = thirdPartyLyrics,
+                                    spicyLyricsKey = spicyLyricsKey,
+                                    lyricsTranslation = lyricsTranslation,
+                                    geminiTranslation = geminiTranslation,
+                                    geminiApiKey = geminiApiKey,
+                                    geminiModel = geminiModel,
                                     ecoMode = ecoMode,
                                     mnnLowPrecision = mnnLowPrecision,
                                     hardwareTarget = hardwareTarget,
@@ -584,6 +620,45 @@ class MainActivity : ComponentActivity() {
                                         )
                                         SingSettings.broadcastSettings(this@MainActivity)
                                     },
+                                    onThirdPartyLyricsChange = { isChecked ->
+                                        thirdPartyLyricsState.value = isChecked
+                                        SingSettings.saveLocal(
+                                            this@MainActivity,
+                                            SingSettings.KEY_THIRD_PARTY_LYRICS,
+                                            isChecked
+                                        )
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onSpicyLyricsKeyChange = { key ->
+                                        spicyLyricsKeyState.value = key
+                                        SingSettings.setSpicyLyricsKey(this@MainActivity, key)
+                                    },
+                                    onLyricsTranslationChange = { isChecked ->
+                                        lyricsTranslationState.value = isChecked
+                                        SingSettings.saveLocal(
+                                            this@MainActivity,
+                                            SingSettings.KEY_LYRICS_TRANSLATION,
+                                            isChecked
+                                        )
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onGeminiTranslationChange = { isChecked ->
+                                        geminiTranslationState.value = isChecked
+                                        SingSettings.saveLocal(
+                                            this@MainActivity,
+                                            SingSettings.KEY_GEMINI_TRANSLATION,
+                                            isChecked
+                                        )
+                                        SingSettings.broadcastSettings(this@MainActivity)
+                                    },
+                                    onGeminiApiKeyChange = { key ->
+                                        geminiApiKeyState.value = key
+                                        SingSettings.setGeminiApiKey(this@MainActivity, key)
+                                    },
+                                    onGeminiModelChange = { model ->
+                                        geminiModelState.value = model
+                                        SingSettings.setGeminiModel(this@MainActivity, model)
+                                    },
                                     onEcoModeChange = { isChecked ->
                                         ecoModeState.value = isChecked
                                         SingSettings.saveLocal(this@MainActivity, SingSettings.KEY_ECO_MODE, isChecked)
@@ -605,7 +680,10 @@ class MainActivity : ComponentActivity() {
                                         SingSettings.broadcastSettings(this@MainActivity)
                                     },
                                     onRunBenchmark = { runBenchmarkForSelection() },
-                                    onBack = closeOverlay
+                                    onBack = closeOverlay,
+                                    highlightKey = randomTweak
+                                        ?.takeIf { it.page == lastSubPage }
+                                        ?.key
                                 )
                                 AppSubPage.FLAGS -> FlagsScreen(onBack = closeOverlay)
                                 null -> Unit
@@ -627,9 +705,10 @@ class MainActivity : ComponentActivity() {
                     ) {
                         BottomTabBar(
                             selectedTab = currentTab,
-                            onTabSelected = { tab ->
-                                tabOriginState.value = null
-                                subPageState.value = null
+                                                            onTabSelected = { tab ->
+                                    tabOriginState.value = null
+                                    randomTweakState.value = null
+                                    subPageState.value = null
                                 currentTabState.value = tab
                             }
                         )
