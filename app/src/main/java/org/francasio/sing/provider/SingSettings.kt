@@ -25,6 +25,12 @@ object SingSettings {
     const val KEY_CENTER_GROUP_LYRICS = "center_group_lyrics"
     const val KEY_BLUR_UNFOCUSED_LYRICS = "blur_unfocused_lyrics"
     const val KEY_ENGLISH_TRANSLATION_FALLBACK = "english_translation_fallback"
+    const val KEY_THIRD_PARTY_LYRICS = "third_party_lyrics"
+    const val KEY_SPICY_LYRICS_KEY = "spicy_lyrics_key"
+    const val KEY_LYRICS_TRANSLATION = "lyrics_translation"
+    const val KEY_GEMINI_TRANSLATION = "gemini_translation"
+    const val KEY_GEMINI_API_KEY = "gemini_api_key"
+    const val KEY_GEMINI_MODEL = "gemini_model"
     const val KEY_THREAD_COUNT = "thread_count"
     const val KEY_ECO_MODE = "eco_mode"
     const val KEY_MNN_LOW_PRECISION = "mnn_low_precision"
@@ -207,6 +213,24 @@ object SingSettings {
     var centerGroupLyrics: Boolean by boolSetting(KEY_CENTER_GROUP_LYRICS, false, cacheDefault = true)
     var blurUnfocusedLyrics: Boolean by boolSetting(KEY_BLUR_UNFOCUSED_LYRICS, false, cacheDefault = true)
     var englishTranslationFallback: Boolean by boolSetting(KEY_ENGLISH_TRANSLATION_FALLBACK, true)
+    var thirdPartyLyrics: Boolean by boolSetting(KEY_THIRD_PARTY_LYRICS, false)
+    var spicyLyricsKey: String by stringSetting(
+        KEY_SPICY_LYRICS_KEY,
+        sanitize = { it?.trim().orEmpty() }
+    )
+    var lyricsTranslation: Boolean by boolSetting(KEY_LYRICS_TRANSLATION, false)
+    var geminiTranslation: Boolean by boolSetting(KEY_GEMINI_TRANSLATION, false)
+    var geminiApiKey: String by stringSetting(
+        KEY_GEMINI_API_KEY,
+        sanitize = { it?.trim().orEmpty() }
+    )
+    var geminiModel: String by stringSetting(
+        KEY_GEMINI_MODEL,
+        org.francasio.sing.lyrics.LyricsTranslator.DEFAULT_MODEL,
+        sanitize = {
+            it?.trim().orEmpty().ifEmpty { org.francasio.sing.lyrics.LyricsTranslator.DEFAULT_MODEL }
+        }
+    )
     var threadCount: Int by intSetting(KEY_THREAD_COUNT, 4)
     var ecoMode: Boolean by boolSetting(KEY_ECO_MODE, true)
     var mnnLowPrecision: Boolean by boolSetting(KEY_MNN_LOW_PRECISION, true)
@@ -480,6 +504,71 @@ object SingSettings {
         prefs.edit().putInt(key, value).apply()
         (specsByKey[key] as? IntSpec)?.value = value
         onLocalSettingsChanged?.invoke()
+    }
+
+    /**
+     * Reads the third-party toggle from this process' cache, so a hook sees the value even when
+     * the first settings sync has not finished yet.
+     */
+    fun isThirdPartyLyricsEnabled(context: Context?): Boolean {
+        if (context == null) return thirdPartyLyrics
+        val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_THIRD_PARTY_LYRICS, thirdPartyLyrics)
+    }
+
+    /** The Spicy Lyrics key the user typed, or the synced value when the cache has none. */
+    fun getSpicyLyricsKey(context: Context?): String {
+        if (context == null) return spicyLyricsKey
+        val stored = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+            .getString(KEY_SPICY_LYRICS_KEY, "")?.trim().orEmpty()
+        return stored.ifEmpty { spicyLyricsKey }
+    }
+
+    /** Saves the Spicy Lyrics key typed in Settings, then tells Apple Music about it. */
+    fun setSpicyLyricsKey(context: Context, key: String) {
+        saveLocalString(context, KEY_SPICY_LYRICS_KEY, key.trim())
+        broadcastSettings(context)
+    }
+
+    /** True when the lyrics card shows the translate button. */
+    fun isLyricsTranslationEnabled(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_LYRICS_TRANSLATION] as BoolSpec)
+
+    /** True when Gemini translates the lyrics; off means the keyless Google route. */
+    fun isGeminiTranslationEnabled(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_GEMINI_TRANSLATION] as BoolSpec)
+
+    /** The Gemini key the user typed, or the synced value when the cache has none. */
+    fun getGeminiApiKey(context: Context?): String =
+        readStringSetting(context, KEY_GEMINI_API_KEY) ?: geminiApiKey
+
+    /** Saves the Gemini key typed in Settings, then tells Apple Music about it. */
+    fun setGeminiApiKey(context: Context, key: String) {
+        saveLocalString(context, KEY_GEMINI_API_KEY, key.trim())
+        broadcastSettings(context)
+    }
+
+    /** The Gemini model the user picked, or the default model when none is saved. */
+    fun getGeminiModel(context: Context?): String =
+        (readStringSetting(context, KEY_GEMINI_MODEL) ?: geminiModel)
+            .ifEmpty { org.francasio.sing.lyrics.LyricsTranslator.DEFAULT_MODEL }
+
+    /** Saves the Gemini model picked in Settings, then tells Apple Music about it. */
+    fun setGeminiModel(context: Context, model: String) {
+        saveLocalString(context, KEY_GEMINI_MODEL, model.trim())
+        broadcastSettings(context)
+    }
+
+    /** A string setting from this process' preferences, or null when it holds none. */
+    private fun readStringSetting(context: Context?, key: String): String? {
+        if (context == null) return null
+        val stored = try {
+            context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
+                .getString(key, "")?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        return stored.ifEmpty { null }
     }
 
     fun getPitchSingleRowMode(context: Context): Boolean {
