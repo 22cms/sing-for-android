@@ -5,50 +5,55 @@ import org.junit.Test
 
 class LyricsBlurCascadeTest {
     @Test fun blurTracksActualLyricFontSize() {
-        assertEquals(0.25f, LyricsBlurCascade.scaleForTextSize(32f))
-        assertEquals(0.75f, LyricsBlurCascade.scaleForTextSize(96f))
-        assertEquals(0.1875f, LyricsBlurCascade.scaleForTextSize(24f))
-        assertEquals(0.25f, LyricsBlurCascade.scaleForTextSize(Float.NaN))
-    }
-    @Test fun introAndViewportTolerance() {
-        assertEquals(mapOf(0 to 5f, 1 to 10f, 2 to 12f, 3 to 12f),
-            LyricsBlurCascade.radii((0..5).toList(), setOf(0, 1, 2), emptySet(), -1))
+        assertEquals(1f, LyricsBlurCascade.scaleForTextSize(56f), 0f)
+        assertEquals(32f / 56f, LyricsBlurCascade.scaleForTextSize(32f), 0.0001f)
+        assertEquals(96f / 56f, LyricsBlurCascade.scaleForTextSize(96f), 0.0001f)
+        assertEquals(0.5f, LyricsBlurCascade.scaleForTextSize(24f), 0f)
+        assertEquals(1f, LyricsBlurCascade.scaleForTextSize(Float.NaN), 0f)
     }
 
-    @Test fun instrumentalIntroUsesDotsWithoutAnyFocusedLine() {
-        assertEquals(mapOf(1 to 5f, 2 to 10f, 3 to 12f, 4 to 12f),
-            LyricsBlurCascade.radii((1..5).toList(), setOf(1, 2, 3), emptySet(),
-                reference = 0, dots = 0))
+    @Test fun blurGrowsByDistanceFromTheSungLine() {
+        val looks = LyricsBlurCascade.looks((0..7).toList(), setOf(3), 3)
+        assertEquals(3.75f, looks.getValue(0).blur, 0.001f)
+        assertEquals(2.5f, looks.getValue(1).blur, 0.001f)
+        assertEquals(1.25f, looks.getValue(2).blur, 0.001f)
+        assertEquals(0f, looks.getValue(3).blur, 0.001f)
+        assertEquals(1.25f, looks.getValue(4).blur, 0.001f)
+        assertEquals(2.5f, looks.getValue(5).blur, 0.001f)
+        assertEquals(3.75f, looks.getValue(6).blur, 0.001f)
+        assertEquals(5f, looks.getValue(7).blur, 0.001f)
     }
 
-    @Test fun multipleFocusedAndInterleavedFocusedPredecessors() {
-        assertEquals(mapOf(0 to 5f, 2 to 5f, 5 to 5f, 6 to 10f, 7 to 12f, 8 to 12f),
-            LyricsBlurCascade.radii((0..8).toList(), (0..8).toSet(), setOf(1, 3, 4), 4))
+    @Test fun blurStopsAtTheReferenceMaximum() {
+        assertEquals(6.83125f, LyricsBlurCascade.MAX_BLUR, 0.0001f)
+        val looks = LyricsBlurCascade.looks((0..9).toList(), setOf(0), 0)
+        assertEquals(6.83125f, looks.getValue(6).blur, 0.001f)
+        assertEquals(6.83125f, looks.getValue(9).blur, 0.001f)
     }
 
-    @Test fun creditsAndDotsDoNotConsumeLyricSlots() {
-        assertEquals(mapOf(2 to 5f, 4 to 5f, 6 to 5f, 8 to 5f, 10 to 10f, 12 to 12f),
-            LyricsBlurCascade.radii(listOf(2, 4, 6, 8, 10, 12), setOf(2, 4, 6, 8, 10, 12),
-                emptySet(), 6, dots = 7, blurPreviousReference = true))
+    @Test fun sungAndTappedLinesStaySharp() {
+        val looks = LyricsBlurCascade.looks((0..6).toList(), setOf(5), 2)
+        assertEquals(0f, looks.getValue(5).blur, 0f)
+        assertEquals(0f, looks.getValue(2).blur, 0f)
     }
 
-    @Test fun tappedLineIsNeverBlurred() {
-        assertEquals(mapOf(2 to 5f, 3 to 5f, 5 to 5f, 6 to 10f),
-            LyricsBlurCascade.radii((0..6).toList(), (2..6).toSet(), emptySet(), 4))
+    @Test fun creditsAndDotsDoNotAddDistance() {
+        val looks = LyricsBlurCascade.looks(listOf(2, 4, 6, 8), setOf(2), 2)
+        assertEquals(0f, looks.getValue(2).blur, 0f)
+        assertEquals(1.25f, looks.getValue(4).blur, 0.001f)
+        assertEquals(2.5f, looks.getValue(6).blur, 0.001f)
+        assertEquals(3.75f, looks.getValue(8).blur, 0.001f)
     }
 
-    @Test fun firstLineFocusedImmediatelyAtStartOfSongWithDots() {
-        assertEquals(mapOf(2 to 5f, 3 to 10f, 4 to 12f),
-            LyricsBlurCascade.radii((1..5).toList(), setOf(1, 2, 3), setOf(1), reference = 1, dots = null))
+    @Test fun withoutAnActiveLineTheReferenceAnchorsTheBlur() {
+        val looks = LyricsBlurCascade.looks((0..6).toList(), emptySet(), 4)
+        assertEquals(0f, looks.getValue(4).blur, 0f)
+        assertEquals(1.25f, looks.getValue(3).blur, 0.001f)
+        assertEquals(1.25f, looks.getValue(5).blur, 0.001f)
+        assertEquals(5f, looks.getValue(0).blur, 0.001f)
     }
 
-    @Test fun firstLineFocusedImmediatelyWithoutDots() {
-        assertEquals(mapOf(1 to 5f, 2 to 10f, 3 to 12f),
-            LyricsBlurCascade.radii((0..5).toList(), setOf(0, 1, 2), setOf(0), reference = 0, dots = null))
-    }
-
-    @Test fun initialStateWithoutDotsKeepsFirstLineSharp() {
-        assertEquals(mapOf(1 to 5f, 2 to 10f, 3 to 12f),
-            LyricsBlurCascade.radii((0..5).toList(), setOf(0, 1, 2), emptySet(), reference = 0, dots = null, blurPreviousReference = false))
+    @Test fun noLyricRowsGiveNoLook() {
+        assertEquals(emptyMap<Int, LyricsLineLook>(), LyricsBlurCascade.looks(emptyList(), setOf(0), 0))
     }
 }
