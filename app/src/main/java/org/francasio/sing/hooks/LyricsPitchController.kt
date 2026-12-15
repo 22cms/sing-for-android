@@ -58,6 +58,7 @@ class LyricsPitchController(
     private var cachedHideTimerMessage: Int = 0
     private var currentSongId: String? = null
     private var currentKey: MusicKeyHelper.MusicalKey? = null
+    private var keyLookupAttemptedSongId: String? = null
     private var badgeFadeOutAnimator: ObjectAnimator? = null
 
     fun onCreateLyricsView(fragment: Any, rootView: View, cl: ClassLoader) {
@@ -526,15 +527,18 @@ class LyricsPitchController(
 
     private fun ensureSongKeyResolved(fragment: Any) {
         val songId = extractSongId(fragment) ?: return
-        if (songId == currentSongId && currentKey != null) return
+        if (songId == currentSongId && (currentKey != null || keyLookupAttemptedSongId == songId)) return
         if (songId != currentSongId) {
             currentSongId = songId
             currentKey = MusicKeyHelper.getCachedKey(songId)
+            keyLookupAttemptedSongId = null
             if (shouldShowPitchBadge()) {
                 showAndUnfadeKaraokeBadge()
             }
         }
-        val cl = classLoader ?: return
+        val cl = classLoader ?: fragment.javaClass.classLoader ?: return
+        if (keyLookupAttemptedSongId == songId) return
+        keyLookupAttemptedSongId = songId
         val ctx = karaokeBadgeRef?.get()?.context ?: translationsButtonRef?.get()?.context ?: pitchControlViewRef?.get()?.context
         MusicKeyHelper.resolveKeyAsync(ctx, cl, songId) { resolvedId, key ->
             if (resolvedId == currentSongId) {

@@ -94,7 +94,11 @@ class LyricsHooks(
         translationFallback.onSettingsChanged()
         pitchController.onSettingsChanged()
         val recyclerView = lyricsRecyclerView?.get() ?: return
-        if (!SingSettings.centerGroupLyrics) restoreCenteredLyricsRows(recyclerView)
+        if (!SingSettings.centerGroupLyrics) {
+            restoreCenteredLyricsRows(recyclerView)
+        } else {
+            centerVisibleLyricsRows(recyclerView)
+        }
         scheduleBlurUpdate(recyclerView)
     }
 
@@ -866,35 +870,7 @@ class LyricsHooks(
                         SpicyLyricsFooter.apply(writersLine, currentSpicyCredit())
                     }
 
-                    // --- Group lyrics centering (word-by-word only) ---
-                    if (org.francasio.sing.provider.SingSettings.centerGroupLyrics && itemView is ViewGroup) {
-                        LyricsRowClassifier.resolveKaraokeResourceIds(lyricsIds, itemView.resources)
-                        val flexboxes = mutableListOf<View>()
-                        if (lyricsIds.karaokeFlexId != 0) {
-                            itemView.findViewById<View>(lyricsIds.karaokeFlexId)?.let { flexboxes.add(it) }
-                        }
-                        if (lyricsIds.karaokeBgFlexId != 0) {
-                            itemView.findViewById<View>(lyricsIds.karaokeBgFlexId)?.let { flexboxes.add(it) }
-                        }
-                        if (flexboxes.isEmpty()) {
-                            findFlexboxViews(itemView, flexboxes)
-                        }
-
-                        // The instrumental-break (three-dot) row is not a real lyric
-                        // line: never center it, otherwise positions shift by one.
-                        if (LyricsRowClassifier.isInstrumentalRow(lyricsIds, itemView)) {
-                            stopCenteringKaraokeRow(itemView)
-                        } else if (flexboxes.isNotEmpty() && isLineGroupAgent(adapter, position)) {
-                            for (flex in flexboxes) {
-                                centerFlexboxView(flex)
-                            }
-                            centerKaraokeRow(itemView)
-                        } else {
-                            stopCenteringKaraokeRow(itemView)
-                        }
-                    } else {
-                        stopCenteringKaraokeRow(itemView)
-                    }
+                    applyGroupCentering(adapter, position, itemView)
                 } catch (t: Throwable) {
                     logError("Failed to process lyrics row bind: ${t.message}", t)
                 }
@@ -1067,6 +1043,63 @@ class LyricsHooks(
         }
     }
 
+    private fun applyGroupCentering(adapter: Any, position: Int, itemView: View) {
+        if (SingSettings.centerGroupLyrics && itemView is ViewGroup) {
+            LyricsRowClassifier.resolveKaraokeResourceIds(lyricsIds, itemView.resources)
+            val flexboxes = mutableListOf<View>()
+            if (lyricsIds.karaokeFlexId != 0) {
+                itemView.findViewById<View>(lyricsIds.karaokeFlexId)?.let { flexboxes.add(it) }
+            }
+            if (lyricsIds.karaokeBgFlexId != 0) {
+                itemView.findViewById<View>(lyricsIds.karaokeBgFlexId)?.let { flexboxes.add(it) }
+            }
+            if (flexboxes.isEmpty()) {
+                findFlexboxViews(itemView, flexboxes)
+            }
+
+            // The instrumental-break (three-dot) row is not a real lyric
+            // line: never center it, otherwise positions shift by one.
+            if (LyricsRowClassifier.isInstrumentalRow(lyricsIds, itemView)) {
+                stopCenteringKaraokeRow(itemView)
+            } else if (flexboxes.isNotEmpty() && isLineGroupAgent(adapter, position)) {
+                for (flex in flexboxes) {
+                    centerFlexboxView(flex)
+                }
+                centerKaraokeRow(itemView)
+            } else {
+                stopCenteringKaraokeRow(itemView)
+            }
+        } else {
+            stopCenteringKaraokeRow(itemView)
+        }
+    }
+
+    private fun centerVisibleLyricsRows(rv: ViewGroup) {
+        val adapter = try {
+            ReflectionUtils.callMethod(rv, "getAdapter")
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        for (i in 0 until rv.childCount) {
+            val itemView = rv.getChildAt(i) ?: continue
+            val position = try {
+                (ReflectionUtils.callMethod(rv, "getChildAdapterPosition", itemView) as? Number)
+                    ?.toInt()?.takeIf { it >= 0 }
+            } catch (_: Throwable) {
+                null
+            } ?: try {
+                (ReflectionUtils.callMethod(rv, "getChildLayoutPosition", itemView) as? Number)
+                    ?.toInt()?.takeIf { it >= 0 }
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            try {
+                applyGroupCentering(adapter, position, itemView)
+            } catch (t: Throwable) {
+                logError("Failed recentering lyrics row at $position: ${t.message}", t)
+            }
+        }
+    }
 
     private fun centerFlexboxView(view: View) = FlexboxCentering.center(view)
 

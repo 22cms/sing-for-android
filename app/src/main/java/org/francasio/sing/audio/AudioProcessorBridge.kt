@@ -12,6 +12,7 @@ class AudioProcessorBridge(
     private val resolveManagerInfo: () -> String?,
     private val onManagerInfoResolved: (String?) -> Unit,
     private val onEngineReady: () -> Unit,
+    private val onEngineFailed: () -> Unit = {},
     private val onSettingsChanged: () -> Unit,
     private val onPitchSyncRequired: (Long) -> Unit = {},
     private val logInfo: (String) -> Unit,
@@ -60,6 +61,7 @@ class AudioProcessorBridge(
 
             if (path == null) {
                 logError("Failed to resolve module APK path", null)
+                onEngineFailed()
                 return
             }
 
@@ -79,11 +81,14 @@ class AudioProcessorBridge(
                 onPitchSyncRequired = onPitchSyncRequired
             )
             newProcessor.onEngineReadyListener = onEngineReady
+            newProcessor.onEngineFailedListener = onEngineFailed
             processor = newProcessor
             if (newProcessor.isEngineReady) onEngineReady()
+            else if (newProcessor.isEngineFailed) onEngineFailed()
             logInfo("SingAudioProcessor initialized in background from $path (manager=$manager)")
         } catch (t: Throwable) {
             logError("Failed to initialize SingAudioProcessor", t)
+            onEngineFailed()
         }
     }
 

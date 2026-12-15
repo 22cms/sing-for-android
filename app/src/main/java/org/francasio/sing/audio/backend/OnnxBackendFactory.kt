@@ -62,8 +62,9 @@ object OnnxBackendFactory {
         modelInfo: ModelLoader.ModelInfo,
         moduleApkPath: String
     ): InferenceBackend {
-        val requireQnn = target != SingSettings.TARGET_CPU && target != SingSettings.TARGET_GPU
-        if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = requireQnn)) {
+        // Vendor/QNN libraries are checked lazily by findQnnLibrary() when the QNN
+        // provider is actually available, so CPU/NNAPI fallbacks still work without them.
+        if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = false)) {
             throw IllegalStateException("ONNX Runtime native libraries are unavailable")
         }
 
@@ -225,13 +226,11 @@ object OnnxBackendFactory {
         onProgress: (String, Float) -> Unit = { _, _ -> }
     ): Boolean {
         if (onnxNativeLibsLoaded) {
-            if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
-            return true
+            return if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress) else true
         }
         synchronized(this) {
             if (onnxNativeLibsLoaded) {
-                if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
-                return true
+                return if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress) else true
             }
             try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
             val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
@@ -260,8 +259,10 @@ object OnnxBackendFactory {
                     Log.e(TAG, "ONNX Runtime native libraries download failed")
                 }
             }
-            if (requireQnn) {
+            val vendorReady = if (requireQnn) {
                 ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
+            } else {
+                true
             }
 
             val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
@@ -273,7 +274,8 @@ object OnnxBackendFactory {
             val ready = ONNX_LIBS.all { it in loadedNames }
             onnxNativeLibsLoaded = ready
             if (!ready) Log.e(TAG, "ONNX Runtime native libraries unavailable")
-            return ready
+            if (requireQnn && !vendorReady) Log.e(TAG, "Required vendor/QNN native libraries unavailable")
+            return ready && (!requireQnn || vendorReady)
         }
     }
 

@@ -102,7 +102,14 @@ class SingAudioProcessor(
         private set
 
     @Volatile
+    var isEngineFailed: Boolean = false
+        private set
+
+    @Volatile
     var onEngineReadyListener: (() -> Unit)? = null
+
+    @Volatile
+    var onEngineFailedListener: (() -> Unit)? = null
 
     val bufferedCushionMs: Long
         get() = aiEngine?.let { engine ->
@@ -207,6 +214,9 @@ class SingAudioProcessor(
                 if (selectedModel.isEmpty()) {
                     val old = synchronized(this) {
                         if (released || generation != initializationGeneration.get()) return@execute
+                        // No model selected means there is nothing to run; show the
+                        // inactive state instead of a permanent loading blink.
+                        isEngineFailed = true
                         aiEngine.also {
                             aiEngine = null
                             isEngineReady = false
@@ -219,11 +229,13 @@ class SingAudioProcessor(
                 // Provider/JNI lookups can block; keep them off the playback monitor.
                 val qnnMode = SingSettings.getQnnUnmappedSocMode(context)
                 val variant = NativeLibDownloader.runtimeVariant(context)
+                val threadCountMatters =
+                    target != SingSettings.TARGET_NPU || ModelLoader.isFallbackActive
                 val needsRecreation = ModelLoader.currentModelId != selectedModel ||
                     ModelLoader.currentTarget != target ||
                     ModelLoader.currentQnnMode != qnnMode ||
                     ModelLoader.currentRuntimeVariant != variant ||
-                    (target != SingSettings.TARGET_NPU && ModelLoader.threadCount != threads)
+                    (threadCountMatters && ModelLoader.threadCount != threads)
                 if (needsRecreation) {
                     synchronized(this) {
                         if (generation == initializationGeneration.get()) isEngineReady = false
@@ -252,6 +264,7 @@ class SingAudioProcessor(
                         if (engine == null) aiEngine = AiStemSeparationEngine(backend)
                         if (changed) resetResampling()
                         syncEngineFlags(aiEngine)
+                        isEngineFailed = false
                         isEngineReady = true
                         changed
                     }
@@ -260,12 +273,30 @@ class SingAudioProcessor(
                     if (backendChanged) SingSettings.sendHeartbeat(context, managerInfo, ModelLoader.activeProviderShort)
                     onEngineReadyListener?.invoke()
                 } else {
-                    Log.w(TAG, "Backend initialization returned null")
+                    reportEngineFailure(generation, "Backend initialization returned null", null)
                 }
             } catch (e: Throwable) {
-                Log.e(TAG, "Failed to initialize AI Engine: ${e.message}", e)
+                reportEngineFailure(generation, "Failed to initialize AI Engine: ${e.message}", e)
             }
         }
+    }
+
+    private fun reportEngineFailure(generation: Long, message: String, error: Throwable?) {
+        if (released || generation != initializationGeneration.get()) return
+        val notify = synchronized(this) {
+            if (released || generation != initializationGeneration.get()) {
+                false
+            } else {
+                if (aiEngine == null) {
+                    isEngineReady = false
+                    isEngineFailed = true
+                }
+                true
+            }
+        }
+        if (!notify) return
+        if (error != null) Log.e(TAG, message, error) else Log.w(TAG, message)
+        onEngineFailedListener?.invoke()
     }
 
     private fun ensureCapacity(requiredSamples: Int) {

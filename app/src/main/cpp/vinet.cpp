@@ -7,6 +7,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <memory>
 #include <functional>
 #include <atomic>
 #include <thread>
@@ -47,20 +48,30 @@ struct Pool {
   std::atomic<uint64_t> gen{0};
   std::atomic<int> done{0};
   std::atomic<bool> stop{false};
+  std::atomic<bool> failed{false};
   const std::function<void(int,int)>* job = nullptr;
   std::mutex mx;
   std::condition_variable cv;
 
   Pool(int workers, std::vector<int> affinity) : nw(workers), aff(std::move(affinity)) {
-    for (int i = 0; i < nw; i++)
-      th.emplace_back([this, i] { pin_thread(i + 1); worker(i); });
+    try {
+      for (int i = 0; i < nw; i++)
+        th.emplace_back([this, i] { pin_thread(i); worker(i); });
+    } catch (...) {
+      { std::lock_guard<std::mutex> lk(mx); stop.store(true); }
+      cv.notify_all();
+      for (auto& t : th) if (t.joinable()) t.join();
+      throw;
+    }
   }
   void pin_thread(int idx) {
 #if defined(__linux__)
     if (aff.empty()) return;
+    const int cpu = aff[idx % aff.size()];
+    if (cpu < 0 || cpu >= (int)CPU_SETSIZE) return;
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(aff[idx % aff.size()], &set);
+    CPU_SET(cpu, &set);
     sched_setaffinity(0, sizeof(set), &set);
 #endif
   }
@@ -71,12 +82,21 @@ struct Pool {
   }
   void run(const std::function<void(int,int)>& f) {
     if (nw == 0) { f(0, 1); return; }
+    failed.store(false, std::memory_order_relaxed);
     job = &f;
     done.store(0, std::memory_order_relaxed);
     { std::lock_guard<std::mutex> lk(mx); gen.fetch_add(1, std::memory_order_release); }
     cv.notify_all();
-    f(0, nw + 1);   // main thread takes split 0
+    try {
+      f(0, nw + 1);   // main thread takes split 0
+    } catch (...) {
+      failed.store(true, std::memory_order_relaxed);
+    }
     while (done.load(std::memory_order_acquire) != nw) cpu_relax();
+    job = nullptr;
+    if (failed.load(std::memory_order_relaxed)) {
+      fprintf(stderr, "vinet: worker task failed\n");
+    }
   }
   void worker(int tid) {
     uint64_t last = 0;
@@ -105,7 +125,11 @@ struct Pool {
         }
       }
       last = g;
-      (*job)(tid + 1, nw + 1);   // main thread takes split 0
+      try {
+        if (job) (*job)(tid + 1, nw + 1);   // main thread takes split 0
+      } catch (...) {
+        failed.store(true, std::memory_order_relaxed);
+      }
       done.fetch_add(1, std::memory_order_release);
     }
   }
@@ -139,6 +163,8 @@ struct Vinet {
   int nthreads = 4;
   Pool* pool = nullptr;
   std::vector<float> stat_scratch;   // nthreads * 2 * 256
+  std::vector<float> work_scratch;   // per-thread scratch for kernels
+  size_t work_stride = 0;
   static constexpr int SCRATCH_STRIDE = 1024;
   static constexpr int EXPECTED_FRAMES = 4096;
   static constexpr uint32_t EXPECTED_SLOT_SIZE = 2 * EXPECTED_FRAMES; // stereo planar
@@ -185,7 +211,8 @@ bool Vinet::load(const char* path) {
   long sz = ftell(f);
   if (sz < 28 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return false; }
   const size_t total = (size_t)sz;
-  storage.resize(total);
+  // storage is a float buffer, so size it in floats rounded up to whole bytes.
+  storage.assign((total + 3) / 4, 0.0f);
   if (fread(storage.data(), 1, total, f) != total) { fclose(f); return false; }
   fclose(f);
 
@@ -461,11 +488,31 @@ bool Vinet::load(const char* path) {
 }
 
 void Vinet::init_threads(int workers, const std::vector<int>& affinity) {
-  nthreads = workers + 1;
-  stat_scratch.assign((size_t)(workers + 1) * 2 * 256, 0.f);
+  size_t need = 0;
+  for (const Op& o : ops) {
+    if (o.type == 1) {
+      if (o.w < wsize.size()) need = std::max(need, wsize[o.w] / 64);
+    } else if (o.type == 3) {
+      const uint64_t rows = (uint64_t)o.d0 * o.d1 * o.d2;
+      if (rows > 0 && o.state < slot_size.size()) {
+        need = std::max(need, (size_t)(slot_size[o.state] / rows) + (size_t)o.d3);
+      }
+    } else if (o.type == 10) {
+      if (o.d1 > 0 && o.w < wsize.size()) {
+        need = std::max(need, wsize[o.w] / (size_t)o.d1);
+      }
+    }
+  }
+  const size_t threads = (size_t)workers + 1;
+  std::vector<float> nextStat(threads * 2 * 256, 0.f);
+  std::vector<float> nextWork(threads * std::max<size_t>(need, 1), 0.f);
+  auto nextPool = std::make_unique<Pool>(workers, affinity);
   delete pool;
-  pool = new Pool(workers, affinity);
-  pool->pin_thread(0);   // main thread
+  pool = nextPool.release();
+  stat_scratch.swap(nextStat);
+  work_scratch.swap(nextWork);
+  work_stride = need;
+  nthreads = workers + 1;
 }
 
 static inline float leaky(float v, float alpha) { return v < 0.f ? alpha * v : v; }
@@ -589,7 +636,7 @@ void Vinet::k_stem(const Op& o, int tid, int tn) {
   const float* W = wptr[o.w];
   const float* bias = wptr[o.bias];
   int u0, u1; split_range(B * T, tid, tn, &u0, &u1);
-  std::vector<float> acc(CO);
+  float* acc = work_scratch.data() + (size_t)tid * work_stride;
   for (int u = u0; u < u1; u++) {
     const int b = u / T, i = u % T;
     for (int c = 0; c < CO; c++) acc[c] = bias[c];
@@ -631,13 +678,13 @@ void Vinet::k_dwstate(const Op& o, int tid, int tn) {
   const float* W = wptr[o.w];
   const float* bias = wptr[o.bias];
   int r0, r1; split_range(rows, tid, tn, &r0, &r1);
-  std::vector<float> tmp(S + T);
+  float* tmp = work_scratch.data() + (size_t)tid * work_stride;
   for (int r = r0; r < r1; r++) {
     const int c = r % C;
     float* strow = st + (size_t)r * S;
     const float* hrow = h + (size_t)r * T;
-    memcpy(tmp.data(), strow, S * 4);
-    memcpy(tmp.data() + S, hrow, T * 4);
+    memcpy(tmp, strow, S * 4);
+    memcpy(tmp + S, hrow, T * 4);
     const float w0 = W[c*3+0], w1 = W[c*3+1], w2 = W[c*3+2];
     const float bb = bias[c];
     float* orow = y + (size_t)r * T;
@@ -806,7 +853,7 @@ void Vinet::k_deconv(const Op& o, int tid, int tn) {
   const float bias = wptr[o.bias][0];
   const int F = T + 1;                           // frames incl. state
   const int ON = (F - 1) * stride - 2 * pad + K; // output length per batch
-  std::vector<float> accv(K);
+  float* accv = work_scratch.data() + (size_t)tid * work_stride;
   for (int b = tid; b < B; b += tn) {
     float* ob = y + (size_t)b * ON;
     for (int i = 0; i < ON; i++) ob[i] = bias;

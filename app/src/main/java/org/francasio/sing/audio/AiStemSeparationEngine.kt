@@ -1371,19 +1371,29 @@ class AiStemSeparationEngine(
         }
         // An inference may still be using the native DSP objects. Never free them early.
         var interrupted = false
+        val deadlineNs = System.nanoTime() + 10_000_000_000L
         while (workerThread.isAlive) {
+            val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
             try {
-                workerThread.join()
+                workerThread.join(remainingMs)
             } catch (_: InterruptedException) {
                 interrupted = true
             }
         }
-        withPipelineState {
-            stftEngine.close()
-            vrDspEngine.close()
-            bandscnetDsp.close()
-            synchronized(pitchLock) {
-                pitchShiftEngine.close()
+        if (workerThread.isAlive) {
+            // Freeing native DSP objects under a live native call would crash the
+            // host. The worker is a daemon thread, so leak the objects in this rare
+            // hung-inference case instead.
+            Log.w(TAG, "AI worker did not stop within timeout; leaving native DSP resources allocated")
+        } else {
+            withPipelineState {
+                stftEngine.close()
+                vrDspEngine.close()
+                bandscnetDsp.close()
+                synchronized(pitchLock) {
+                    pitchShiftEngine.close()
+                }
             }
         }
         if (interrupted) Thread.currentThread().interrupt()

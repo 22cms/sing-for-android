@@ -10,6 +10,14 @@ class UpdateCheckerTest {
         assertEquals("1.2.0", UpdateChecker.normalizeVersion("v1.2.0"))
         assertEquals("2.0", UpdateChecker.normalizeVersion("2.0"))
         assertNull(UpdateChecker.normalizeVersion("latest"))
+        assertNull(UpdateChecker.normalizeVersion("v2.0.0-rc1"))
+    }
+
+    @Test fun stableVersionRequirementsIgnorePrereleaseTags() {
+        assertTrue(org.francasio.sing.util.ModelLoader.isVersionAtLeast("1.3", "1.2.9"))
+        assertTrue(org.francasio.sing.util.ModelLoader.isVersionAtLeast("1.3", "v1.3"))
+        org.junit.Assert.assertFalse(org.francasio.sing.util.ModelLoader.isVersionAtLeast("1.2.9", "1.3"))
+        org.junit.Assert.assertFalse(org.francasio.sing.util.ModelLoader.isVersionAtLeast("1.3-rc1", "1.3"))
     }
 
     @Test fun comparesNumericVersions() {
@@ -45,6 +53,10 @@ class UpdateCheckerTest {
         ))
         assertNull(UpdateChecker.parseRelease(
             """{"tag_name":"v1.2-beta","html_url":"https://example.com","draft":false,"prerelease":true}""",
+            "1.1"
+        ))
+        assertNull(UpdateChecker.parseRelease(
+            """{"tag_name":"v1.2-beta","html_url":"https://github.com/22cms/sing-for-android/releases/tag/v1.2-beta","draft":false,"prerelease":false}""",
             "1.1"
         ))
     }

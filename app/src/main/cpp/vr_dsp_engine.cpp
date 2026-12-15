@@ -39,9 +39,18 @@ VrDspEngine::~VrDspEngine() {
 bool VrDspEngine::setWindowFrames(int frames) {
     if (!valid_window_frames(frames)) return false;
     if (frames == window_frames_) return true;
+    const int oldWindow = window_frames_;
+    const int oldRoi = roi_frames_;
     window_frames_ = frames;
     roi_frames_ = window_frames_ - 2 * OFFSET_FRAMES;
-    init_tables();
+    try {
+        init_tables();
+    } catch (...) {
+        window_frames_ = oldWindow;
+        roi_frames_ = oldRoi;
+        try { init_tables(); } catch (...) {}
+        throw;
+    }
     return true;
 }
 
@@ -88,6 +97,30 @@ void VrDspEngine::init_tables() {
     pcm_11k_.resize((chunk_samples_44k / 4) * 2);
 
     cached_spec_.resize(2 * VR_TOTAL_BINS * window_frames_);
+
+    const int chunk_44k = (window_frames_ - 1) * 512;
+    const int chunk_22k = chunk_44k / 2;
+    const int chunk_11k = chunk_44k / 4;
+    const int max_chunk = std::max(chunk_44k, std::max(chunk_22k, chunk_11k));
+    const int pad = VR_N_FFT / 2;
+    work_padded_.assign((size_t)max_chunk + 2 * pad, 0.0f);
+    work_fft_in_.assign((size_t)VR_N_FFT, 0.0f);
+    work_fft_cpx_.assign((size_t)VR_BINS_HALF, kiss_fft_cpx{0.0f, 0.0f});
+    spec_band_.assign((size_t)VR_BINS_HALF, kiss_fft_cpx{0.0f, 0.0f});
+    time_out_.assign((size_t)VR_N_FFT, 0.0f);
+
+    const int b1_samples = (roi_frames_ - 1) * 128;
+    const int b2_samples = (roi_frames_ - 1) * 256;
+    const int b3_samples = (roi_frames_ - 1) * 512;
+    b1_wave_.assign((size_t)b1_samples * 2, 0.0f);
+    b1_up_wave_.assign((size_t)b2_samples * 2, 0.0f);
+    b2_wave_.assign((size_t)b2_samples * 2, 0.0f);
+    b12_wave_.assign((size_t)b2_samples * 2, 0.0f);
+    b12_up_wave_.assign((size_t)b3_samples * 2, 0.0f);
+    b3_wave_.assign((size_t)b3_samples * 2, 0.0f);
+    accum_b1_.assign((size_t)b1_samples + VR_N_FFT, 0.0f);
+    accum_b2_.assign((size_t)b2_samples + VR_N_FFT, 0.0f);
+    accum_b3_.assign((size_t)b3_samples + VR_N_FFT, 0.0f);
 }
 
 static void apply_reflect_pad(const float* in, int frames, int ch, int pad, std::vector<float>& padded) {
@@ -131,9 +164,9 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
     HalfBand2x::downsample2x(pcm_22k_.data(), chunk_samples_22k, pcm_11k_.data());
 
     constexpr int PAD = VR_N_FFT / 2; // 384
-    std::vector<float> padded;
-    std::vector<float> fin(VR_N_FFT);
-    std::vector<kiss_fft_cpx> fout(VR_BINS_HALF);
+    auto& padded = work_padded_;
+    auto& fin = work_fft_in_;
+    auto& fout = work_fft_cpx_;
 
     const int plane = VR_TOTAL_BINS * window_frames_;
 
@@ -188,7 +221,7 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
         // --- Pre-filter bins [757..768) ---
         for (int t = 0; t < window_frames_; ++t) {
             float gp = 1.0f;
-            for (int b = 758; b < 768; ++b) {
+            for (int b = 757; b < 768; ++b) {
                 float g = std::pow(10.0f, -(b - 757) * (3.5f - gp) / 20.0f);
                 gp = g;
                 cached_spec_[ch * plane + b * window_frames_ + t].r *= g;
@@ -230,9 +263,9 @@ static void fft_lp_filter_internal(kiss_fft_cpx* spec, int num_bins, int bin_sta
     float g = 1.0f;
     float step = 1.0f / (bin_stop - bin_start);
     for (int b = bin_start; b < bin_stop && b < num_bins; ++b) {
-        g -= step;
         spec[b].r *= g;
         spec[b].i *= g;
+        g -= step;
     }
     for (int b = bin_stop; b < num_bins; ++b) {
         spec[b].r = 0.0f;
@@ -244,9 +277,9 @@ static void fft_hp_filter_internal(kiss_fft_cpx* spec, int num_bins, int bin_sta
     float g = 1.0f;
     float step = 1.0f / (bin_start - bin_stop);
     for (int b = bin_start; b > bin_stop && b >= 0; --b) {
-        g -= step;
         spec[b].r *= g;
         spec[b].i *= g;
+        g -= step;
     }
     for (int b = 0; b <= bin_stop && b < num_bins; ++b) {
         spec[b].r = 0.0f;
@@ -255,6 +288,7 @@ static void fft_hp_filter_internal(kiss_fft_cpx* spec, int num_bins, int bin_sta
 }
 
 void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k, bool extract_instrumental) {
+    if (!in_mask_tensor || !out_stereo_pcm_44k) return;
     const int plane_in = VR_TOTAL_BINS * window_frames_;
     const int plane_mask = VR_TOTAL_BINS * roi_frames_;
 
@@ -263,20 +297,21 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
     const int b3_samples = (roi_frames_ - 1) * 512;
     const int total_out_samples = roi_frames_ * 512;
 
-    std::vector<float> b1_wave(b1_samples * 2, 0.0f);
-    std::vector<float> b1_up_wave(b2_samples * 2, 0.0f);
-    std::vector<float> b2_wave(b2_samples * 2, 0.0f);
-    std::vector<float> b12_wave(b2_samples * 2, 0.0f);
-    std::vector<float> b12_up_wave(b3_samples * 2, 0.0f);
-    std::vector<float> b3_wave(b3_samples * 2, 0.0f);
+    auto& b1_wave = b1_wave_;
+    auto& b1_up_wave = b1_up_wave_;
+    auto& b2_wave = b2_wave_;
+    auto& b12_wave = b12_wave_;
+    auto& b12_up_wave = b12_up_wave_;
+    auto& b3_wave = b3_wave_;
 
     constexpr int PAD = VR_N_FFT / 2; // 384
-    std::vector<kiss_fft_cpx> spec_band(VR_BINS_HALF);
-    std::vector<float> time_out(VR_N_FFT);
+    auto& spec_band = spec_band_;
+    auto& time_out = time_out_;
 
     for (int ch = 0; ch < 2; ++ch) {
         // --- Synthesize Band 1 (11.025 kHz, hl=128) ---
-        std::vector<float> accum_b1(b1_samples + VR_N_FFT, 0.0f);
+        auto& accum_b1 = accum_b1_;
+        std::fill(accum_b1.begin(), accum_b1.end(), 0.0f);
         for (int t = 0; t < roi_frames_; ++t) {
             int src_t = OFFSET_FRAMES + t;
             std::fill(spec_band.begin(), spec_band.end(), kiss_fft_cpx{0.0f, 0.0f});
@@ -302,7 +337,8 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
         }
 
         // --- Synthesize Band 2 (22.05 kHz, hl=256) ---
-        std::vector<float> accum_b2(b2_samples + VR_N_FFT, 0.0f);
+        auto& accum_b2 = accum_b2_;
+        std::fill(accum_b2.begin(), accum_b2.end(), 0.0f);
         for (int t = 0; t < roi_frames_; ++t) {
             int src_t = OFFSET_FRAMES + t;
             std::fill(spec_band.begin(), spec_band.end(), kiss_fft_cpx{0.0f, 0.0f});
@@ -330,7 +366,8 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
         }
 
         // --- Synthesize Band 3 (44.1 kHz, hl=512) ---
-        std::vector<float> accum_b3(b3_samples + VR_N_FFT, 0.0f);
+        auto& accum_b3 = accum_b3_;
+        std::fill(accum_b3.begin(), accum_b3.end(), 0.0f);
         for (int t = 0; t < roi_frames_; ++t) {
             int src_t = OFFSET_FRAMES + t;
             std::fill(spec_band.begin(), spec_band.end(), kiss_fft_cpx{0.0f, 0.0f});

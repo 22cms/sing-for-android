@@ -108,6 +108,22 @@ struct MnnHandle {
     // inference itself (28 states per direction per block), so the host copies are
     // skipped while the device copy succeeds.
     bool scDeviceStates = false;
+
+    // Keep preloaded shared-library handles alive for as long as the session that
+    // needs them and release the dlopen references when the engine is destroyed.
+    void* qnnPreload = nullptr;
+    void* openclPreload = nullptr;
+
+    ~MnnHandle() {
+        if (qnnPreload) {
+            dlclose(qnnPreload);
+            qnnPreload = nullptr;
+        }
+        if (openclPreload) {
+            dlclose(openclPreload);
+            openclPreload = nullptr;
+        }
+    }
 };
 
 static void destroyMnnHandle(MnnHandle* h) {
@@ -337,10 +353,15 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
         MNN::BackendConfig::PrecisionMode targetPrecision = lowPrecision ?
             MNN::BackendConfig::Precision_Low : MNN::BackendConfig::Precision_Normal;
 
+        bool allowQnn = (backendPref == 0 || backendPref == 1);
+        bool allowOpenCL = (backendPref == 0 || backendPref == 2);
+        bool allowVulkan = (backendPref == 0 || backendPref == 2);
+        bool allowNnapi = (backendPref == 0 || backendPref == 1 || backendPref == 3);
+        bool cacheConfigured = false;
+
         // Ensure ADSP_LIBRARY_PATH is populated for Qualcomm DSP / Hexagon HTP.
         // Only select a directory that actually contains libQnnHtp.so.
         std::string activeQnnDir;
-        const char* adsp = getenv("ADSP_LIBRARY_PATH");
         const int userId = (int)(getuid() / 100000);
         std::vector<std::string> candidatePaths;
         {
@@ -363,55 +384,76 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
                 }
             }
         }
-        for (const auto& dir : candidatePaths) {
-            const std::string libPath = dir + "/libQnnHtp.so";
-            if (access(libPath.c_str(), R_OK) != 0) continue;
-            activeQnnDir = dir;
-            if (!adsp || strlen(adsp) == 0) {
-                setenv("ADSP_LIBRARY_PATH", dir.c_str(), 1);
-                setenv("DSP_LIBRARY_PATH", dir.c_str(), 1);
-                MLOG("Set ADSP_LIBRARY_PATH to %s", dir.c_str());
-            }
-            break;
-        }
-
-        // Preload libQnnHtp.so if available
-        void* qnnHtpHandle = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_GLOBAL);
-        if (!qnnHtpHandle) {
+        if (allowQnn) {
             for (const auto& dir : candidatePaths) {
                 const std::string libPath = dir + "/libQnnHtp.so";
                 if (access(libPath.c_str(), R_OK) != 0) continue;
-                qnnHtpHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_GLOBAL);
-                if (qnnHtpHandle) {
-                    MLOG("Preloaded %s for MNN QNN backend", libPath.c_str());
-                    break;
+                activeQnnDir = dir;
+                break;
+            }
+        }
+        if (!activeQnnDir.empty()) {
+            auto addEnvDir = [](const char* name, const std::string& dir) {
+                const char* current = getenv(name);
+                if (current && *current) {
+                    const std::string existing(current);
+                    size_t start = 0;
+                    while (start <= existing.size()) {
+                        const size_t end = existing.find(';', start);
+                        const std::string token = existing.substr(
+                            start, end == std::string::npos ? std::string::npos : end - start);
+                        if (token == dir) return;
+                        if (end == std::string::npos) break;
+                        start = end + 1;
+                    }
+                    setenv(name, (dir + ";" + existing).c_str(), 1);
+                } else {
+                    setenv(name, dir.c_str(), 1);
+                }
+            };
+            addEnvDir("ADSP_LIBRARY_PATH", activeQnnDir);
+            addEnvDir("DSP_LIBRARY_PATH", activeQnnDir);
+            MLOG("Added %s to ADSP/DSP_LIBRARY_PATH", activeQnnDir.c_str());
+        }
+
+        // Preload libQnnHtp.so only when the requested backend can use it.
+        if (allowQnn) {
+            void* qnnHtpHandle = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_GLOBAL);
+            if (!qnnHtpHandle) {
+                for (const auto& dir : candidatePaths) {
+                    const std::string libPath = dir + "/libQnnHtp.so";
+                    if (access(libPath.c_str(), R_OK) != 0) continue;
+                    qnnHtpHandle = dlopen(libPath.c_str(), RTLD_NOW | RTLD_GLOBAL);
+                    if (qnnHtpHandle) {
+                        MLOG("Preloaded %s for MNN QNN backend", libPath.c_str());
+                        break;
+                    }
+                }
+            }
+            h->qnnPreload = qnnHtpHandle;
+        }
+
+        // Preload OpenCL only for GPU/NPU/auto backends.
+        if (allowOpenCL) {
+            const char* openclPaths[] = {
+                "libOpenCL.so",
+                "/vendor/lib64/libOpenCL.so",
+                "/system/vendor/lib64/libOpenCL.so",
+                "/system/lib64/libOpenCL.so",
+                "/vendor/lib/libOpenCL.so",
+                nullptr
+            };
+            for (int i = 0; openclPaths[i]; i++) {
+                if (access(openclPaths[i], R_OK) == 0 || i == 0) {
+                    void* clHandle = dlopen(openclPaths[i], RTLD_NOW | RTLD_GLOBAL);
+                    if (clHandle) {
+                        MLOG("Preloaded OpenCL from %s", openclPaths[i]);
+                        h->openclPreload = clHandle;
+                        break;
+                    }
                 }
             }
         }
-
-        // Preload OpenCL if available
-        const char* openclPaths[] = {
-            "libOpenCL.so",
-            "/vendor/lib64/libOpenCL.so",
-            "/system/vendor/lib64/libOpenCL.so",
-            "/system/lib64/libOpenCL.so",
-            nullptr
-        };
-        for (int i = 0; openclPaths[i]; i++) {
-            if (access(openclPaths[i], R_OK) == 0 || i == 0) {
-                void* clHandle = dlopen(openclPaths[i], RTLD_NOW | RTLD_GLOBAL);
-                if (clHandle) {
-                    MLOG("Preloaded OpenCL from %s", openclPaths[i]);
-                    break;
-                }
-            }
-        }
-
-        bool allowQnn = (backendPref == 0 || backendPref == 1);
-        bool allowOpenCL = (backendPref == 0 || backendPref == 2);
-        bool allowVulkan = (backendPref == 0 || backendPref == 2);
-        bool allowNnapi = (backendPref == 0 || backendPref == 1 || backendPref == 3);
-        bool cacheConfigured = false;
 
         if (allowQnn && !h->sess) {
             // 1. Try Qualcomm QNN (Hexagon HTP NPU)
@@ -516,7 +558,10 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
                     }
                 }
             } catch (...) {
-                h->sess = nullptr;
+                if (h->sess) {
+                    try { h->interp->releaseSession(h->sess); } catch (...) {}
+                    h->sess = nullptr;
+                }
             }
         }
 

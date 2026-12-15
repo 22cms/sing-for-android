@@ -18,6 +18,9 @@ object XposedStatus {
     @Volatile
     private var isListenerRegistered = false
 
+    @Volatile
+    private var statusListener: (() -> Unit)? = null
+
     @JvmStatic
     fun isModuleLoaded(): Boolean {
         return false
@@ -29,6 +32,7 @@ object XposedStatus {
     }
 
     fun initServiceListener(onStatusChanged: () -> Unit = {}) {
+        statusListener = onStatusChanged
         if (isListenerRegistered) return
         isListenerRegistered = true
         try {
@@ -37,17 +41,23 @@ object XposedStatus {
                     boundService = service
                     serviceFrameworkName = try { service.frameworkName } catch (_: Throwable) { null }
                     serviceFrameworkVersion = try { service.frameworkVersion } catch (_: Throwable) { null }
-                    onStatusChanged()
+                    statusListener?.invoke()
                 }
 
                 override fun onServiceDied(service: XposedService) {
                     boundService = null
-                    onStatusChanged()
+                    statusListener?.invoke()
                 }
             })
         } catch (_: Throwable) {
             // LibXposed service helper registration failed or not supported
+            isListenerRegistered = false
+            statusListener = null
         }
+    }
+
+    fun clearServiceListener() {
+        statusListener = null
     }
 
     fun isBound(): Boolean = boundService != null

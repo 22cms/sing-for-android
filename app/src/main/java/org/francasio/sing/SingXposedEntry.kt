@@ -71,6 +71,7 @@ class SingXposedEntry : XposedModule() {
         },
         onManagerInfoResolved = { detectedManagerInfo = it },
         onEngineReady = { onEngineReady() },
+        onEngineFailed = { onEngineFailed() },
         onSettingsChanged = { onSettingsChanged() },
         onPitchSyncRequired = { delayMs -> vocalControlHooks.requestSyncReset(delayMs) },
         logInfo = ::logInfo,
@@ -206,6 +207,8 @@ class SingXposedEntry : XposedModule() {
         var currentVocalCtrl: WeakReference<View>? = null
 
         private var loadingBlinkAnimator: android.animation.ValueAnimator? = null
+        @Volatile
+        private var engineInitFailed: Boolean = false
 
         fun startLoadingBlink(view: View) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -255,9 +258,10 @@ class SingXposedEntry : XposedModule() {
             ) ?: vocalCtrl
 
             val isReady = audioProcessor?.isEngineReady == true
+            val failed = engineInitFailed || audioProcessor?.isEngineFailed == true
             val hasModels = org.francasio.sing.provider.SingSettings.hasDownloadedModels || isReady
 
-            if (!hasModels) {
+            if (!hasModels || failed) {
                 stopLoadingBlink(vocalCtrl)
                 iconView.alpha = 0.40f
             } else if (!isReady) {
@@ -268,7 +272,16 @@ class SingXposedEntry : XposedModule() {
             }
         }
 
+        fun onEngineFailed() {
+            engineInitFailed = true
+            mainHandler.post {
+                Log.w(TAG, "Neural engine initialization failed; stopping loading state")
+                currentVocalCtrl?.get()?.let { updateVocalButtonState(it) }
+            }
+        }
+
         fun onEngineReady() {
+            engineInitFailed = false
             mainHandler.post {
                 Log.i(TAG, "Neural engine is ready!")
                 currentVocalCtrl?.get()?.let { updateVocalButtonState(it) }
@@ -305,6 +318,7 @@ class SingXposedEntry : XposedModule() {
         private var isVocalOffHooked: Boolean = false
         private var currentVocalOff: WeakReference<ImageView>? = null
         var isLosslessBadgeSuppressed: Boolean = false
+        @Volatile
         var internalSeekInProgress: Boolean = false
         var cachedVacClass: Class<*>? = null
         private var defaultM0: Float? = null

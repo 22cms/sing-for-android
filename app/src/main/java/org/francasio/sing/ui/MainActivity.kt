@@ -1044,9 +1044,13 @@ class MainActivity : ComponentActivity() {
             val target = intent.getStringExtra("hardware_target") ?: if (intent.getBooleanExtra("force_cpu", false)) SingSettings.TARGET_CPU else SingSettings.hardwareTarget
             val m = intent.getStringExtra("model_id") ?: SingSettings.selectedModelId
             val dbg = intent.getIntExtra("qnn_debug", 0)
-            if (dbg > 0) OnnxBackendFactory.qnnDebug = dbg
+            OnnxBackendFactory.qnnDebug = dbg
             OnnxBackendFactory.bypassXnnpack = intent.getBooleanExtra("bypass_xnnpack", false)
-            val mnnBackend = intent.getIntExtra("mnn_backend", org.francasio.sing.audio.backend.MnnInferenceBackend.targetToPreference(target))
+            val mnnBackend = if (intent.hasExtra("mnn_backend")) {
+                intent.getIntExtra("mnn_backend", org.francasio.sing.audio.backend.MnnInferenceBackend.BACKEND_AUTO)
+            } else {
+                org.francasio.sing.audio.backend.MnnInferenceBackend.BACKEND_AUTO
+            }
             org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = mnnBackend
             if (intent.hasExtra("mnn_low_precision")) {
                 SingSettings.mnnLowPrecision = intent.getBooleanExtra("mnn_low_precision", SingSettings.mnnLowPrecision)
@@ -1056,8 +1060,14 @@ class MainActivity : ComponentActivity() {
                 return
             }
             bgExecutor.execute {
-                runBenchmark(t, target, m) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
-                    android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
+                try {
+                    runBenchmark(t, target, m) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
+                        android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
+                    }
+                } finally {
+                    org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference =
+                        org.francasio.sing.audio.backend.MnnInferenceBackend.BACKEND_AUTO
+                    OnnxBackendFactory.qnnDebug = 0
                 }
             }
         }
@@ -1081,6 +1091,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        XposedStatus.clearServiceListener()
         synchronized(SingSettings) {
             if (SingSettings.onLocalSettingsChanged === localSettingsChangedCallback) {
                 SingSettings.onLocalSettingsChanged = null

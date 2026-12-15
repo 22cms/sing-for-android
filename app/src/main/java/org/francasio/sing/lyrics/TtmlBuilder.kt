@@ -305,6 +305,7 @@ object TtmlBuilder {
 
             val stamps = yrcWord.findAll(body).toList()
             val words = ArrayList<TimedWord>()
+            var previousTrailingSpace = false
             stamps.forEachIndexed { index, stamp ->
                 val textStart = stamp.range.last + 1
                 val textEnd = stamps.getOrNull(index + 1)?.range?.first ?: body.length
@@ -313,7 +314,12 @@ object TtmlBuilder {
                 if (wordText.isBlank()) return@forEachIndexed
                 val wordStart = stamp.groupValues[1].toLongOrNull() ?: return@forEachIndexed
                 val wordLength = stamp.groupValues[2].toLongOrNull() ?: 0L
-                words.add(TimedWord(wordText, wordStart, wordStart + maxOf(wordLength, 10L)))
+                // Preserve the provider's spacing: English words carry spaces, while CJK
+                // words often sit back to back and must not gain a space between spans.
+                val spaceBefore = words.isNotEmpty() &&
+                    (previousTrailingSpace || wordText.firstOrNull()?.isWhitespace() == true)
+                words.add(TimedWord(wordText, wordStart, wordStart + maxOf(wordLength, 10L), spaceBefore))
+                previousTrailingSpace = wordText.lastOrNull()?.isWhitespace() == true
             }
 
             val text = if (words.isEmpty()) body.trim()

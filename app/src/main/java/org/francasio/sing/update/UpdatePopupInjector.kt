@@ -60,11 +60,14 @@ class UpdatePopupInjector(
 
     private val installed = AtomicBoolean(false)
     private val checkStarted = AtomicBoolean(false)
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AppleSing_UpdateCheck").apply { isDaemon = true }
+    }
 
     private var appContext: Context? = null
     private var resumedActivity: WeakReference<Activity>? = null
     private var pendingUpdate: UpdateInfo? = null
+    @Volatile
     private var debugMode = false
 
     private var hostActivity: WeakReference<Activity>? = null
@@ -90,8 +93,7 @@ class UpdatePopupInjector(
         // If the check already found an update while the app was not resumed,
         // show it now.
         pendingUpdate?.let { update ->
-            pendingUpdate = null
-            showOnUiThread(activity, update)
+            if (show(activity, update)) pendingUpdate = null
             return
         }
 
@@ -122,14 +124,18 @@ class UpdatePopupInjector(
                 logInfo("Update check finished: ${update.currentVersion} -> ${update.availableVersion} (debug=$debug)")
                 mainHandler.post {
                     val current = resumedActivity?.get()
-                    if (current != null && !current.isFinishing && !current.isDestroyed) {
+                    if (current != null && !current.isFinishing && !current.isDestroyed &&
                         show(current, update)
+                    ) {
+                        pendingUpdate = null
                     } else {
                         pendingUpdate = update
                     }
                 }
             } catch (t: Throwable) {
                 logError("Update check failed", t)
+            } finally {
+                worker.shutdown()
             }
         }
     }
@@ -150,19 +156,15 @@ class UpdatePopupInjector(
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
-    private fun showOnUiThread(activity: Activity, update: UpdateInfo) {
-        mainHandler.post { show(activity, update) }
-    }
+    private fun show(activity: Activity, update: UpdateInfo): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return false
+        if (composeView?.get() != null) return true
 
-    private fun show(activity: Activity, update: UpdateInfo) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        if (composeView?.get() != null) return
-
-        val decor = activity.window?.decorView as? ViewGroup ?: return
+        val decor = activity.window?.decorView as? ViewGroup ?: return false
         val moduleResources = loadModuleResources(activity)
         if (moduleResources == null) {
             logError("Could not load module resources; update popup not shown", null)
-            return
+            return false
         }
 
         val moduleContext = ModuleResourceContext(activity, moduleResources)
@@ -172,10 +174,10 @@ class UpdatePopupInjector(
         val view = ComposeView(moduleContext)
         // Compose resolves the lifecycle owner from the window's root view, not
         // from the ComposeView we add. Tag the decor too, otherwise composition
-        // creation throws "ViewTreeLifecycleOwner not found". Keep the host's
-        // own owner when it already exposes one.
+        // creation throws "ViewTreeLifecycleOwner not found". Ignore a destroyed
+        // fallback owner left behind by an earlier popup.
         val existingOwner = decor.findViewTreeLifecycleOwner()
-        if (existingOwner == null) {
+        if (existingOwner == null || existingOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
             HostLifecycleOwner().also {
                 injectedOwner = it
                 decor.setViewTreeLifecycleOwner(it)
@@ -183,6 +185,9 @@ class UpdatePopupInjector(
                 decor.setViewTreeSavedStateRegistryOwner(it)
                 view.setViewTreeSavedStateRegistryOwner(it)
             }
+        } else {
+            view.setViewTreeLifecycleOwner(existingOwner)
+            (existingOwner as? SavedStateRegistryOwner)?.let { view.setViewTreeSavedStateRegistryOwner(it) }
         }
 
         view.setContent {
@@ -222,6 +227,7 @@ class UpdatePopupInjector(
         composeView = WeakReference(view)
         hostActivity = WeakReference(activity)
         logInfo("Showing update popup inside Apple Music")
+        return true
     }
 
     private fun dismiss(defer: Boolean, update: UpdateInfo) {
@@ -327,7 +333,9 @@ class UpdatePopupInjector(
         }
 
         fun destroy() {
-            registry.currentState = Lifecycle.State.DESTROYED
+            if (registry.currentState != Lifecycle.State.DESTROYED) {
+                registry.currentState = Lifecycle.State.DESTROYED
+            }
         }
     }
 }

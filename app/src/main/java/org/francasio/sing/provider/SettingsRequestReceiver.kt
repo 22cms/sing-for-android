@@ -4,62 +4,102 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import java.util.concurrent.Executors
 
 class SettingsRequestReceiver : BroadcastReceiver() {
+
+    companion object {
+        private val worker = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "AppleSing_SettingsReceiver").apply { isDaemon = true }
+        }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            Log.i("AppleSing_Settings", "App updated (MY_PACKAGE_REPLACED): re-fetching models.json...")
-            org.francasio.sing.util.ModelLoader.refreshModels(context) {
-                val selectedId = SingSettings.selectedModelId
-                val updatedInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(selectedId)
-                if (updatedInfo != null) {
-                    org.francasio.sing.util.ModelLoader.saveSelectedModel(context, updatedInfo)
-                    val reply = SingSettings.createSettingsUpdateIntent(context, "com.apple.android.music")
-                    context.sendBroadcast(reply)
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_MY_PACKAGE_REPLACED && action != SingSettings.ACTION_REQUEST_SETTINGS) {
+            return
+        }
+        val appContext = context.applicationContext ?: context
+        val pendingResult = goAsync()
+
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            worker.execute {
+                try {
+                    Log.i("AppleSing_Settings", "App updated (MY_PACKAGE_REPLACED): re-fetching models.json...")
+                    SingSettings.loadLocal(appContext)
+                    org.francasio.sing.util.ModelLoader.refreshModels(appContext) {
+                        try {
+                            val selectedId = SingSettings.selectedModelId
+                            val updatedInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(selectedId)
+                            if (updatedInfo != null) {
+                                org.francasio.sing.util.ModelLoader.saveSelectedModel(appContext, updatedInfo)
+                                val reply = SingSettings.createSettingsUpdateIntent(appContext, "com.apple.android.music")
+                                appContext.sendBroadcast(reply)
+                            }
+                        } catch (t: Throwable) {
+                            Log.w("AppleSing_Settings", "Post-update model refresh failed: ${t.message}")
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w("AppleSing_Settings", "Could not start model refresh after update: ${t.message}")
+                } finally {
+                    try {
+                        pendingResult.finish()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
             return
         }
 
-        if (intent.action == SingSettings.ACTION_REQUEST_SETTINGS) {
-            // Exported broadcasts are notifications only. Heartbeats must come
-            // through the provider, where Binder identifies the actual caller.
-            SingSettings.loadLocal(context)
-            // Make sure the catalog is in memory before resolving the model:
-            // without it the lookup used to fabricate native engine info for ANY
-            // selection, and the module registered that as a dynamic model -
-            // which made Apple Music run Vi-NNet no matter what was selected.
-            // loadModels' sources here are all local and cheap (sdcard, filesDir
-            // cache, provider, assets); the network fetch only runs off-main.
-            try {
-                org.francasio.sing.util.ModelLoader.loadModels(context)
-            } catch (t: Throwable) {
-                Log.w("AppleSing_Settings", "Could not prepare model catalog: ${t.message}")
-            }
-            // null when the catalog really does not contain the id: then send the
-            // selection id only and let the module resolve it against its own
-            // catalog instead of shipping fabricated file/engine info.
-            val modelInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(SingSettings.selectedModelId)
+        if (action == SingSettings.ACTION_REQUEST_SETTINGS) {
+            worker.execute {
+                try {
+                    // Exported broadcasts are notifications only. Heartbeats must come
+                    // through the provider, where Binder identifies the actual caller.
+                    SingSettings.loadLocal(appContext)
+                    // Make sure the catalog is in memory before resolving the model:
+                    // without it the lookup used to fabricate native engine info for ANY
+                    // selection, and the module registered that as a dynamic model -
+                    // which made Apple Music run Vi-NNet no matter what was selected.
+                    try {
+                        org.francasio.sing.util.ModelLoader.loadModels(appContext)
+                    } catch (t: Throwable) {
+                        Log.w("AppleSing_Settings", "Could not prepare model catalog: ${t.message}")
+                    }
+                    // null when the catalog really does not contain the id: then send the
+                    // selection id only and let the module resolve it against its own
+                    // catalog instead of shipping fabricated file/engine info.
+                    val modelInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(SingSettings.selectedModelId)
 
-            val baseUri = android.net.Uri.parse("content://org.francasio.sing.provider/")
-            try {
-                context.grantUriPermission(
-                    "com.apple.android.music",
-                    baseUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                )
-            } catch (t: Throwable) {
-                Log.w("AppleSing_Settings", "Failed to grant URI permission to com.apple.android.music: ${t.message}")
-            }
+                    val baseUri = android.net.Uri.parse("content://org.francasio.sing.provider/")
+                    try {
+                        appContext.grantUriPermission(
+                            "com.apple.android.music",
+                            baseUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                        )
+                    } catch (t: Throwable) {
+                        Log.w("AppleSing_Settings", "Failed to grant URI permission to com.apple.android.music: ${t.message}")
+                    }
 
-            // NOTE: no data URI / grant flags here on purpose - a dynamically
-            // registered IntentFilter(action) does not match intents that carry
-            // data, which silently stopped this reply from ever reaching the
-            // module. The explicit grantUriPermission above already gives Apple
-            // Music access to the provider.
-            val reply = SingSettings.createSettingsUpdateIntent(context, "com.apple.android.music")
-            context.sendBroadcast(reply)
-            Log.i("AppleSing_Settings", "Replied to REQUEST_SETTINGS: apk=${context.applicationInfo.sourceDir}, preserveSide=${SingSettings.preserveSide}, twoWaySlider=${SingSettings.twoWaySlider}, threads=${SingSettings.threadCount}, ecoMode=${SingSettings.ecoMode}, target=${SingSettings.hardwareTarget} (forceCpu=${SingSettings.forceCpu}), model=${SingSettings.selectedModelId} (${modelInfo?.fileName ?: "catalog entry not found - module resolves id itself"}), allowZeroFloor=${SingSettings.allowZeroFloor}, forceSongEligibility=${SingSettings.forceSongEligibility}")
+                    // NOTE: no data URI / grant flags here on purpose - a dynamically
+                    // registered IntentFilter(action) does not match intents that carry
+                    // data, which silently stopped this reply from ever reaching the
+                    // module. The explicit grantUriPermission above already gives Apple
+                    // Music access to the provider.
+                    val reply = SingSettings.createSettingsUpdateIntent(appContext, "com.apple.android.music")
+                    appContext.sendBroadcast(reply)
+                    Log.i("AppleSing_Settings", "Replied to REQUEST_SETTINGS: apk=${appContext.applicationInfo.sourceDir}, preserveSide=${SingSettings.preserveSide}, twoWaySlider=${SingSettings.twoWaySlider}, threads=${SingSettings.threadCount}, ecoMode=${SingSettings.ecoMode}, target=${SingSettings.hardwareTarget} (forceCpu=${SingSettings.forceCpu}), model=${SingSettings.selectedModelId} (${modelInfo?.fileName ?: "catalog entry not found - module resolves id itself"}), allowZeroFloor=${SingSettings.allowZeroFloor}, forceSongEligibility=${SingSettings.forceSongEligibility}")
+                } catch (t: Throwable) {
+                    Log.w("AppleSing_Settings", "Failed handling REQUEST_SETTINGS: ${t.message}")
+                } finally {
+                    try {
+                        pendingResult.finish()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
         }
     }
 }

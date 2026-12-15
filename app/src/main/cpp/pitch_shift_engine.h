@@ -158,6 +158,7 @@ private:
     bool workerStarted_ = false;
     bool workerStop_ = false;
     bool workerHasTask_ = false;
+    bool workerFailed_ = false;
     const float* workerVocalIn_ = nullptr;
     int workerInFrames_ = 0;
     bool workerUseSteps_ = false;
@@ -171,6 +172,7 @@ private:
     bool workerStarted2_ = false;
     bool workerStop2_ = false;
     bool workerHasTask2_ = false;
+    bool workerFailed2_ = false;
     const float* workerSideIn_ = nullptr;
     int workerSideFrames_ = 0;
     bool workerSideUseSteps_ = false;

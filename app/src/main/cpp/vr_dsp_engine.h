@@ -112,6 +112,23 @@ private:
     // Flat layout: ch * (VR_TOTAL_BINS * window_frames) + bin * window_frames + t
     std::vector<kiss_fft_cpx> cached_spec_;
 
+    // Scratch buffers reused by forward/inverse so the per-block DSP path does
+    // not allocate on the heap.
+    std::vector<float> work_padded_;
+    std::vector<float> work_fft_in_;
+    std::vector<kiss_fft_cpx> work_fft_cpx_;
+    std::vector<kiss_fft_cpx> spec_band_;
+    std::vector<float> time_out_;
+    std::vector<float> b1_wave_;
+    std::vector<float> b1_up_wave_;
+    std::vector<float> b2_wave_;
+    std::vector<float> b12_wave_;
+    std::vector<float> b12_up_wave_;
+    std::vector<float> b3_wave_;
+    std::vector<float> accum_b1_;
+    std::vector<float> accum_b2_;
+    std::vector<float> accum_b3_;
+
     void init_tables();
 };
 

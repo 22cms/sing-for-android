@@ -209,6 +209,19 @@ object ModelLoader {
     var catalogVersion by mutableIntStateOf(0)
         private set
 
+    @Volatile
+    private var lastCatalogStamp: String? = null
+
+    /** Compose snapshot state must only be written on the main thread. */
+    private fun bumpCatalogVersion() {
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            catalogVersion++
+        } else {
+            android.os.Handler(mainLooper).post { catalogVersion++ }
+        }
+    }
+
     private const val SELECTED_MODEL_FILE = "selected_model.json"
 
     fun saveSelectedModel(context: Context, info: ModelInfo) {
@@ -381,9 +394,10 @@ object ModelLoader {
                     defsMerged.add(dynamicDefinitionOf(dyn))
                 }
             }
+            val changed = MODEL_DEFINITIONS != defsMerged || AVAILABLE_MODELS != combined
             MODEL_DEFINITIONS = defsMerged
             AVAILABLE_MODELS = combined
-            catalogVersion++
+            if (changed) bumpCatalogVersion()
         }
     }
 
@@ -426,23 +440,8 @@ object ModelLoader {
      * Returns true if [current] semantic version is greater than or equal to [required].
      * e.g. isVersionAtLeast("1.1", "1.1") -> true, isVersionAtLeast("1.0", "1.1") -> false
      */
-    fun isVersionAtLeast(current: String, required: String): Boolean {
-        val cleanReq = required.trimStart('v', 'V').trim()
-        if (cleanReq.isEmpty()) return true
-        val cleanCur = current.trimStart('v', 'V').trim()
-        if (cleanCur.isEmpty()) return false
-
-        val curParts = cleanCur.split(".").map { it.toIntOrNull() ?: 0 }
-        val reqParts = cleanReq.split(".").map { it.toIntOrNull() ?: 0 }
-        val maxLen = maxOf(curParts.size, reqParts.size)
-        for (i in 0 until maxLen) {
-            val c = curParts.getOrElse(i) { 0 }
-            val r = reqParts.getOrElse(i) { 0 }
-            if (c < r) return false
-            if (c > r) return true
-        }
-        return true
-    }
+    fun isVersionAtLeast(current: String, required: String): Boolean =
+        VersionUtils.isAtLeast(current, required)
 
     fun parseModelsJson(jsonStr: String, appVersion: String = ENGINE_VERSION): Pair<List<ModelDefinition>, List<ModelInfo>> {
         val root = JSONObject(jsonStr)
@@ -703,6 +702,24 @@ object ModelLoader {
         return fetchCatalogFromTunnel(context)
     }
 
+    private fun loadCatalogFromFile(f: File): Boolean {
+        val stamp = try {
+            "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+        } catch (_: Throwable) {
+            null
+        }
+        if (stamp != null && stamp == lastCatalogStamp && MODEL_DEFINITIONS.isNotEmpty()) {
+            return true
+        }
+        if (!f.exists() || !f.canRead() || f.length() <= 0) return false
+        val jsonStr = f.readText()
+        val parsed = parseModelsJson(jsonStr)
+        updateModelCatalog(parsed.first, parsed.second)
+        lastCatalogStamp = stamp
+        Log.i(TAG, "Loaded models.json from ${f.absolutePath}")
+        return true
+    }
+
     fun loadModels(context: Context?): List<ModelDefinition> {
         if (context == null) return MODEL_DEFINITIONS
         loadSelectedModel(context)
@@ -728,11 +745,7 @@ object ModelLoader {
             )
             for (f in sdcardJsonCandidates) {
                 try {
-                    if (f.exists() && f.canRead() && f.length() > 0) {
-                        val jsonStr = f.readText()
-                        val parsed = parseModelsJson(jsonStr)
-                        updateModelCatalog(parsed.first, parsed.second)
-                        Log.i(TAG, "Loaded models.json from ${f.absolutePath}")
+                    if (f.exists() && f.canRead() && f.length() > 0 && loadCatalogFromFile(f)) {
                         return MODEL_DEFINITIONS
                     }
                 } catch (_: Throwable) {}
@@ -743,11 +756,7 @@ object ModelLoader {
         val cached = File(context.filesDir, "models.json")
         if (cached.exists() && cached.length() > 0) {
             try {
-                val jsonStr = cached.readText()
-                val parsed = parseModelsJson(jsonStr)
-                updateModelCatalog(parsed.first, parsed.second)
-                Log.i(TAG, "Loaded models.json from ${cached.absolutePath}")
-                return MODEL_DEFINITIONS
+                if (loadCatalogFromFile(cached)) return MODEL_DEFINITIONS
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed reading cached models.json: ${t.message}")
             }
@@ -758,10 +767,15 @@ object ModelLoader {
             try {
                 val contentUri = Uri.parse("content://org.francasio.sing.provider/models/models.json")
                 context.contentResolver.openInputStream(contentUri)?.use { input ->
-                    val jsonStr = input.bufferedReader().readText()
+                    val jsonStr = input.bufferedReader(Charsets.UTF_8).readText()
                     val parsed = parseModelsJson(jsonStr)
                     try { cached.writeText(jsonStr) } catch (_: Throwable) {}
                     updateModelCatalog(parsed.first, parsed.second)
+                    lastCatalogStamp = try {
+                        "${cached.absolutePath}:${cached.length()}:${cached.lastModified()}"
+                    } catch (_: Throwable) {
+                        null
+                    }
                     Log.i(TAG, "Loaded models.json from ContentProvider")
                     return MODEL_DEFINITIONS
                 }
@@ -806,6 +820,11 @@ object ModelLoader {
                     updateModelCatalog(parsed.first, parsed.second)
                     val cached = File(appContext.filesDir, "models.json")
                     cached.writeText(fetchedJson)
+                    lastCatalogStamp = try {
+                        "${cached.absolutePath}:${cached.length()}:${cached.lastModified()}"
+                    } catch (_: Throwable) {
+                        null
+                    }
                     Log.i(TAG, "Updated models.json with ${parsed.first.size} models and ${parsed.second.size} versions")
                 } catch (t: Throwable) {
                     Log.w(TAG, "Failed parsing fetched models.json: ${t.message}")
@@ -866,17 +885,40 @@ object ModelLoader {
 
     val isFallbackActive: Boolean
         get() {
-            if (currentTarget == SingSettings.TARGET_NPU) {
-                return !activeProviderShort.contains("HTP", ignoreCase = true) && !activeProviderShort.contains("NPU", ignoreCase = true)
+            if (currentTarget == SingSettings.TARGET_CPU) return false
+            val provider = activeProviderShort.trim().lowercase()
+            if (provider.isEmpty() || provider == "unknown") return true
+            // "CPU (NPU unavailable)" and similar labels mention the requested
+            // accelerator even though they are software fallbacks.
+            if (provider.startsWith("cpu") ||
+                provider.startsWith("onnx runtime cpu") ||
+                provider.startsWith("onnx runtime xnnpack") ||
+                provider.startsWith("mnn cpu") ||
+                provider.startsWith("native ") ||
+                provider.contains("unavailable") ||
+                provider.contains("fallback")
+            ) {
+                return true
             }
-            if (currentTarget == SingSettings.TARGET_GPU) {
-                return !activeProviderShort.contains("GPU", ignoreCase = true) && !activeProviderShort.contains("OpenCL", ignoreCase = true) && !activeProviderShort.contains("Vulkan", ignoreCase = true)
+            return when (currentTarget) {
+                SingSettings.TARGET_NPU ->
+                    !(provider.contains("htp") || provider.contains("npu") ||
+                        (provider.contains("qnn") && !provider.contains("cpu")))
+                SingSettings.TARGET_GPU ->
+                    !(provider.contains("gpu") || provider.contains("opencl") ||
+                        provider.contains("vulkan") || provider.contains("webgpu"))
+                SingSettings.TARGET_NNAPI -> !provider.contains("nnapi")
+                else -> false
             }
-            if (currentTarget == SingSettings.TARGET_NNAPI) {
-                return !activeProviderShort.contains("NNAPI", ignoreCase = true)
-            }
-            return false
         }
+
+    private fun threadsMatchCache(hardwareTarget: String, targetThreads: Int): Boolean {
+        if (hardwareTarget == SingSettings.TARGET_NPU &&
+            currentTarget == SingSettings.TARGET_NPU && !isFallbackActive) {
+            return true
+        }
+        return currentThreadCount == targetThreads
+    }
 
     fun invalidateBackend() {
         synchronized(backendCreationLock) {
@@ -924,24 +966,12 @@ object ModelLoader {
         val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
         val mnnLowPrecision = SingSettings.mnnLowPrecision
 
-        val cachedBackend = currentBackend
-        // A CPU fallback is a completed initialization for this request too.
-        // Retrying it on every settings heartbeat repeatedly tears down a ready
-        // engine and recompiles QNN. Changed settings or invalidation can retry.
-        if (cachedBackend != null &&
-            (hardwareTarget == SingSettings.TARGET_NPU || currentThreadCount == targetThreads) &&
-            currentTarget == hardwareTarget &&
-            currentModelId == modelInfo.id &&
-            currentQnnMode == qnnMode &&
-            currentRuntimeVariant == runtimeVariant &&
-            (modelInfo.engine != SingSettings.ENGINE_MNN || currentMnnLowPrecision == mnnLowPrecision)
-        ) {
-            return cachedBackend
-        }
-
         synchronized(backendCreationLock) {
+            // A CPU fallback is a completed initialization for this request too.
+            // Retrying it on every settings heartbeat repeatedly tears down a ready
+            // engine and recompiles QNN. Changed settings or invalidation can retry.
             if (currentBackend != null &&
-                (hardwareTarget == SingSettings.TARGET_NPU || currentThreadCount == targetThreads) &&
+                threadsMatchCache(hardwareTarget, targetThreads) &&
                 currentTarget == hardwareTarget &&
                 currentModelId == modelInfo.id &&
                 currentQnnMode == qnnMode &&
@@ -1023,23 +1053,25 @@ object ModelLoader {
         // Register ONNX models even before their native libs are downloaded;
         // the backend creation path will fetch them on demand.
         synchronized(catalogLock) {
+            if (dynamicModels[info.id] == info && AVAILABLE_MODELS.any { it.id == info.id }) return
             dynamicModels[info.id] = info
             val list = AVAILABLE_MODELS.toMutableList()
             list.removeAll { it.id == info.id }
             list.add(0, info)
-            AVAILABLE_MODELS = list
-            val defIndex = MODEL_DEFINITIONS.indexOfFirst { it.id == info.modelId }
+            val defs = MODEL_DEFINITIONS.toMutableList()
+            val defIndex = defs.indexOfFirst { it.id == info.modelId }
             if (defIndex >= 0) {
-                val def = MODEL_DEFINITIONS[defIndex]
+                val def = defs[defIndex]
                 if (def.versions.none { it.id == info.id }) {
-                    MODEL_DEFINITIONS = MODEL_DEFINITIONS.toMutableList().also { defs ->
-                        defs[defIndex] = def.copy(versions = def.versions + dynamicVersionOf(info))
-                    }
+                    defs[defIndex] = def.copy(versions = def.versions + dynamicVersionOf(info))
                 }
-            } else if (MODEL_DEFINITIONS.none { it.id == info.modelId }) {
-                MODEL_DEFINITIONS = MODEL_DEFINITIONS + dynamicDefinitionOf(info)
+            } else if (defs.none { it.id == info.modelId }) {
+                defs.add(dynamicDefinitionOf(info))
             }
-            catalogVersion++
+            val changed = AVAILABLE_MODELS != list || MODEL_DEFINITIONS != defs
+            AVAILABLE_MODELS = list
+            MODEL_DEFINITIONS = defs
+            if (changed) bumpCatalogVersion()
             Log.i(TAG, "Registered dynamic model: ${info.id} (${info.fileName}, stem=${info.targetStem}, type=${info.networkType}, bins=${info.numBins})")
         }
     }

@@ -354,6 +354,17 @@ class TtmlBuilderTest {
     }
 
     @Test
+    fun neteaseCjkWordTimingKeepsWordsGlued() {
+        val yrc = "[1000,1500](1000,500,0)こん(1500,500,0)にち(2000,500,0)は"
+
+        val ttml = TtmlBuilder.fromYrc(yrc, 0L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains(">こん</span><span begin=\"00:00:01.500\""))
+        assertTrue(ttml.contains(">にち</span><span begin=\"00:00:02.000\""))
+    }
+
+    @Test
     fun neteaseCreditsAreDropped() {
         val yrc = "[0,1000](0,1000,0) 制作人 : The Weeknd\n" +
             "[0,1000](0,1000,0)Producer: Max Martin\n" +

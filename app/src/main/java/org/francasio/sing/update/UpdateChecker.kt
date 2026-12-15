@@ -94,21 +94,11 @@ object UpdateChecker {
         false
     }
 
-    internal fun normalizeVersion(value: String): String? {
-        val match = Regex("^v?(\\d+(?:\\.\\d+)*)(?:[-+].*)?$", RegexOption.IGNORE_CASE)
-            .matchEntire(value.trim()) ?: return null
-        return match.groupValues[1]
-    }
+    internal fun normalizeVersion(value: String): String? =
+        org.francasio.sing.util.VersionUtils.normalizeStable(value)
 
-    internal fun compareVersions(left: String, right: String): Int {
-        val a = left.split('.').map { it.toLongOrNull() ?: 0L }
-        val b = right.split('.').map { it.toLongOrNull() ?: 0L }
-        for (index in 0 until maxOf(a.size, b.size)) {
-            val comparison = (a.getOrElse(index) { 0L }).compareTo(b.getOrElse(index) { 0L })
-            if (comparison != 0) return comparison
-        }
-        return 0
-    }
+    internal fun compareVersions(left: String, right: String): Int =
+        org.francasio.sing.util.VersionUtils.compareVersions(left, right)
 
     private fun fetch(endpoint: String): String? {
         var connection: HttpURLConnection? = null

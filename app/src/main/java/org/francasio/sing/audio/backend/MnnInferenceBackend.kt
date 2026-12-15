@@ -42,7 +42,7 @@ class MnnInferenceBackend(
     threads: Int,
     val target: String,
     override val modelInfo: ModelLoader.ModelInfo,
-    backendPreference: Int = targetToPreference(target),
+    backendPreference: Int = BACKEND_AUTO,
     lowPrecision: Boolean = SingSettings.mnnLowPrecision
 ) : InferenceBackend {
 
@@ -76,7 +76,11 @@ class MnnInferenceBackend(
     private var handle: Long = 0L
 
     init {
-        val pref = if (backendPreference != BACKEND_AUTO) backendPreference else currentBackendPreference
+        val pref = when {
+            backendPreference != BACKEND_AUTO -> backendPreference
+            currentBackendPreference != BACKEND_AUTO -> currentBackendPreference
+            else -> targetToPreference(target)
+        }
         val cachePrefix = MnnCachePaths.buildPrefix(modelFile, modelInfo.id, lowPrecision)
         Log.i(TAG, "Initializing MNN backend (${modelFile.name}, threads=$threads, target=$target, pref=$pref, lowPrecision=$lowPrecision)...")
         handle = nativeCreate(modelFile.absolutePath, cachePrefix, threads, pref, lowPrecision)

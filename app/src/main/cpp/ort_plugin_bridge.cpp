@@ -4,8 +4,10 @@
 #include <dlfcn.h>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -31,12 +33,18 @@ const OrtApi* resolveOrtApi() {
     auto getApiBase = reinterpret_cast<OrtGetApiBaseFn>(dlsym(handle, "OrtGetApiBase"));
     if (!getApiBase) {
         PERR("dlsym(OrtGetApiBase) failed: %s", dlerror());
+        dlclose(handle);
         return nullptr;
     }
     const OrtApiBase* base = getApiBase();
-    if (!base) return nullptr;
+    if (!base) {
+        dlclose(handle);
+        return nullptr;
+    }
     // Version 23 corresponds to ORT 1.23+, which includes plugin EP registration & V2 append.
-    return base->GetApi(23);
+    const OrtApi* api = base->GetApi(23);
+    if (!api) dlclose(handle);
+    return api;
 }
 
 bool checkStatus(const OrtApi* api, OrtStatus* status, const char* context) {
@@ -48,9 +56,10 @@ bool checkStatus(const OrtApi* api, OrtStatus* status, const char* context) {
 }
 
 std::string jstringToUtf8(JNIEnv* env, jstring s) {
-    if (!s) return "";
+    if (!s || env->ExceptionCheck()) return "";
     const char* raw = env->GetStringUTFChars(s, nullptr);
-    std::string out = raw ? raw : "";
+    if (!raw) return "";
+    std::string out(raw);
     env->ReleaseStringUTFChars(s, raw);
     return out;
 }
@@ -71,6 +80,7 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
     jobjectArray jOptionKeys,
     jobjectArray jOptionValues
 ) {
+    try {
     if (!jEnvHandle || !jSessionOptionsHandle || !jRegistrationName || !jEpName || !jPluginPath) {
         return JNI_FALSE;
     }
@@ -149,6 +159,7 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
             valStrings.push_back(jstringToUtf8(env, jv));
             if (jk) env->DeleteLocalRef(jk);
             if (jv) env->DeleteLocalRef(jv);
+            if (env->ExceptionCheck()) return JNI_FALSE;
         }
     }
 
@@ -178,6 +189,13 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
     PLOG("Appended plugin EP '%s' (%zu options) to OrtSessionOptions",
          targetEpName.c_str(), keyPtrs.size());
     return JNI_TRUE;
+    } catch (const std::exception& e) {
+        PERR("nativeAppendPluginEp failed: %s", e.what());
+        return JNI_FALSE;
+    } catch (...) {
+        PERR("nativeAppendPluginEp failed: unknown exception");
+        return JNI_FALSE;
+    }
 }
 
 } // extern "C"

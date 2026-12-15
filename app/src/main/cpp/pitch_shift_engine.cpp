@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -127,8 +128,10 @@ void PitchShiftEngine::StretcherSlot::deinterleave(const float* interleavedIn, i
         inCh1.resize(frames);
     }
     for (size_t i = 0; i < frames; ++i) {
-        inCh0[i] = interleavedIn[i * 2];
-        inCh1[i] = interleavedIn[i * 2 + 1];
+        const float l = interleavedIn[i * 2];
+        const float r = interleavedIn[i * 2 + 1];
+        inCh0[i] = std::isfinite(l) ? l : 0.0f;
+        inCh1[i] = std::isfinite(r) ? r : 0.0f;
     }
 }
 
@@ -224,7 +227,11 @@ void PitchShiftEngine::StretcherSlot::processWithSteps(
 }
 
 PitchShiftEngine::PitchShiftEngine(int sampleRate, int channels)
-    : sampleRate_(sampleRate), channels_(channels) {}
+    : sampleRate_(sampleRate), channels_(channels) {
+    if (sampleRate <= 0 || channels != 2) {
+        throw std::invalid_argument("PitchShiftEngine requires stereo audio and a positive sample rate");
+    }
+}
 
 PitchShiftEngine::~PitchShiftEngine() {
     {
@@ -274,10 +281,16 @@ void PitchShiftEngine::workerLoop() {
             isFinal = workerIsFinal_;
         }
 
-        slotB_.processWithSteps(vocalIn, inFrames, rampSteps_, useSteps, isFinal);
+        bool failed = false;
+        try {
+            slotB_.processWithSteps(vocalIn, inFrames, rampSteps_, useSteps, isFinal);
+        } catch (...) {
+            failed = true;
+        }
 
         {
             std::lock_guard<std::mutex> lock(workerMutex_);
+            workerFailed_ = failed;
             workerHasTask_ = false;
         }
         workerDoneCv_.notify_one();
@@ -304,10 +317,16 @@ void PitchShiftEngine::workerLoop2() {
             isFinal = workerSideIsFinal_;
         }
 
-        slotC_.processWithSteps(sideIn, inFrames, rampSteps_, useSteps, isFinal);
+        bool failed = false;
+        try {
+            slotC_.processWithSteps(sideIn, inFrames, rampSteps_, useSteps, isFinal);
+        } catch (...) {
+            failed = true;
+        }
 
         {
             std::lock_guard<std::mutex> lock(workerMutex2_);
+            workerFailed2_ = failed;
             workerHasTask2_ = false;
         }
         workerDoneCv2_.notify_one();
@@ -389,6 +408,8 @@ bool PitchShiftEngine::prepareRampSteps(int inFrames) {
 bool PitchShiftEngine::configure(
     float semitones, bool preserveVocalFormants, bool ecoMode, bool enabled
 ) {
+    if (!std::isfinite(semitones)) semitones = 0.0f;
+    semitones = std::clamp(semitones, -24.0f, 24.0f);
     preserveVocalFormants_ = preserveVocalFormants;
     ecoMode_ = ecoMode;
 
@@ -475,6 +496,9 @@ int PitchShiftEngine::mixStems(
     float gainA, float gainB, float gainC, int maxOutFrames, float* outInterleaved
 ) {
     if (maxOutFrames <= 0) return 0;
+    if (!std::isfinite(gainA)) gainA = 0.0f;
+    if (!std::isfinite(gainB)) gainB = 0.0f;
+    if (!std::isfinite(gainC)) gainC = 0.0f;
 
     // Stems are addressed by absolute frame. A stem whose content starts later than
     // the cursor (one that was parked and has just been re-primed) contributes
@@ -566,6 +590,8 @@ int PitchShiftEngine::processDual(
     bool isFinal
 ) {
     if (bypass_ || maxOutFrames <= 0 || !preserveVocalFormants_) return 0;
+    if (!std::isfinite(instGain)) instGain = 0.0f;
+    if (!std::isfinite(vocalGain)) vocalGain = 0.0f;
     ensureSlots();
 
     // Dual mode never mixes the side stem. A slotC_ left active by a previous triple
@@ -633,6 +659,9 @@ int PitchShiftEngine::processDual(
         if (slotB_.active) {
             std::unique_lock<std::mutex> lock(workerMutex_);
             workerDoneCv_.wait(lock, [this] { return !workerHasTask_; });
+            const bool failed = workerFailed_;
+            workerFailed_ = false;
+            if (failed) throw std::runtime_error("Pitch shift vocal worker failed");
         }
     }
 
@@ -653,6 +682,9 @@ int PitchShiftEngine::processTriple(
     bool isFinal
 ) {
     if (bypass_ || maxOutFrames <= 0 || !preserveVocalFormants_) return 0;
+    if (!std::isfinite(instGain)) instGain = 0.0f;
+    if (!std::isfinite(vocalGain)) vocalGain = 0.0f;
+    if (!std::isfinite(sideGain)) sideGain = 0.0f;
     ensureSlots();
 
     const bool needA = (instGain > 1e-6f);
@@ -739,10 +771,16 @@ int PitchShiftEngine::processTriple(
         if (slotB_.active) {
             std::unique_lock<std::mutex> lock(workerMutex_);
             workerDoneCv_.wait(lock, [this] { return !workerHasTask_; });
+            const bool failed = workerFailed_;
+            workerFailed_ = false;
+            if (failed) throw std::runtime_error("Pitch shift vocal worker failed");
         }
         if (slotC_.active) {
             std::unique_lock<std::mutex> lock(workerMutex2_);
             workerDoneCv2_.wait(lock, [this] { return !workerHasTask2_; });
+            const bool failed = workerFailed2_;
+            workerFailed2_ = false;
+            if (failed) throw std::runtime_error("Pitch shift side worker failed");
         }
     }
 

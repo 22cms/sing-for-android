@@ -724,7 +724,7 @@ object LyricsTranslator {
                 connection.outputStream.use { it.write(payload.toByteArray()) }
             }
             if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: Throwable) {
             null
         } finally {
