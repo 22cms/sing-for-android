@@ -1,6 +1,9 @@
 package org.francasio.sing.ui.sections
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import org.francasio.sing.R
@@ -34,6 +37,8 @@ fun PerformanceSettingsCard(
     // Low precision only has an effect on the MNN engine; every other engine
     // ignores it, so the row stays visible but disabled.
     val lowPrecisionEnabled = !isOnnxModel && !isViNNetModel
+    val pitchOn = remember { mutableStateOf(enablePitchShifting) }
+    LaunchedEffect(enablePitchShifting) { pitchOn.value = enablePitchShifting }
 
     GroupedSection(
         title = stringResource(id = R.string.title_hardware),
@@ -84,14 +89,13 @@ fun PerformanceSettingsCard(
                 enabled = lowPrecisionEnabled
             )
         }
-        item(key = "pitch_shift_eco") {
+        item(key = "pitch_shift_eco", visible = { pitchOn.value }) {
             SettingSwitchRow(
                 icon = SingIcons.leaf,
                 title = stringResource(id = R.string.setting_pitch_shift_eco_title),
                 description = stringResource(id = R.string.setting_pitch_shift_eco_desc),
-                checked = pitchShiftEcoMode && enablePitchShifting,
-                onCheckedChange = onPitchShiftEcoModeChange,
-                enabled = enablePitchShifting
+                checked = pitchShiftEcoMode,
+                onCheckedChange = onPitchShiftEcoModeChange
             )
         }
     }
