@@ -25,10 +25,15 @@ import java.lang.ref.WeakReference
 class LyricsPitchController(
     private val mainHandler: Handler,
     private val audioProcessorProvider: () -> SingAudioProcessor?,
-    private val logInfo: (String) -> Unit
+    private val logInfo: (String) -> Unit,
+    /** True when the words on screen can be translated into the system language. */
+    private val canOfferTranslation: () -> Boolean = { false },
+    /** Starts the translation of the words on screen. */
+    private val onGenerateTranslation: () -> Unit = {}
 ) {
     companion object {
         private const val TARGET_PACKAGE = "com.apple.android.music"
+        private const val MODULE_PACKAGE = "org.francasio.sing"
         private const val PITCH_VIEW_TAG = "apple_sing_pitch_ctrl"
 
         // PlayerLyricsViewFragment's controls auto-hide: a Handler message + 3 s timeout.
@@ -41,6 +46,7 @@ class LyricsPitchController(
     private var classLoader: ClassLoader? = null
     private var fragmentRef: WeakReference<Any>? = null
     private var translationsButtonRef: WeakReference<View>? = null
+    private var isTranslating = false
     private var pitchControlViewRef: WeakReference<LyricsPitchControlView>? = null
     private var karaokeBadgeRef: WeakReference<View>? = null
     private var karaokeBadgeTextRef: WeakReference<TextView>? = null
@@ -152,6 +158,14 @@ class LyricsPitchController(
         // way Apple's own controls reset the auto-hide timer on touch.
         pitchView.onTouchInteractionStart = { cancelControlsAutoHide() }
         pitchView.onTouchInteractionEnd = { rearmControlsAutoHide() }
+        pitchView.onTranslateRequested = {
+            if (!isTranslating) {
+                isTranslating = true
+                // Blink at once; the result comes back through refreshTranslationButton().
+                pitchView.setTranslateLoading(true)
+                onGenerateTranslation()
+            }
+        }
 
         pitchView.onPitchToggleRequested = { _ ->
             if (isPitchUiExpanded) {
@@ -236,6 +250,14 @@ class LyricsPitchController(
     fun onSongUpdated(fragment: Any) {
         fragmentRef = WeakReference(fragment)
         ensureSongKeyResolved(fragment)
+        // New words on screen: the slot may now show the translate button, or stop showing it.
+        syncPitchControlAndTranslationsVisibility(preserveAlphaForFade = false)
+    }
+
+    /** Re-checks the slot after a translation attempt finished. */
+    fun refreshTranslateButton() {
+        isTranslating = false
+        syncPitchControlAndTranslationsVisibility(preserveAlphaForFade = false)
     }
 
     /**
@@ -298,26 +320,22 @@ class LyricsPitchController(
         if (targetVisibility != View.VISIBLE) {
             // Playback controls are about to hide: collapse the grid into a single button.
             onControlsHideStart()
+        } else {
+            // The controls are coming back. Mark them visible before the sync below, so the
+            // slot (pitch or translate button) is restored even if the fade-start hook is lost.
+            controlsVisibility = View.VISIBLE
         }
-        if (!shouldShowPitchControl()) return origAnimator
-        val pitchView = pitchControlViewRef?.get() ?: return origAnimator
-        translationsButtonRef?.get()?.let { btn ->
-            btn.scaleX = 0f
-            btn.scaleY = 0f
-            btn.isClickable = false
-            pitchView.setButtonTint((btn as? ImageView)?.imageTintList)
-        }
-        val pitchAlpha = ObjectAnimator.ofFloat(
-            pitchView,
+        syncPitchControlAndTranslationsVisibility(preserveAlphaForFade = true)
+        val view = pitchControlViewRef?.get()?.takeIf { it.visibility == View.VISIBLE }
+            ?: return origAnimator
+        // View.VISIBLE is 0: a reveal fades in, a hide fades out.
+        val fade = ObjectAnimator.ofFloat(
+            view,
             View.ALPHA,
             if (targetVisibility == 0) 1.0f else 0.0f
         )
         return AnimatorSet().apply {
-            if (origAnimator != null) {
-                playTogether(origAnimator, pitchAlpha)
-            } else {
-                play(pitchAlpha)
-            }
+            if (origAnimator != null) playTogether(origAnimator, fade) else play(fade)
         }
     }
 
@@ -450,21 +468,30 @@ class LyricsPitchController(
     }
 
     private fun syncPitchControlAndTranslationsVisibility(preserveAlphaForFade: Boolean) {
+        val view = pitchControlViewRef?.get()
+        val host = translationsButtonRef?.get()
         val showPitch = shouldShowPitchControl()
-        val translationsBtn = translationsButtonRef?.get()
-        val pitchView = pitchControlViewRef?.get()
-        if (showPitch) {
+        val showTranslate = !showPitch && shouldOfferTranslation()
+        if (showTranslate) isPitchUiExpanded = false
+        if (view != null) {
+            view.setTranslateMode(showTranslate)
+            view.setTranslateLoading(
+                showTranslate && isTranslating && controlsVisibility == View.VISIBLE
+            )
+        }
+        if (!showTranslate) isTranslating = false
+        if (showPitch || showTranslate) {
             // Visually and clickably hide translations_button without mutating its visibility flag,
-            // so Apple Music's F2/Y1/Z1 state remains intact when Sing or Pitch Shifting turns off.
-            translationsBtn?.let { btn ->
+            // so Apple Music's F2/Y1/Z1 state remains intact when the slot turns off.
+            host?.let { btn ->
                 btn.scaleX = 0f
                 btn.scaleY = 0f
                 btn.alpha = 0f
                 btn.isClickable = false
                 btn.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                pitchView?.setButtonTint((btn as? ImageView)?.imageTintList)
+                view?.setButtonTint((btn as? ImageView)?.imageTintList)
             }
-            pitchView?.let { pv ->
+            view?.let { pv ->
                 val targetVis = if (controlsVisibility == View.VISIBLE) View.VISIBLE else View.INVISIBLE
                 pv.visibility = targetVis
                 if (!preserveAlphaForFade) {
@@ -472,8 +499,8 @@ class LyricsPitchController(
                 }
             }
         } else {
-            pitchView?.visibility = View.GONE
-            translationsBtn?.let { btn ->
+            view?.visibility = View.GONE
+            host?.let { btn ->
                 btn.scaleX = 1f
                 btn.scaleY = 1f
                 if (!preserveAlphaForFade) {
@@ -482,6 +509,18 @@ class LyricsPitchController(
                 btn.isClickable = true
                 btn.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
+        }
+    }
+
+    /** Apple's own button showing means its lyrics already have a translation. */
+    private fun shouldOfferTranslation(): Boolean {
+        val host = translationsButtonRef?.get()
+        if (host != null && host.visibility == View.VISIBLE) return false
+        return try {
+            canOfferTranslation()
+        } catch (t: Throwable) {
+            logInfo("Translate button state check failed: ${t.message}")
+            false
         }
     }
 
@@ -633,3 +672,4 @@ class LyricsPitchController(
         }
     }
 }
+
