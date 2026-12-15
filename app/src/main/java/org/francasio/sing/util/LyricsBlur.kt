@@ -9,20 +9,22 @@ import org.francasio.sing.LyricsBlurCascade
 import kotlin.math.roundToInt
 
 object BlurRenderer {
+    /** Spicy Lyrics fades a line's blur over this long, 200 ms. */
+    private const val TRANSITION_MS = 200L
+
+    /** ...with cubic-bezier(0.61, 1, 0.88, 1). */
+    private val transitionInterpolator = android.view.animation.PathInterpolator(0.61f, 1f, 0.88f, 1f)
+
     private val currentBlurRadii = java.util.WeakHashMap<View, Float>()
     private val targetBlurRadii = java.util.WeakHashMap<View, Float>()
     private val blurAnimators = java.util.WeakHashMap<View, android.animation.ValueAnimator>()
     private val blurEffects = mutableMapOf<Int, RenderEffect>()
-    private val blurInterpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
-    fun setCurrentRadius(view: View, value: Float) { currentBlurRadii[view] = value }
-    fun setTargetRadius(view: View, value: Float) { targetBlurRadii[view] = value }
-
-    private fun renderBlur(view: View, radius: Float, scale: Float) {
+    private fun renderBlur(view: View, radius: Float) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
-        val step = (radius / scale).roundToInt().coerceIn(0, 12)
-        val effectKey = (step * scale * 4f).roundToInt()
-        val effectiveRadius = effectKey / 4f
+        // Quarter-pixel steps: RenderEffect is bilinear, so finer steps only cost GPU work.
+        val step = (radius * 4f).roundToInt().coerceAtLeast(0)
+        val effectiveRadius = step / 4f
         val current = currentBlurRadii[view]
         if (current == effectiveRadius) return
         if (step == 0) {
@@ -30,36 +32,46 @@ object BlurRenderer {
             if (current != null && current > 0f) view.setRenderEffect(null)
         } else {
             currentBlurRadii[view] = effectiveRadius
-            view.setRenderEffect(blurEffects.getOrPut(effectKey) {
+            view.setRenderEffect(blurEffects.getOrPut(step) {
                 RenderEffect.createBlurEffect(effectiveRadius, effectiveRadius, Shader.TileMode.CLAMP)
             })
         }
     }
 
-    fun setBlur(view: View, targetRadius: Float, scale: Float) {
+    fun setBlur(view: View, targetRadius: Float) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
         if (targetBlurRadii[view] == targetRadius) return
         targetBlurRadii[view] = targetRadius
         val previous = currentBlurRadii[view]
         blurAnimators.remove(view)?.cancel()
-        if (previous == null || previous == targetRadius) {
-            renderBlur(view, targetRadius, scale)
+        // A row that appears already blurred shows its blur at once, like the reference.
+        if (previous == null) {
+            renderBlur(view, targetRadius)
             return
         }
+        if (previous == targetRadius) return
         val animator = android.animation.ValueAnimator.ofFloat(previous, targetRadius).apply {
-            duration = 250L
-            interpolator = blurInterpolator
-            addUpdateListener { renderBlur(view, it.animatedValue as Float, scale) }
+            duration = TRANSITION_MS
+            interpolator = transitionInterpolator
+            addUpdateListener { renderBlur(view, it.animatedValue as Float) }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (blurAnimators[view] !== animation) return
                     blurAnimators.remove(view)
-                    renderBlur(view, targetRadius, scale)
+                    renderBlur(view, targetRadius)
                 }
             })
         }
         blurAnimators[view] = animator
         animator.start()
+    }
+
+    /** Drops the blur (the reference does this while the user scrolls). */
+    fun zeroBlur(view: View) {
+        blurAnimators.remove(view)?.cancel()
+        targetBlurRadii[view] = 0f
+        currentBlurRadii[view] = 0f
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) view.setRenderEffect(null)
     }
 
     fun resetViewBlur(view: View) {
@@ -266,11 +278,7 @@ object LyricsBlurHelper {
     fun clearAllChildrenBlur(rv: ViewGroup, keepZeroState: Boolean = false) {
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
-            BlurRenderer.resetViewBlur(child)
-            if (keepZeroState) {
-                BlurRenderer.setCurrentRadius(child, 0f)
-                BlurRenderer.setTargetRadius(child, 0f)
-            }
+            if (keepZeroState) BlurRenderer.zeroBlur(child) else BlurRenderer.resetViewBlur(child)
         }
     }
 }
@@ -318,49 +326,38 @@ class LyricsBlurController(val ids: LyricsResourceIds) {
         }
         val activePositions = ActivePositionsResolver.getActivePositions(adapter) ?: emptySet()
         val rows = mutableListOf<Int>()
-        val visible = mutableSetOf<Int>()
         val attached = mutableListOf<Pair<View, Int>>()
         var dots: Int? = null
-        val rvHeight = rv.height
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
             val pos = LyricsRowPosition.rowPosition(rv, child)
             if (pos < 0) continue
             attached.add(child to pos)
             if (LyricsRowClassifier.isInstrumentalRow(ids, child)) dots = pos
-            if (LyricsRowClassifier.isEligibleLyricsRow(ids, child)) {
-                rows.add(pos)
-                if (rvHeight > 0 && child.bottom > 0 && child.top < rvHeight) visible.add(pos)
-            }
+            if (LyricsRowClassifier.isEligibleLyricsRow(ids, child)) rows.add(pos)
         }
         if (rows.isEmpty()) {
             LyricsBlurHelper.clearAllChildrenBlur(rv)
             return
         }
+        // The adapter counts dots and credits rows too, so shift the sung ids past them.
         val focusedLyrics = rows.filterTo(mutableSetOf()) { pos ->
-            val lineId = when {
-                dots != null && pos > dots -> pos - 1
-                else -> pos
-            }
+            val lineId = if (dots != null && pos > dots) pos - 1 else pos
             lineId in activePositions
         }
         if (state.tapped != null && state.tapped in focusedLyrics) state.tapped = null
         if (focusedLyrics.isNotEmpty()) state.lastFocused = focusedLyrics.maxOrNull()
-        val reference = state.tapped ?: state.lastFocused ?: (if (dots != null) rows.minOrNull()!! - 1 else rows.minOrNull()!!)
-        val instrumentalBreak = state.tapped == null && dots != null && dots >= reference && focusedLyrics.isEmpty()
-        val targets = LyricsBlurCascade.radii(rows, visible,
-            if (instrumentalBreak) emptySet() else focusedLyrics,
-            reference, if (instrumentalBreak) dots else null,
-            blurPreviousReference = instrumentalBreak && state.lastFocused != null)
-        val eligible = rows.toHashSet()
+        val reference = state.tapped ?: state.lastFocused ?: rows.minOrNull()!!
+        val looks = LyricsBlurCascade.looks(rows, focusedLyrics, reference)
         val textSizePx = if (ids.lyricsLineTextSizeId != 0) {
             try { rv.resources.getDimension(ids.lyricsLineTextSizeId) }
             catch (_: Throwable) { 32f }
         } else 32f
         val blurScale = LyricsBlurCascade.scaleForTextSize(textSizePx)
         for ((child, pos) in attached) {
-            if (pos in eligible) {
-                BlurRenderer.setBlur(child, (targets[pos] ?: 0f) * blurScale, blurScale)
+            val look = looks[pos]
+            if (look != null) {
+                BlurRenderer.setBlur(child, look.blur * blurScale)
             } else {
                 BlurRenderer.resetViewBlur(child)
             }
