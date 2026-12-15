@@ -22,6 +22,11 @@ VrDspEngine::VrDspEngine(int window_frames)
     roi_frames_ = window_frames - 2 * OFFSET_FRAMES;
     fft_cfg_ = kiss_fftr_alloc(VR_N_FFT, 0, nullptr, nullptr);
     ifft_cfg_ = kiss_fftr_alloc(VR_N_FFT, 1, nullptr, nullptr);
+    if (!fft_cfg_ || !ifft_cfg_) {
+        if (fft_cfg_) { kiss_fftr_free(fft_cfg_); fft_cfg_ = nullptr; }
+        if (ifft_cfg_) { kiss_fftr_free(ifft_cfg_); ifft_cfg_ = nullptr; }
+        throw std::runtime_error("Failed to allocate VR FFT plans");
+    }
     init_tables();
 }
 
@@ -146,15 +151,16 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
     // NaN/Inf sample cannot poison the whole magnitude tensor.
     const int input_floats = chunk_samples_44k * 2;
     const float* input_pcm = stereo_pcm_44k;
-    std::vector<float> sanitized;
     for (int i = 0; i < input_floats; ++i) {
         if (!std::isfinite(stereo_pcm_44k[i])) {
-            sanitized.resize(input_floats);
+            if (static_cast<int>(sanitized_pcm_.size()) < input_floats) {
+                sanitized_pcm_.resize(input_floats);
+            }
             for (int j = 0; j < input_floats; ++j) {
                 const float v = stereo_pcm_44k[j];
-                sanitized[j] = std::isfinite(v) ? v : 0.0f;
+                sanitized_pcm_[j] = std::isfinite(v) ? v : 0.0f;
             }
-            input_pcm = sanitized.data();
+            input_pcm = sanitized_pcm_.data();
             break;
         }
     }

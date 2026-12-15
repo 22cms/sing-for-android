@@ -102,7 +102,12 @@ object OnnxBackendFactory {
             context, env, modelFile.absolutePath, threads, target, modelInfo, moduleApkPath
         )
 
-        return OnnxInferenceBackend(env, session, activeProviderName, activeProviderShort, modelInfo)
+        try {
+            return OnnxInferenceBackend(env, session, activeProviderName, activeProviderShort, modelInfo)
+        } catch (t: Throwable) {
+            try { session.close() } catch (_: Throwable) {}
+            throw t
+        }
     }
 
     var activeProviderName: String = "Unknown"
@@ -212,7 +217,9 @@ object OnnxBackendFactory {
             for (libName in VENDOR_LIBS) {
                 loadLibraryFromDirs(dirs, libName, "vendor", loadedNames)
             }
-            val ready = "libQnnHtp.so" in loadedNames && "libQnnSystem.so" in loadedNames
+            val ready = "libQnnHtp.so" in loadedNames &&
+                "libQnnSystem.so" in loadedNames &&
+                "libQnnHtpPrepare.so" in loadedNames
             vendorNativeLibsLoaded = ready
             if (!ready) Log.w(TAG, "Required vendor/QNN native libraries not loaded")
             return ready
@@ -605,25 +612,34 @@ object OnnxBackendFactory {
                     placementPrefix = null,
                     contextOutputPath = null
                 )
-                val cachedSession = try {
-                    env.createSession(cacheFiles.ctxFile.absolutePath, cachedOpts)
+                var cachedSession: ai.onnxruntime.OrtSession? = null
+                var outcomeApplied = false
+                try {
+                    cachedSession = try {
+                        env.createSession(cacheFiles.ctxFile.absolutePath, cachedOpts)
+                    } finally {
+                        cachedOpts.close()
+                    }
+                    val cachedPlacement = if (allowCpuFallback) {
+                        readCachedPlacement(cacheFiles.placementFile)
+                    } else {
+                        null
+                    }
+                    applyQnnSessionOutcome(
+                        context = context,
+                        modelInfo = modelInfo,
+                        allowCpuFallback = allowCpuFallback,
+                        placement = cachedPlacement,
+                        isFallbackAttempt = isFallbackAttempt,
+                        fromCache = true
+                    )
+                    outcomeApplied = true
+                    return cachedSession
                 } finally {
-                    cachedOpts.close()
+                    if (!outcomeApplied) {
+                        try { cachedSession?.close() } catch (_: Throwable) {}
+                    }
                 }
-                val cachedPlacement = if (allowCpuFallback) {
-                    readCachedPlacement(cacheFiles.placementFile)
-                } else {
-                    null
-                }
-                applyQnnSessionOutcome(
-                    context = context,
-                    modelInfo = modelInfo,
-                    allowCpuFallback = allowCpuFallback,
-                    placement = cachedPlacement,
-                    isFallbackAttempt = isFallbackAttempt,
-                    fromCache = true
-                )
-                return cachedSession
             } catch (e: Throwable) {
                 Log.w(
                     TAG,
@@ -692,14 +708,19 @@ object OnnxBackendFactory {
                     Log.w(TAG, "Failed to persist QNN EP context cache for ${modelInfo.id}")
                 }
             }
-            applyQnnSessionOutcome(
-                context = context,
-                modelInfo = modelInfo,
-                allowCpuFallback = allowCpuFallback,
-                placement = placement,
-                isFallbackAttempt = isFallbackAttempt,
-                fromCache = false
-            )
+            try {
+                applyQnnSessionOutcome(
+                    context = context,
+                    modelInfo = modelInfo,
+                    allowCpuFallback = allowCpuFallback,
+                    placement = placement,
+                    isFallbackAttempt = isFallbackAttempt,
+                    fromCache = false
+                )
+            } catch (t: Throwable) {
+                try { session.close() } catch (_: Throwable) {}
+                throw t
+            }
             return session
         } catch (e: Throwable) {
             Log.w(TAG, "QNN attempt (allowCpuFallback=$allowCpuFallback) unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message})")

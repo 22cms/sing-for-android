@@ -18,6 +18,15 @@
 
 namespace {
 
+void throwJni(JNIEnv* env, const char* className, const char* message) {
+  if (env == nullptr || env->ExceptionCheck()) return;
+  jclass cls = env->FindClass(className);
+  if (cls != nullptr) {
+    env->ThrowNew(cls, message ? message : "Vi-NNet native error");
+    env->DeleteLocalRef(cls);
+  }
+}
+
 struct VinetHandle {
   Vinet v;
   // 64-byte aligned planar buffers for NEON/AVX-friendly loads and no false
@@ -120,33 +129,46 @@ Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeCreate(
   return result;
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeProcess(
     JNIEnv* env, jobject thiz, jlong handle, jfloatArray jin, jfloatArray jout,
     jint frameCount, jint blockSize) {
   (void)thiz;
-  if (env == nullptr) return;
+  if (env == nullptr) return JNI_FALSE;
   auto* h = (VinetHandle*)(intptr_t)handle;
-  if (h == nullptr || jin == nullptr || jout == nullptr) return;
+  if (h == nullptr || jin == nullptr || jout == nullptr) {
+    throwJni(env, "java/lang/IllegalArgumentException", "Vi-NNet process received null arguments");
+    return JNI_FALSE;
+  }
 
+  jfloat* src = nullptr;
+  jfloat* dst = nullptr;
   try {
     // The native plan is a fixed 4096-frame stereo-planar contract; reject any
     // other block size instead of misindexing the planar buffers.
     constexpr int kBlockFrames = Vinet::EXPECTED_FRAMES;
-    if (blockSize != kBlockFrames) return;
-    if (h->v.block_frames != kBlockFrames) return;
-    if (h->v.audio_slot < 0 || h->v.out_slot < 0) return;
+    if (blockSize != kBlockFrames || h->v.block_frames != kBlockFrames ||
+        h->v.audio_slot < 0 || h->v.out_slot < 0 || h->v.pool == nullptr) {
+      throwJni(env, "java/lang/IllegalStateException", "Vi-NNet engine is not initialized or has an incompatible plan");
+      return JNI_FALSE;
+    }
 
     // frameCount < blockSize is supported: the remainder of the block is
     // zero-padded and only the requested frameCount frames are copied out.
     int n = (int)frameCount;
-    if (n < 0 || n > kBlockFrames) return;
+    if (n < 0 || n > kBlockFrames) {
+      throwJni(env, "java/lang/IllegalArgumentException", "Vi-NNet frameCount is out of range");
+      return JNI_FALSE;
+    }
 
-    if (env->GetArrayLength(jin) < 2 * n || env->GetArrayLength(jout) < 2 * n) return;
+    if (env->GetArrayLength(jin) < 2 * n || env->GetArrayLength(jout) < 2 * n) {
+      throwJni(env, "java/lang/IllegalArgumentException", "Vi-NNet arrays are smaller than frameCount");
+      return JNI_FALSE;
+    }
 
     // interleaved stereo input -> planar [L(4096), R(4096)]
-    jfloat* src = env->GetFloatArrayElements(jin, nullptr);
-    if (src == nullptr) return;
+    src = env->GetFloatArrayElements(jin, nullptr);
+    if (src == nullptr) return JNI_FALSE;
     float* pl = h->planar_in;
     float* pr = pl + kBlockFrames;
     for (int i = 0; i < n; i++) {
@@ -158,13 +180,14 @@ Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeProcess(
       pr[i] = 0.f;
     }
     env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-    if (env->ExceptionCheck()) return;
+    src = nullptr;
+    if (env->ExceptionCheck()) return JNI_FALSE;
 
     h->v.run_block(h->planar_in, h->planar_out);
 
     // planar output -> interleaved stereo
-    jfloat* dst = env->GetFloatArrayElements(jout, nullptr);
-    if (dst == nullptr) return;
+    dst = env->GetFloatArrayElements(jout, nullptr);
+    if (dst == nullptr) return JNI_FALSE;
     const float* ol = h->planar_out;
     const float* orr = ol + kBlockFrames;
     for (int i = 0; i < n; i++) {
@@ -172,11 +195,21 @@ Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeProcess(
       dst[2 * i + 1] = orr[i];
     }
     env->ReleaseFloatArrayElements(jout, dst, 0);
-    (void)env->ExceptionCheck();
+    dst = nullptr;
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    return JNI_TRUE;
   } catch (const std::exception& e) {
+    if (src != nullptr) env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
+    if (dst != nullptr) env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
     VERR("nativeProcess failed: %s", e.what());
+    throwJni(env, "java/lang/IllegalStateException", e.what());
+    return JNI_FALSE;
   } catch (...) {
+    if (src != nullptr) env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
+    if (dst != nullptr) env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
     VERR("nativeProcess failed: unknown exception");
+    throwJni(env, "java/lang/IllegalStateException", "Vi-NNet processing failed");
+    return JNI_FALSE;
   }
 }
 

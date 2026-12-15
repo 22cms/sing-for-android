@@ -9,11 +9,7 @@ class VrDspEngine(windowFrames: Int = VrChunking.WINDOW_FRAMES) : AutoCloseable 
         const val MAX_WINDOW_FRAMES = 4096
 
         init {
-            try {
-                System.loadLibrary("sing_dsp")
-            } catch (e: UnsatisfiedLinkError) {
-                // sing_dsp already loaded or will be loaded via StftEngine fallback
-            }
+            StftEngine.ensureNativeLoaded()
         }
 
         @JvmStatic

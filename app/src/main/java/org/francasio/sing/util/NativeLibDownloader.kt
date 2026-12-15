@@ -24,7 +24,7 @@ object NativeLibDownloader {
     private val QNN_CORE_REQUIRED = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
     private const val WEBGPU_PLUGIN_LIB = "libonnxruntime_providers_webgpu.so"
     private const val WEBGPU_CACHE_ID_FILE = "webgpu-ep-id"
-    private const val WEBGPU_PLUGIN_VERSION = "ort1.31.0-r1"
+    private const val WEBGPU_PLUGIN_VERSION = "ort$ONNX_RUNTIME_VERSION-r1"
     private const val HUGGINGFACE_RUNTIMES_BASE_URL =
         "https://huggingface.co/Francasio/sing-android-weights-db/resolve/main/runtimes"
 
@@ -58,8 +58,13 @@ object NativeLibDownloader {
         } catch (_: Throwable) {
             ""
         }
-        if (target.exists() && target.length() > 0L && cachedId == WEBGPU_PLUGIN_VERSION) {
+        if (target.exists() && cachedId == WEBGPU_PLUGIN_VERSION && hasElfHeader(target)) {
             return target
+        }
+        if (target.exists() && cachedId == WEBGPU_PLUGIN_VERSION && !hasElfHeader(target)) {
+            Log.w(TAG, "Cached WebGPU plugin is not a valid ELF; redownloading")
+            target.delete()
+            File(dir, WEBGPU_CACHE_ID_FILE).delete()
         }
         val tmp = try {
             AtomicFiles.tempFile(dir, "webgpu-", ".tmp")
@@ -71,7 +76,9 @@ object NativeLibDownloader {
             for (url in webGpuPluginUrls(context, dirName)) {
                 if (tmp.exists()) tmp.delete()
                 Log.i(TAG, "Fetching WebGPU plugin EP from $url...")
-                if (downloadFile(url, tmp) { p -> onProgress("Downloading WebGPU EP...", p) } && tmp.length() > 0L) {
+                if (downloadFile(url, tmp) { p -> onProgress("Downloading WebGPU EP...", p) } &&
+                    hasElfHeader(tmp)
+                ) {
                     if (AtomicFiles.replace(tmp, target)) {
                         try { target.setExecutable(true, false) } catch (_: Throwable) {}
                         try { File(dir, WEBGPU_CACHE_ID_FILE).writeText(WEBGPU_PLUGIN_VERSION) } catch (_: Throwable) {}
@@ -167,7 +174,9 @@ object NativeLibDownloader {
 
     fun isQnnRuntimeInstalled(context: Context): Boolean {
         val dir = getLibsDir(context)
-        if (QNN_CORE_REQUIRED.any { File(dir, it).length() <= 0L } || !File(dir, QNN_PLUGIN_LIB).exists()) {
+        if (QNN_CORE_REQUIRED.any { File(dir, it).length() <= 0L } ||
+            File(dir, QNN_PLUGIN_LIB).length() <= 0L
+        ) {
             return false
         }
         val cachedId = try {
@@ -289,6 +298,20 @@ object NativeLibDownloader {
         }
 
         return null
+    }
+
+    private fun hasElfHeader(file: File): Boolean {
+        if (!file.exists() || file.length() < 4096L) return false
+        return try {
+            val header = ByteArray(4)
+            file.inputStream().use { input ->
+                if (input.read(header) != 4) return false
+            }
+            header[0] == 0x7f.toByte() && header[1] == 'E'.code.toByte() &&
+                header[2] == 'L'.code.toByte() && header[3] == 'F'.code.toByte()
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit): Boolean {
@@ -532,7 +555,7 @@ object NativeLibDownloader {
             onProgress(currentLabel, currentProgress)
 
             val wanted = mutableSetOf(
-                "libc++.so", "ld-android.so", "libdl_android.so", "libbase.so",
+                "libc++.so", "ld-android.so", "libdl_android.so", "libdl_android_stub.so", "libbase.so",
                 "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
                 "libhardware.so", "libhidlbase.so", "libvmmem.so",
                 "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",

@@ -46,24 +46,84 @@ int buildStretcherOptions(bool ecoMode, bool preserveFormants) {
 } // namespace
 
 size_t PitchShiftEngine::StretcherSlot::fifoFrames() const {
-    return (fifo.size() / 2) - fifoReadFrame;
+    return fifoStoredFrames;
 }
 
 void PitchShiftEngine::StretcherSlot::clearFifo() {
-    fifo.clear();
-    fifoReadFrame = 0;
+    fifoStoredFrames = 0;
+    fifoHeadFrame = 0;
+}
+
+void PitchShiftEngine::StretcherSlot::ensureFifoCapacity(size_t frames) {
+    const size_t currentCapacity = fifo.size() / 2;
+    if (currentCapacity >= frames) return;
+    size_t nextCapacity = std::max<size_t>(currentCapacity ? currentCapacity * 2 : 0, frames);
+    nextCapacity = std::max<size_t>(nextCapacity, 1024);
+    std::vector<float> next(nextCapacity * 2, 0.0f);
+    if (currentCapacity > 0) {
+        for (size_t i = 0; i < fifoStoredFrames; ++i) {
+            const size_t src = ((fifoHeadFrame + i) % currentCapacity) * 2;
+            next[i * 2] = fifo[src];
+            next[i * 2 + 1] = fifo[src + 1];
+        }
+    }
+    fifo.swap(next);
+    fifoHeadFrame = 0;
+}
+
+void PitchShiftEngine::StretcherSlot::appendFifo(const float* left, const float* right, size_t frames) {
+    if (frames == 0) return;
+    const size_t required = fifoStoredFrames + frames;
+    if (required > std::numeric_limits<size_t>::max() / 2) {
+        throw std::overflow_error("Pitch shift FIFO overflow");
+    }
+    ensureFifoCapacity(required);
+    const size_t capacity = fifo.size() / 2;
+    size_t writeFrame = (fifoHeadFrame + fifoStoredFrames) % capacity;
+    for (size_t i = 0; i < frames; ++i) {
+        fifo[writeFrame * 2] = left[i];
+        fifo[writeFrame * 2 + 1] = right[i];
+        if (++writeFrame == capacity) writeFrame = 0;
+    }
+    fifoStoredFrames = required;
+}
+
+void PitchShiftEngine::StretcherSlot::fifoSample(size_t frameOffset, float& left, float& right) const {
+    const size_t capacity = fifo.size() / 2;
+    if (capacity == 0 || frameOffset >= fifoStoredFrames) {
+        left = 0.0f;
+        right = 0.0f;
+        return;
+    }
+    const size_t idx = ((fifoHeadFrame + frameOffset) % capacity) * 2;
+    left = fifo[idx];
+    right = fifo[idx + 1];
 }
 
 void PitchShiftEngine::StretcherSlot::consumeFifo(size_t frames) {
-    fifoReadFrame += frames;
-    const size_t totalFrames = fifo.size() / 2;
-    if (fifoReadFrame >= totalFrames) {
-        fifo.clear();
-        fifoReadFrame = 0;
-    } else if (fifoReadFrame >= 4096) {
-        fifo.erase(fifo.begin(), fifo.begin() + static_cast<std::ptrdiff_t>(fifoReadFrame * 2));
-        fifoReadFrame = 0;
+    if (frames >= fifoStoredFrames) {
+        clearFifo();
+        return;
     }
+    const size_t capacity = fifo.size() / 2;
+    if (capacity == 0) {
+        clearFifo();
+        return;
+    }
+    fifoHeadFrame = (fifoHeadFrame + frames) % capacity;
+    fifoStoredFrames -= frames;
+}
+
+void PitchShiftEngine::StretcherSlot::prepareBuffers() {
+    if (inCh0.size() < kMaxProcessFrames) {
+        inCh0.resize(kMaxProcessFrames);
+        inCh1.resize(kMaxProcessFrames);
+    }
+    if (outCh0.size() < kMaxProcessFrames) {
+        outCh0.resize(kMaxProcessFrames);
+        outCh1.resize(kMaxProcessFrames);
+    }
+    ensureFifoCapacity(kMaxProcessFrames * 2);
 }
 
 void PitchShiftEngine::StretcherSlot::init(
@@ -77,6 +137,7 @@ void PitchShiftEngine::StretcherSlot::init(
     stretcher->setMaxProcessSize(kMaxProcessFrames);
     stretcher->setTimeRatio(1.0);
     stretcher->setPitchScale(pitchScale);
+    prepareBuffers();
     prime(timelineFrame);
 }
 
@@ -185,13 +246,7 @@ void PitchShiftEngine::StretcherSlot::drainStretcher() {
         discardRemaining -= skip;
         if (got > skip) {
             const size_t keep = got - skip;
-            const size_t prevSize = fifo.size();
-            fifo.resize(prevSize + keep * 2);
-            float* dst = fifo.data() + prevSize;
-            for (size_t i = 0; i < keep; ++i) {
-                dst[i * 2] = outCh0[skip + i];
-                dst[i * 2 + 1] = outCh1[skip + i];
-            }
+            appendFifo(outCh0.data() + skip, outCh1.data() + skip, keep);
         }
     }
 }
@@ -331,6 +386,26 @@ void PitchShiftEngine::workerLoop2() {
         }
         workerDoneCv2_.notify_one();
     }
+}
+
+bool PitchShiftEngine::waitWorkerB() {
+    std::unique_lock<std::mutex> lock(workerMutex_);
+    workerDoneCv_.wait(lock, [this] { return !workerHasTask_; });
+    const bool failed = workerFailed_;
+    workerFailed_ = false;
+    workerVocalIn_ = nullptr;
+    workerInFrames_ = 0;
+    return failed;
+}
+
+bool PitchShiftEngine::waitWorkerC() {
+    std::unique_lock<std::mutex> lock(workerMutex2_);
+    workerDoneCv2_.wait(lock, [this] { return !workerHasTask2_; });
+    const bool failed = workerFailed2_;
+    workerFailed2_ = false;
+    workerSideIn_ = nullptr;
+    workerSideFrames_ = 0;
+    return failed;
 }
 
 void PitchShiftEngine::updateStretcherPitchScale(double scale) {
@@ -510,9 +585,7 @@ int PitchShiftEngine::mixStems(
         if (!slot.active || t < slot.fifoStartFrame) return;
         const size_t offset = static_cast<size_t>(t - slot.fifoStartFrame);
         if (offset >= slot.fifoFrames()) return;
-        const size_t idx = (slot.fifoReadFrame + offset) * 2;
-        l = slot.fifo[idx];
-        r = slot.fifo[idx + 1];
+        slot.fifoSample(offset, l, r);
     };
 
     const std::int64_t readyEnd = mixReadyEnd();
@@ -568,9 +641,11 @@ int PitchShiftEngine::processSingle(
 
     const size_t avail = slotA_.fifoFrames();
     const size_t toEmit = std::min(avail, static_cast<size_t>(maxOutFrames));
-    const float* src = slotA_.fifo.data() + slotA_.fifoReadFrame * 2;
-    for (size_t i = 0; i < toEmit * 2; ++i) {
-        outInterleaved[i] = sanitizeAndClamp(src[i]);
+    for (size_t i = 0; i < toEmit; ++i) {
+        float l = 0.0f, r = 0.0f;
+        slotA_.fifoSample(i, l, r);
+        outInterleaved[i * 2] = sanitizeAndClamp(l);
+        outInterleaved[i * 2 + 1] = sanitizeAndClamp(r);
     }
     slotA_.consumeFifo(toEmit);
     slotA_.fifoStartFrame += static_cast<std::int64_t>(toEmit);
@@ -639,7 +714,8 @@ int PitchShiftEngine::processDual(
     const bool useSteps = prepareRampSteps(inFrames);
 
     if (inFrames > 0 || isFinal) {
-        if (slotB_.active) {
+        const bool dispatchedB = slotB_.active;
+        if (dispatchedB) {
             // Dispatch vocal stem (slotB_) onto worker thread
             {
                 std::lock_guard<std::mutex> lock(workerMutex_);
@@ -647,20 +723,26 @@ int PitchShiftEngine::processDual(
                 workerInFrames_ = inFrames;
                 workerUseSteps_ = useSteps;
                 workerIsFinal_ = isFinal;
+                workerFailed_ = false;
                 workerHasTask_ = true;
             }
             workerCv_.notify_one();
         }
 
-        if (slotA_.active) {
-            slotA_.processWithSteps(instInterleaved, inFrames, rampSteps_, useSteps, isFinal);
+        try {
+            if (slotA_.active) {
+                slotA_.processWithSteps(instInterleaved, inFrames, rampSteps_, useSteps, isFinal);
+            }
+        } catch (...) {
+            // Never release caller buffers while a worker still points at them.
+            if (dispatchedB) {
+                try { waitWorkerB(); } catch (...) {}
+            }
+            throw;
         }
 
-        if (slotB_.active) {
-            std::unique_lock<std::mutex> lock(workerMutex_);
-            workerDoneCv_.wait(lock, [this] { return !workerHasTask_; });
-            const bool failed = workerFailed_;
-            workerFailed_ = false;
+        if (dispatchedB) {
+            const bool failed = waitWorkerB();
             if (failed) throw std::runtime_error("Pitch shift vocal worker failed");
         }
     }
@@ -740,48 +822,63 @@ int PitchShiftEngine::processTriple(
     const bool useSteps = prepareRampSteps(inFrames);
 
     if (inFrames > 0 || isFinal) {
-        if (slotB_.active) {
+        const bool dispatchedB = slotB_.active;
+        const bool dispatchedC = slotC_.active;
+        if (dispatchedB) {
             {
                 std::lock_guard<std::mutex> lock(workerMutex_);
                 workerVocalIn_ = vocalInterleaved;
                 workerInFrames_ = inFrames;
                 workerUseSteps_ = useSteps;
                 workerIsFinal_ = isFinal;
+                workerFailed_ = false;
                 workerHasTask_ = true;
             }
             workerCv_.notify_one();
         }
 
-        if (slotC_.active) {
+        if (dispatchedC) {
             {
                 std::lock_guard<std::mutex> lock(workerMutex2_);
                 workerSideIn_ = sideInterleaved;
                 workerSideFrames_ = inFrames;
                 workerSideUseSteps_ = useSteps;
                 workerSideIsFinal_ = isFinal;
+                workerFailed2_ = false;
                 workerHasTask2_ = true;
             }
             workerCv2_.notify_one();
         }
 
-        if (slotA_.active) {
-            slotA_.processWithSteps(instInterleaved, inFrames, rampSteps_, useSteps, isFinal);
+        try {
+            if (slotA_.active) {
+                slotA_.processWithSteps(instInterleaved, inFrames, rampSteps_, useSteps, isFinal);
+            }
+        } catch (...) {
+            // Quiesce both workers before unwinding: they still reference the
+            // caller's JNI array pointers until their tasks complete.
+            if (dispatchedB) {
+                try { waitWorkerB(); } catch (...) {}
+            }
+            if (dispatchedC) {
+                try { waitWorkerC(); } catch (...) {}
+            }
+            throw;
         }
 
-        if (slotB_.active) {
-            std::unique_lock<std::mutex> lock(workerMutex_);
-            workerDoneCv_.wait(lock, [this] { return !workerHasTask_; });
-            const bool failed = workerFailed_;
-            workerFailed_ = false;
-            if (failed) throw std::runtime_error("Pitch shift vocal worker failed");
+        bool failedB = false;
+        bool failedC = false;
+        try {
+            if (dispatchedB) failedB = waitWorkerB();
+        } catch (...) {
+            if (dispatchedC) {
+                try { waitWorkerC(); } catch (...) {}
+            }
+            throw;
         }
-        if (slotC_.active) {
-            std::unique_lock<std::mutex> lock(workerMutex2_);
-            workerDoneCv2_.wait(lock, [this] { return !workerHasTask2_; });
-            const bool failed = workerFailed2_;
-            workerFailed2_ = false;
-            if (failed) throw std::runtime_error("Pitch shift side worker failed");
-        }
+        if (dispatchedC) failedC = waitWorkerC();
+        if (failedB) throw std::runtime_error("Pitch shift vocal worker failed");
+        if (failedC) throw std::runtime_error("Pitch shift side worker failed");
     }
 
     if (inFrames > 0) inputFrames_ += inFrames;

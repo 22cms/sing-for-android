@@ -315,8 +315,7 @@ object SingSettings {
         hardwareTarget = resolveTarget(prefs, prefs.getBoolean(KEY_FORCE_CPU, false))
     }
 
-    private fun readBoolFlag(context: Context?, spec: BoolSpec, stickyTrue: Boolean = true): Boolean {
-        if (stickyTrue && spec.value) return true
+    private fun readBoolFlag(context: Context?, spec: BoolSpec): Boolean {
         if (context == null) return spec.value
         val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
         spec.readPrefs(prefs, context, fromCache = prefsNameFor(context) == PREFS_CACHE)
@@ -350,7 +349,7 @@ object SingSettings {
         writeBoolFlag(context, specsByKey[KEY_FORCE_NO_HTP_SOC_STATE] as BoolSpec, enabled)
 
     fun getDebugModelFetching(context: Context?): Boolean =
-        readBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec, stickyTrue = false)
+        readBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec)
 
     fun setDebugModelFetching(context: Context, enabled: Boolean) =
         writeBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec, enabled)

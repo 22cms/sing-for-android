@@ -115,6 +115,7 @@ private:
     // Scratch buffers reused by forward/inverse so the per-block DSP path does
     // not allocate on the heap.
     std::vector<float> work_padded_;
+    std::vector<float> sanitized_pcm_;
     std::vector<float> work_fft_in_;
     std::vector<kiss_fft_cpx> work_fft_cpx_;
     std::vector<kiss_fft_cpx> spec_band_;

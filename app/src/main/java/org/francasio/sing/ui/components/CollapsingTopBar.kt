@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -202,10 +203,10 @@ fun BoxScope.ExpressiveCollapsingTopBar(
     var animationCancelled by remember { mutableStateOf(false) }
     val animProgress = remember { Animatable(0f) }
 
-    val isSpawnAnimationRunning = hasBackButtonAndIcon && !isTipDisabled && !animationPlayed && !animationCancelled && (progress <= 0.4f)
+    val collapsedThresholdReached by rememberUpdatedState(progress > 0.4f)
 
     LaunchedEffect(hasBackButtonAndIcon, isTipDisabled) {
-        if (!hasBackButtonAndIcon || isTipDisabled || progress > 0.4f) {
+        if (!hasBackButtonAndIcon || isTipDisabled || collapsedThresholdReached) {
             animationCancelled = true
             return@LaunchedEffect
         }
@@ -239,7 +240,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
         }
 
         // The animation cancels itself if the user scrolls enough for the arrow icon to automatically appear by itself (> 0.4f)
-        snapshotFlow { progress > 0.4f }
+        snapshotFlow { collapsedThresholdReached }
             .filter { it }
             .take(1)
             .collect {
@@ -285,7 +286,7 @@ fun BoxScope.ExpressiveCollapsingTopBar(
             var hasInteracted by remember { mutableStateOf(false) }
 
             LaunchedEffect(isInteracting) {
-                if (progress > 0.4f) return@LaunchedEffect
+                if (collapsedThresholdReached) return@LaunchedEffect
                 if (isInteracting) {
                     hasInteracted = true
                     animationPlayed = true

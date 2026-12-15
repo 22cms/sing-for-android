@@ -80,9 +80,11 @@ class AudioProcessorBridge(
                 onSettingsChanged = onSettingsChanged,
                 onPitchSyncRequired = onPitchSyncRequired
             )
+            // Publish before wiring callbacks so a fast background readiness/
+            // failure notification always sees the live processor.
+            processor = newProcessor
             newProcessor.onEngineReadyListener = onEngineReady
             newProcessor.onEngineFailedListener = onEngineFailed
-            processor = newProcessor
             if (newProcessor.isEngineReady) onEngineReady()
             else if (newProcessor.isEngineFailed) onEngineFailed()
             logInfo("SingAudioProcessor initialized in background from $path (manager=$manager)")

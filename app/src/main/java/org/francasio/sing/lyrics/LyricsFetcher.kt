@@ -1059,7 +1059,7 @@ object LyricsFetcher {
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 12_000
+                connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "application/json")

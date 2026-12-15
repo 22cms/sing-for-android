@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 
 namespace sing {
 
@@ -15,6 +16,13 @@ constexpr int kOlaFrames = BandscnetDsp::FRAMES + 3;   // 11
 BandscnetDsp::BandscnetDsp() {
     fwd_ = kiss_fftr_alloc(N_FFT, 0, nullptr, nullptr);
     inv_ = kiss_fftr_alloc(N_FFT, 1, nullptr, nullptr);
+    if (!fwd_ || !inv_) {
+        if (fwd_) kiss_fftr_free(fwd_);
+        if (inv_) kiss_fftr_free(inv_);
+        fwd_ = nullptr;
+        inv_ = nullptr;
+        throw std::runtime_error("Failed to allocate Band-SCNet FFT plans");
+    }
 
     window_.resize(N_FFT);
     for (int n = 0; n < N_FFT; ++n) {

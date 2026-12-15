@@ -120,6 +120,35 @@ class LyricsTranslatorTest {
     }
 
     @Test
+    fun aBlankKeyIsReplacedWithTheGeneratedKey() {
+        val blankKey = ttml.replace("itunes:key=\"L1\"", "itunes:key=\"\"")
+        val out = requireNotNull(
+            LyricsTranslator.embedTranslations(
+                blankKey,
+                listOf(
+                    LyricsTranslator.TranslationLine("Ciao mondo"),
+                    LyricsTranslator.TranslationLine("Seconda e ultima")
+                ),
+                "it"
+            )
+        )
+
+        assertFalse(out.contains("itunes:key=\"\""))
+        assertTrue(out.contains("itunes:key=\"L1\""))
+        assertTrue(out.contains("<text for=\"L1\">Ciao mondo</text>"))
+    }
+
+    @Test
+    fun anEmptyInlineTranslationIsNotCounted() {
+        val empty = ttml.replace(
+            "Hello</span>",
+            "Hello</span><span ttm:role=\"x-translation\" xml:lang=\"it\"></span>"
+        )
+
+        assertFalse(LyricsTranslator.hasTranslation(empty, "it"))
+    }
+
+    @Test
     fun anInlineTranslationSpanIsDroppedWithTheSidecar() {
         val inline = ttml.replace(
             "Hello</span>",

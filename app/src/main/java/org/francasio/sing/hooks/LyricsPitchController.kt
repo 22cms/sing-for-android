@@ -363,9 +363,12 @@ class LyricsPitchController(
     }
 
     fun onSettingsChanged() {
-        if (!SingSettings.enablePitchShifting && isPitchUiExpanded) {
+        if (!SingSettings.enablePitchShifting) {
+            val hadPitchState = isPitchUiExpanded ||
+                SingSettings.pitchShiftEngaged ||
+                SingSettings.pitchSemitones != 0
             resetPitchSessionState()
-            syncVisibilityAndBadge(animateBadgeRestore = true)
+            syncVisibilityAndBadge(animateBadgeRestore = hadPitchState)
             return
         }
         syncVisibilityAndBadge(animateBadgeRestore = false)

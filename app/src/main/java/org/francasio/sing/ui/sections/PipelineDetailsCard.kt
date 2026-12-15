@@ -78,6 +78,7 @@ fun PipelineDetailsCard(
 ) {
     val isMaterialYou = LocalIsMaterialYou.current
     val context = LocalContext.current
+    val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (showHeader) {
@@ -229,10 +230,12 @@ fun PipelineDetailsCard(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Technical readout specs
-                val isQnn = NativeLibDownloader.runtimeVariant(context) == OnnxRuntimeVariant.QNN
+                val isQnn = runtimeVariant == OnnxRuntimeVariant.QNN
+                val onnxVersionShort = NativeLibDownloader.ONNX_RUNTIME_VERSION.substringBeforeLast('.')
+                val qnnPluginShort = NativeLibDownloader.QNN_EP_PLUGIN_VERSION.removeSuffix(".0")
                 val neuralEngineText = when {
                     currentModel?.isViNNet == true -> "Native Vi-NNet (NEON C++)"
-                    isOnnxModel -> if (isQnn) "ONNX Runtime v1.31 (QNN v2.8)" else "ONNX Runtime v1.31"
+                    isOnnxModel -> if (isQnn) "ONNX Runtime v$onnxVersionShort (QNN v$qnnPluginShort)" else "ONNX Runtime v$onnxVersionShort"
                     else -> "Alibaba MNN v3.6.1"
                 }
                 PipelineSpecRow(
@@ -282,7 +285,6 @@ fun PipelineDetailsCard(
                 val effectiveProvider = if (hasBenchResult) benchProvider else activeProvider
                 val hasProviderInfo = effectiveProvider.isNotBlank()
 
-                val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
                 val isQnnReady = DeviceHelper.isQualcommWithHexagonHtp &&
                         (runtimeVariant == OnnxRuntimeVariant.QNN || NativeLibDownloader.isQnnRuntimeInstalled(context))
 

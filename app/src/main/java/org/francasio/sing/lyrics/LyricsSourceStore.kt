@@ -81,10 +81,8 @@ object LyricsSourceStore {
     fun isTranslated(trackKey: String): Boolean = saved(trackKey)?.translated == true
 
     /** Lyrics saved for this track on an earlier play, from any third-party source. */
-    fun saved(trackKey: String): SavedLyrics? {
-        synchronized(trackCache) {
-            trackCache[trackKey]?.let { return it }
-        }
+    fun saved(trackKey: String): SavedLyrics? = synchronized(trackCache) {
+        trackCache[trackKey]?.let { return it }
         val store = prefs ?: return null
         val raw = try {
             store.getString(TRACK_PREFIX + trackKey, null)
@@ -132,10 +130,8 @@ object LyricsSourceStore {
             }
             return null
         }
-        synchronized(trackCache) {
-            trackCache[trackKey] = saved
-        }
-        return saved
+        trackCache[trackKey] = saved
+        saved
     }
 
     fun put(

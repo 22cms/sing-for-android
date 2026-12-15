@@ -145,12 +145,10 @@ fun ModelGroupCard(
 
     // Default to the tab containing the selected model (if belonging to this family)
     // or the tab containing the recommended model
-    val initialEngine = remember(modelDef.id, selectedModelId) {
-        selectedVersion?.engine?.lowercase()
-            ?: recommendedVersion?.engine?.lowercase()
-            ?: availableEngines.firstOrNull()
-            ?: "onnx"
-    }
+    val initialEngine = selectedVersion?.engine?.lowercase()
+        ?: recommendedVersion?.engine?.lowercase()
+        ?: availableEngines.firstOrNull()
+        ?: "onnx"
 
     var currentEngine by remember(modelDef.id) { mutableStateOf(initialEngine) }
 
@@ -160,13 +158,16 @@ fun ModelGroupCard(
         }
     }
 
-    var isExpanded by remember { mutableStateOf(false) }
+    // Catalog refreshes can replace a family's versions; never filter by a tab
+    // that no longer exists.
+    val effectiveEngine = currentEngine.takeIf { it in availableEngines } ?: initialEngine
+    var isExpanded by remember(modelDef.id) { mutableStateOf(false) }
     val hasMultipleVersions = modelDef.versions.size > 1
 
     val displayedVersions = if (!isExpanded) {
         listOfNotNull(selectedVersion ?: recommendedVersion)
     } else if (availableEngines.size > 1) {
-        modelDef.versions.filter { it.engine.equals(currentEngine, ignoreCase = true) }
+        modelDef.versions.filter { it.engine.equals(effectiveEngine, ignoreCase = true) }
     } else {
         modelDef.versions
     }
@@ -231,7 +232,11 @@ fun ModelGroupCard(
                     val isStemHighlighted = selectedStemFilter != null &&
                             modelDef.targetStem.equals(selectedStemFilter, ignoreCase = true)
                     StatusBadge(
-                        text = if (modelDef.isInstrumental) "Instrumental Output" else "Vocal Output",
+                        text = if (modelDef.isInstrumental) {
+                            stringResource(id = R.string.filter_instrumental)
+                        } else {
+                            stringResource(id = R.string.filter_vocal)
+                        },
                         isPreferred = isStemHighlighted
                     )
 
@@ -312,7 +317,7 @@ fun ModelGroupCard(
             HorizontalDivider(color = DividerDark.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth())
 
             if (isExpanded && availableEngines.size > 1) {
-                val selectedTabIndex = availableEngines.indexOf(currentEngine).coerceAtLeast(0)
+                val selectedTabIndex = availableEngines.indexOf(effectiveEngine).coerceAtLeast(0)
                 SecondaryTabRow(
                     selectedTabIndex = selectedTabIndex,
                     modifier = Modifier.fillMaxWidth(),
@@ -326,7 +331,7 @@ fun ModelGroupCard(
                     }
                 ) {
                     availableEngines.forEachIndexed { index, engine ->
-                        val isTabSelected = (currentEngine == engine)
+                        val isTabSelected = (effectiveEngine == engine)
                         Tab(
                             selected = isTabSelected,
                             onClick = { currentEngine = engine },
@@ -457,7 +462,7 @@ private fun ModelVersionRow(
                 modelInfo.precisionBadge.equals("FP16", ignoreCase = true)
     }
 
-    var showQnnUnmappedDialog by remember { mutableStateOf(false) }
+    var showQnnUnmappedDialog by remember(modelInfo.id) { mutableStateOf(false) }
 
     fun requestDownload() {
         val isUnmappedOnnx = modelInfo.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true) &&

@@ -81,8 +81,9 @@ private:
         std::vector<float> inCh1;
         std::vector<float> outCh0;
         std::vector<float> outCh1;
-        std::vector<float> fifo; // interleaved L, R
-        size_t fifoReadFrame = 0;
+        std::vector<float> fifo; // ring buffer of interleaved L, R
+        size_t fifoHeadFrame = 0;
+        size_t fifoStoredFrames = 0;
         // Engine-clock frame index of the first frame in `fifo`. A slot re-primed
         // mid-stream anchors here, which is what lets the mixer put it back at the
         // right instant instead of pairing it front-to-front with the running stems.
@@ -110,6 +111,10 @@ private:
         size_t fifoFrames() const;
         void consumeFifo(size_t frames);
         void clearFifo();
+        void ensureFifoCapacity(size_t frames);
+        void appendFifo(const float* left, const float* right, size_t frames);
+        void fifoSample(size_t frameOffset, float& left, float& right) const;
+        void prepareBuffers();
     };
 
     void ensureSlots();
@@ -122,6 +127,8 @@ private:
     void ensureWorker2Started();
     void workerLoop();
     void workerLoop2();
+    bool waitWorkerB();
+    bool waitWorkerC();
 
     int sampleRate_;
     int channels_;

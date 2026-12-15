@@ -82,7 +82,7 @@ internal object SpectralBenchmark {
                 if (vr != null) vr.forward(input, tensor) else stft.forward(input, tensor, bins)
             }
             fun inverse() {
-                if (vr != null) vr.inverse(prediction, output, isInstrumental = false)
+                if (vr != null) vr.inverse(prediction, output, isInstrumental = model.isInstrumental)
                 else stft.inverse(prediction, output, bins)
             }
             forward()

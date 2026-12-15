@@ -150,9 +150,17 @@ object ReflectionUtils {
     fun enumerateClassNames(classLoader: ClassLoader): List<String> {
         val names = ArrayList<String>()
         try {
-            val loaderClass: Class<*> = classLoader.javaClass
-            val pathListField = generateSequence(loaderClass) { it.superclass }
-                .firstNotNullOfOrNull { it.getDeclaredField("pathList") }
+            var loaderClass: Class<*>? = classLoader.javaClass
+            var pathListField: java.lang.reflect.Field? = null
+            while (loaderClass != null && loaderClass != Any::class.java) {
+                pathListField = try {
+                    loaderClass.getDeclaredField("pathList")
+                } catch (_: NoSuchFieldException) {
+                    null
+                }
+                if (pathListField != null) break
+                loaderClass = loaderClass.superclass
+            }
             if (pathListField != null) {
                 pathListField.isAccessible = true
             }
@@ -337,23 +345,31 @@ object ReflectionUtils {
         }
     }
 
-    /** 2 = exact/reference match, 1 = primitive widening match, 0 = incompatible. */
+    /** 3 = exact type match, 2 = assignable reference match, 1 = primitive widening, 0 = incompatible. */
     private fun compatibilityScore(paramTypes: Array<Class<*>>, args: Array<out Any?>): Int {
         if (paramTypes.size != args.size) return 0
-        var score = 2
+        var score = 3
         for (i in paramTypes.indices) {
             val param = paramTypes[i]
             val arg = args[i]
             if (arg == null) {
                 if (param.isPrimitive) return 0
+                score = minOf(score, 2)
             } else if (param.isPrimitive) {
-                if (boxedType(param).isInstance(arg)) continue
-                if (isPrimitiveWidening(arg, param)) {
-                    score = 1
+                val boxed = boxedType(param)
+                if (boxed == arg.javaClass) continue
+                if (boxed.isInstance(arg)) {
+                    score = minOf(score, 2)
+                } else if (isPrimitiveWidening(arg, param)) {
+                    score = minOf(score, 1)
                 } else {
                     return 0
                 }
-            } else if (!param.isInstance(arg)) {
+            } else if (param == arg.javaClass) {
+                continue
+            } else if (param.isInstance(arg)) {
+                score = minOf(score, 2)
+            } else {
                 return 0
             }
         }
@@ -366,23 +382,23 @@ object ReflectionUtils {
         // Prefer public methods on exact matches, but still consider declared/superclass
         // methods: an exact private method must beat a widening public overload.
         for (m in clazz.methods) {
-            if (m.name != methodName) continue
+            if (m.name != methodName || m.isBridge || m.isSynthetic) continue
             val score = compatibilityScore(m.parameterTypes, args)
             if (score > bestScore) {
                 best = m
                 bestScore = score
-                if (score == 2) return best
+                if (score == 3) return best
             }
         }
         var current: Class<*>? = clazz
         while (current != null && current != Any::class.java) {
             for (m in current.declaredMethods) {
-                if (m.name != methodName) continue
+                if (m.name != methodName || m.isBridge || m.isSynthetic) continue
                 val score = compatibilityScore(m.parameterTypes, args)
                 if (score > bestScore) {
                     best = m
                     bestScore = score
-                    if (score == 2) return best
+                    if (score == 3) return best
                 }
             }
             current = current.superclass

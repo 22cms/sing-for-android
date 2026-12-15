@@ -24,6 +24,15 @@ class SettingsRequestReceiver : BroadcastReceiver() {
 
         if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             worker.execute {
+                var finished = false
+                fun finishOnce() {
+                    if (finished) return
+                    finished = true
+                    try {
+                        pendingResult.finish()
+                    } catch (_: Throwable) {
+                    }
+                }
                 try {
                     Log.i("AppleSing_Settings", "App updated (MY_PACKAGE_REPLACED): re-fetching models.json...")
                     SingSettings.loadLocal(appContext)
@@ -38,15 +47,13 @@ class SettingsRequestReceiver : BroadcastReceiver() {
                             }
                         } catch (t: Throwable) {
                             Log.w("AppleSing_Settings", "Post-update model refresh failed: ${t.message}")
+                        } finally {
+                            finishOnce()
                         }
                     }
                 } catch (t: Throwable) {
                     Log.w("AppleSing_Settings", "Could not start model refresh after update: ${t.message}")
-                } finally {
-                    try {
-                        pendingResult.finish()
-                    } catch (_: Throwable) {
-                    }
+                    finishOnce()
                 }
             }
             return

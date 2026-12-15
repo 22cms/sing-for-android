@@ -41,8 +41,8 @@ const OrtApi* resolveOrtApi() {
         dlclose(handle);
         return nullptr;
     }
-    // Version 23 corresponds to ORT 1.23+, which includes plugin EP registration & V2 append.
-    const OrtApi* api = base->GetApi(23);
+    // Keep in sync with NativeLibDownloader.ORT_API_VERSION (ORT 1.31.0).
+    const OrtApi* api = base->GetApi(31);
     if (!api) dlclose(handle);
     return api;
 }

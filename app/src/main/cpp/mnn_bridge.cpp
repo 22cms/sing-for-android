@@ -159,17 +159,28 @@ static bool setupBandScnet(MnnHandle* h, bool* detected) {
     if (!h || !h->interp || !h->sess) return false;
     auto inputs = h->interp->getSessionInputAll(h->sess);
     auto outputs = h->interp->getSessionOutputAll(h->sess);
-    const bool looksBandScnet = (inputs.size() == 29 || outputs.size() == 29);
-    if (detected) *detected = looksBandScnet;
-    if (inputs.size() != 29 || outputs.size() != 29) {
-        if (looksBandScnet) {
-            MLOG("Band-SCNet tensor count mismatch: %zu inputs / %zu outputs", inputs.size(), outputs.size());
+    bool matchesBandScnetSchema = inputs.size() == 29 && outputs.size() == 29;
+    if (matchesBandScnetSchema) {
+        if (inputs.find("input_1") == inputs.end() ||
+            outputs.find("Identity") == outputs.end()) {
+            matchesBandScnetSchema = false;
+        }
+        for (int s = 0; s < 28 && matchesBandScnetSchema; ++s) {
+            if (inputs.find("input_" + std::to_string(s + 2)) == inputs.end() ||
+                outputs.find("Identity_" + std::to_string(s + 1)) == outputs.end()) {
+                matchesBandScnetSchema = false;
+            }
+        }
+    }
+    if (detected) *detected = matchesBandScnetSchema;
+    if (!matchesBandScnetSchema) {
+        if (inputs.size() == 29 || outputs.size() == 29) {
+            MLOG("MNN model has 29 tensors but no Band-SCNet schema; using single-input path");
         }
         return false;
     }
     auto mainIn = inputs.find("input_1");
     auto mainOut = outputs.find("Identity");
-    if (mainIn == inputs.end() || mainOut == outputs.end()) return false;
 
     int mainInCount = 0;
     int mainOutCount = 0;
@@ -292,12 +303,12 @@ static MNN::Session* tryCreateAndVerifyBackend(
                 } else {
                     MLOG("MNN %s session creation did not resolve to %s (got backend=%d); rejecting", label, label, backends[0]);
                 }
-                interp->releaseSession(sess);
+                try { interp->releaseSession(sess); } catch (...) {}
                 sess = nullptr;
             }
         } catch (...) {
             if (sess) {
-                interp->releaseSession(sess);
+                try { interp->releaseSession(sess); } catch (...) {}
                 sess = nullptr;
             }
         }
@@ -748,14 +759,23 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeRun(
             return JNI_FALSE;
         }
         halide_type_t ht; ht.code = halide_type_float; ht.bits = 32; ht.lanes = 1;
-        hostIn = MNN::Tensor::create(h->inDims, ht, src, MNN::Tensor::CAFFE);
+        const auto inDimType = (MNN::Tensor::DimensionType)h->input->getDimensionType();
+        const auto outDimType = (MNN::Tensor::DimensionType)h->output->getDimensionType();
+        hostIn = MNN::Tensor::create(h->inDims, ht, src, inDimType);
         if (!hostIn) {
             env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
             src = nullptr;
             MLOG("MNN nativeRun input host tensor creation failed");
             return JNI_FALSE;
         }
-        h->input->copyFromHostTensor(hostIn);
+        if (!h->input->copyFromHostTensor(hostIn)) {
+            delete hostIn;
+            hostIn = nullptr;
+            env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
+            src = nullptr;
+            MLOG("MNN nativeRun copyFromHostTensor failed");
+            return JNI_FALSE;
+        }
         delete hostIn;
         hostIn = nullptr;
         env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
@@ -772,14 +792,21 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeRun(
             dst = nullptr;
             return JNI_FALSE;
         }
-        hostOut = MNN::Tensor::create(h->outDims, ht, dst, MNN::Tensor::CAFFE);
+        hostOut = MNN::Tensor::create(h->outDims, ht, dst, outDimType);
         if (!hostOut) {
             env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
             dst = nullptr;
             MLOG("MNN nativeRun output host tensor creation failed");
             return JNI_FALSE;
         }
-        h->output->copyToHostTensor(hostOut);
+        if (!h->output->copyToHostTensor(hostOut)) {
+            delete hostOut;
+            hostOut = nullptr;
+            env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
+            dst = nullptr;
+            MLOG("MNN nativeRun copyToHostTensor failed");
+            return JNI_FALSE;
+        }
         delete hostOut;
         hostOut = nullptr;
         env->ReleaseFloatArrayElements(jout, dst, 0);
@@ -826,11 +853,19 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBandscnetRun(
 
         env->GetFloatArrayRegion(jin, 0, inLen, h->scMainInBuf.data());
         if (env->ExceptionCheck()) return JNI_FALSE;
-        h->input->copyFromHostTensor(h->scMainHost);
+        if (!h->input->copyFromHostTensor(h->scMainHost)) {
+            MLOG("MNN Band-SCNet main input copy failed");
+            return JNI_FALSE;
+        }
 
         if (!h->scDeviceStates) {
             auto& inState = (h->scPing == 0) ? h->scStateTensorsA : h->scStateTensorsB;
-            for (size_t s = 0; s < h->scIn.size(); ++s) h->scIn[s]->copyFromHostTensor(inState[s]);
+            for (size_t s = 0; s < h->scIn.size(); ++s) {
+                if (!h->scIn[s]->copyFromHostTensor(inState[s])) {
+                    MLOG("MNN Band-SCNet state input copy failed at %zu", s);
+                    return JNI_FALSE;
+                }
+            }
         }
 
         if (h->interp->runSession(h->sess) != 0) {
@@ -838,7 +873,10 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBandscnetRun(
             return JNI_FALSE;
         }
 
-        h->output->copyToHostTensor(h->scMainOutHost);
+        if (!h->output->copyToHostTensor(h->scMainOutHost)) {
+            MLOG("MNN Band-SCNet main output copy failed");
+            return JNI_FALSE;
+        }
         env->SetFloatArrayRegion(jout, 0, outLen, h->scMainOutBuf.data());
         if (env->ExceptionCheck()) return JNI_FALSE;
 
@@ -854,12 +892,21 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeBandscnetRun(
 #if defined(__aarch64__)
         deviceStates = (h->backendType != MNN_FORWARD_CPU && h->backendType != MNN_FORWARD_CPU_EXTENSION);
         for (size_t s = 0; s < h->scOut.size() && deviceStates; ++s) {
-            deviceStates = h->scIn[s]->copyFromDeviceTensor(h->scOut[s]);
+            if (!h->scIn[s]->copyFromDeviceTensor(h->scOut[s])) {
+                deviceStates = false;
+                break;
+            }
         }
 #endif
         if (!deviceStates) {
             auto& outState = (h->scPing == 0) ? h->scStateTensorsB : h->scStateTensorsA;
-            for (size_t s = 0; s < h->scOut.size(); ++s) h->scOut[s]->copyToHostTensor(outState[s]);
+            for (size_t s = 0; s < h->scOut.size(); ++s) {
+                if (!h->scOut[s]->copyToHostTensor(outState[s])) {
+                    MLOG("MNN Band-SCNet state output copy failed at %zu", s);
+                    h->scDeviceStates = false;
+                    return JNI_FALSE;
+                }
+            }
             h->scPing = 1 - h->scPing;
         }
         h->scDeviceStates = deviceStates;

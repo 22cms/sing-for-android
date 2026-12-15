@@ -395,6 +395,25 @@ class TtmlBuilderTest {
     }
 
     @Test
+    fun leadingBomDoesNotHideTheFirstLrcLine() {
+        val ttml = TtmlBuilder.fromLrc("\uFEFF[00:01.00]First line", 5_000L)!!
+
+        assertTrue(ttml.contains(">First line</p>"))
+    }
+
+    @Test
+    fun songwritersFitBeforeAMixedCaseMetadataClose() {
+        val source = "<tt><head><metadata><iTunesMetadata></iTunesMetadata></METADATA></head></tt>"
+
+        val out = TtmlBuilder.setSongwriters(source, listOf("Writer"))
+
+        val songwritersAt = out.indexOf("<songwriters>")
+        val metadataCloseAt = out.indexOf("</METADATA>")
+        assertTrue(songwritersAt >= 0)
+        assertTrue(metadataCloseAt > songwritersAt)
+    }
+
+    @Test
     fun untimedOrEmptyInputGivesNull() {
         assertNull(TtmlBuilder.fromLrc("", 0L))
         assertNull(TtmlBuilder.fromLrc("no timestamps here", 0L))

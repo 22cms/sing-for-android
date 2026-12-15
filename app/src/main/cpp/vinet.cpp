@@ -872,10 +872,10 @@ void Vinet::k_deconv(const Op& o, int tid, int tn) {
           for (int k = 0; k < K; k++) accv[k] += v * wr[k];
         }
       }
-      const int base = stride * f - pad;
+      const int64_t base = (int64_t)stride * f - pad;
       for (int k = 0; k < K; k++) {
-        const int og = base + k;
-        if (og >= 0 && og < ON) ob[og] += accv[k];
+        const int64_t og = base + k;
+        if (og >= 0 && og < ON) ob[(size_t)og] += accv[k];
       }
     }
     for (int c = 0; c < C; c++)

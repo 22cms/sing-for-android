@@ -347,9 +347,10 @@ class LyricsTranslationFallback(
 
     private fun publishHeldGate(gate: PublishGate, reason: String) {
         if (publishGate !== gate) return
-        val value = gate.heldValue ?: return
+        val value = gate.heldValue
         publishGate = null
         gate.heldValue = null
+        if (value == null) return
         try {
             ReflectionUtils.callMethod(gate.liveData.get(), "setValue", value)
             logInfo("Published the lyrics parsed before the English fallback ($reason)")
@@ -371,17 +372,26 @@ class LyricsTranslationFallback(
         } catch (_: Throwable) {
             null
         } ?: return null
-        val size = try {
-            (ReflectionUtils.callMethod(languages, "size") as? Number)?.toLong() ?: 0L
-        } catch (_: Throwable) {
-            0L
+        val values: Sequence<Any?> = when (languages) {
+            is Iterable<*> -> languages.asSequence()
+            is Array<*> -> languages.asSequence()
+            else -> {
+                val size = try {
+                    (ReflectionUtils.callMethod(languages, "size") as? Number)?.toInt() ?: 0
+                } catch (_: Throwable) {
+                    0
+                }
+                (0 until size).asSequence().map { index ->
+                    try {
+                        ReflectionUtils.callMethod(languages, "get", index)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
         }
-        for (index in 0 until size) {
-            val locale = try {
-                ReflectionUtils.callMethod(languages, "get", index) as? String
-            } catch (_: Throwable) {
-                null
-            } ?: continue
+        for (item in values) {
+            val locale = item as? String ?: continue
             val language = locale.substringBefore('-').substringBefore('_')
             if (language.equals("en", ignoreCase = true)) return locale
         }

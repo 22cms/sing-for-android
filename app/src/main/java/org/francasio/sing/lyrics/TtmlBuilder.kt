@@ -227,7 +227,7 @@ object TtmlBuilder {
                 val expanded = tag.removeSuffix("/>") + ">" + block + "</iTunesMetadata>"
                 return document.replaceRange(metadataOpen.range, expanded)
             }
-            val close = document.indexOf("</iTunesMetadata>", metadataOpen.range.last + 1)
+            val close = document.indexOf("</itunesmetadata>", metadataOpen.range.last + 1, ignoreCase = true)
             if (close >= 0) {
                 return document.substring(0, close) + block + document.substring(close)
             }
@@ -237,11 +237,11 @@ object TtmlBuilder {
 
         val wrapper = "<iTunesMetadata xmlns=\"" + ITUNES_NAMESPACE + "\">" +
             block + "</iTunesMetadata>"
-        val metadataEnd = document.indexOf("</metadata>")
+        val metadataEnd = document.indexOf("</metadata>", ignoreCase = true)
         if (metadataEnd >= 0) {
             return document.substring(0, metadataEnd) + wrapper + document.substring(metadataEnd)
         }
-        val headEnd = document.indexOf("</head>")
+        val headEnd = document.indexOf("</head>", ignoreCase = true)
         if (headEnd >= 0) {
             return document.substring(0, headEnd) + "<metadata>" + wrapper + "</metadata>" +
                 document.substring(headEnd)
@@ -555,7 +555,7 @@ object TtmlBuilder {
     }
 
     private fun parseLine(raw: String): List<Line> {
-        var rest = raw.trim()
+        var rest = raw.trim().trimStart('\uFEFF')
         val starts = ArrayList<Long>(1)
         while (true) {
             val match = lineTag.find(rest) ?: break

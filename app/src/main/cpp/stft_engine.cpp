@@ -2,6 +2,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace sing {
 
@@ -10,6 +11,22 @@ constexpr float TWO_PI = 6.28318530717958647692f;
 StftEngine::StftEngine() : stop_(false), active_tasks_(0) {
     center_forward_ = kiss_fftr_alloc(2048, 0, nullptr, nullptr);
     center_inverse_ = kiss_fftr_alloc(2048, 1, nullptr, nullptr);
+    if (!center_forward_ || !center_inverse_) {
+        if (center_forward_) kiss_fftr_free(center_forward_);
+        if (center_inverse_) kiss_fftr_free(center_inverse_);
+        center_forward_ = nullptr;
+        center_inverse_ = nullptr;
+        throw std::runtime_error("Failed to allocate center-cut FFT plans");
+    }
+    cc_fin_.assign(2048, 0.0f);
+    cc_fout_.assign(2048, 0.0f);
+    cc_window_.resize(2048);
+    for (int n = 0; n < 2048; ++n) {
+        cc_window_[n] = 0.5f * (1.0f - std::cos(TWO_PI * n / 2048.0f));
+    }
+    cc_left_.assign(2048 / 2 + 1, kiss_fft_cpx{0.0f, 0.0f});
+    cc_right_.assign(2048 / 2 + 1, kiss_fft_cpx{0.0f, 0.0f});
+    cc_center_.assign(2048 / 2 + 1, kiss_fft_cpx{0.0f, 0.0f});
 
     init_tables(n_fft_);
 
@@ -109,6 +126,10 @@ bool StftEngine::isValidNumBins(int num_bins) const {
     return num_bins >= 3 && num_bins <= MAX_N_BINS && num_bins <= n_fft_ / 2 + 1;
 }
 
+bool StftEngine::isValidCenterBins(int num_bins) const {
+    return num_bins >= 1 && num_bins <= MAX_N_BINS && num_bins <= n_fft_ / 2 + 1;
+}
+
 // JamesDSP-style center estimate, with a quadrature side copy mixed into the
 // residual. A plain L-R residual has zero mono sum; rotating the side by 90
 // degrees gives it a mono component without favoring the left or right channel.
@@ -127,7 +148,7 @@ static void center_cut_bin(float lr, float li, float rr, float ri,
 }
 
 void StftEngine::centerCutTensor(float* tensor, int num_bins) {
-    if (num_bins <= 0 || num_bins > MAX_N_BINS) return;
+    if (!isValidCenterBins(num_bins)) return;
     const int plane = num_bins * N_FRAMES;
     const int nyquist = n_fft_ / 2;
     for (int bin = 0; bin < num_bins; ++bin) {
@@ -147,40 +168,48 @@ void StftEngine::centerCutPcm(const float* pcm, float* out, int frames) {
     constexpr int fft = 2048, hop = 512, pad = fft / 2;
     if (frames <= 1) return;
     const int padded = frames + 2 * pad;
-    std::vector<float> input[2] = {std::vector<float>(padded), std::vector<float>(padded)};
-    std::vector<float> accum(padded, 0.0f), norm(padded, 0.0f);
-    std::vector<float> fin(fft), fout(fft);
-    std::vector<float> window(fft);
-    for (int n = 0; n < fft; ++n) {
-        window[n] = 0.5f * (1.0f - std::cos(TWO_PI * n / fft));
-    }
-    std::vector<kiss_fft_cpx> left(pad + 1), right(pad + 1), center(pad + 1);
-    const long long period = 2LL * (frames - 1);
     for (int ch = 0; ch < 2; ++ch) {
-        for (int i = 0; i < padded; ++i) {
-            long long pos = (long long)i - pad;
-            long long p = pos % period;
-            if (p < 0) p += period;
-            if (p >= frames) p = period - p;
-            const int idx = (int)p;
-            input[ch][i] = pcm[2 * idx + ch];
-        }
+        if (cc_input_[ch].size() < static_cast<size_t>(padded)) cc_input_[ch].resize(padded);
+    }
+    if (cc_accum_.size() < static_cast<size_t>(padded)) cc_accum_.resize(padded, 0.0f);
+    if (cc_norm_.size() < static_cast<size_t>(padded)) cc_norm_.resize(padded, 0.0f);
+    float* input0 = cc_input_[0].data();
+    float* input1 = cc_input_[1].data();
+    float* accum = cc_accum_.data();
+    float* norm = cc_norm_.data();
+    float* fin = cc_fin_.data();
+    float* fout = cc_fout_.data();
+    const float* window = cc_window_.data();
+    kiss_fft_cpx* left = cc_left_.data();
+    kiss_fft_cpx* right = cc_right_.data();
+    kiss_fft_cpx* center = cc_center_.data();
+    std::fill_n(accum, padded, 0.0f);
+    std::fill_n(norm, padded, 0.0f);
+    const long long period = 2LL * (frames - 1);
+    for (int i = 0; i < padded; ++i) {
+        long long pos = (long long)i - pad;
+        long long p = pos % period;
+        if (p < 0) p += period;
+        if (p >= frames) p = period - p;
+        const int idx = (int)p;
+        input0[i] = pcm[2 * idx];
+        input1[i] = pcm[2 * idx + 1];
     }
     for (int start = 0; start + fft <= padded; start += hop) {
         for (int n = 0; n < fft; ++n) {
-            fin[n] = input[0][start + n] * window[n];
+            fin[n] = input0[start + n] * window[n];
         }
-        kiss_fftr(center_forward_, fin.data(), left.data());
+        kiss_fftr(center_forward_, fin, left);
         for (int n = 0; n < fft; ++n) {
-            fin[n] = input[1][start + n] * window[n];
+            fin[n] = input1[start + n] * window[n];
         }
-        kiss_fftr(center_forward_, fin.data(), right.data());
+        kiss_fftr(center_forward_, fin, right);
         for (int bin = 0; bin <= pad; ++bin) {
             const float gain = (bin == 0 || bin == pad) ? 0.0f : 0.85f;
             center_cut_bin(left[bin].r, left[bin].i, right[bin].r, right[bin].i,
                            gain, center[bin].r, center[bin].i);
         }
-        kiss_fftri(center_inverse_, center.data(), fout.data());
+        kiss_fftri(center_inverse_, center, fout);
         for (int n = 0; n < fft; ++n) {
             accum[start + n] += fout[n] * window[n];
             norm[start + n] += window[n] * window[n];

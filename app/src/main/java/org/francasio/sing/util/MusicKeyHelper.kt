@@ -461,10 +461,12 @@ object MusicKeyHelper {
     private fun getOrCreateHolder(holderCls: Class<*>): Any? {
         return try {
             // Singleton field: by name in 7.0.x, otherwise the only static field of the holder's own type.
-            val singletonField = ReflectionUtils.findField(holderCls, "d")
-                ?: holderCls.declaredFields.firstOrNull {
-                    java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == holderCls
-                }?.apply { isAccessible = true }
+            val named = ReflectionUtils.findField(holderCls, "d")
+                ?.takeIf { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == holderCls }
+                ?.apply { isAccessible = true }
+            val singletonField = named ?: holderCls.declaredFields.firstOrNull {
+                java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == holderCls
+            }?.apply { isAccessible = true }
             var inst = singletonField?.get(null)
             if (inst == null) {
                 synchronized(this) {
@@ -485,15 +487,15 @@ object MusicKeyHelper {
     private fun readKeyFromHolderCache(holderCls: Class<*>, songId: String): MusicalKey? {
         return try {
             // Cache lookup: `e(String)` in 7.0.x, otherwise the static `(String) -> AudioAnalysis` method.
+            val analysisCls = ReflectionUtils.findClass(ANALYSIS_CLASS, holderCls.classLoader ?: return null) ?: return null
             val eMethod = ReflectionUtils.findMethod(holderCls, "e", String::class.java)
-                ?: run {
-                    val analysisCls = ReflectionUtils.findClass(ANALYSIS_CLASS, holderCls.classLoader ?: return null) ?: return null
-                    holderCls.declaredMethods.firstOrNull {
-                        java.lang.reflect.Modifier.isStatic(it.modifiers) &&
-                            it.returnType == analysisCls &&
-                            it.parameterTypes.contentEquals(arrayOf(String::class.java))
-                    }?.apply { isAccessible = true }
-                } ?: return null
+                ?.takeIf { it.returnType == analysisCls }
+                ?: holderCls.declaredMethods.firstOrNull {
+                    java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                        it.returnType == analysisCls &&
+                        it.parameterTypes.contentEquals(arrayOf(String::class.java))
+                }?.apply { isAccessible = true }
+                ?: return null
             val analysis = if (java.lang.reflect.Modifier.isStatic(eMethod.modifiers)) {
                 eMethod.invoke(null, songId)
             } else {

@@ -81,13 +81,22 @@ Java_org_francasio_sing_audio_StftEngine_nativeForward(
         JNIEnv* env, jobject /*thiz*/, jlong handle, jfloatArray stereo_pcm, jfloatArray out_tensor, jint num_bins) {
     if (!env) return;
     auto* engine = reinterpret_cast<sing::StftEngine*>(handle);
-    if (!engine || !stereo_pcm || !out_tensor) return;
+    if (!engine || !stereo_pcm || !out_tensor) {
+        throwIllegalArgument(env, "STFT forward received a null engine or array");
+        return;
+    }
     jfloat* pcm_ptr = nullptr;
     jfloat* tensor_ptr = nullptr;
     try {
-        if (!engine->isValidNumBins(num_bins)) return;
-        if (env->GetArrayLength(stereo_pcm) < 2 * sing::TOTAL_SAMPLES ||
-            env->GetArrayLength(out_tensor) < 4 * num_bins * sing::N_FRAMES) return;
+        if (!engine->isValidNumBins(num_bins)) {
+            throwIllegalArgument(env, "num_bins is invalid for the configured FFT size");
+            return;
+        }
+        if ((jlong)env->GetArrayLength(stereo_pcm) < (jlong)2 * sing::TOTAL_SAMPLES ||
+            (jlong)env->GetArrayLength(out_tensor) < (jlong)4 * num_bins * sing::N_FRAMES) {
+            throwIllegalArgument(env, "STFT forward array is smaller than the required size");
+            return;
+        }
 
         pcm_ptr = env->GetFloatArrayElements(stereo_pcm, nullptr);
         if (!pcm_ptr) return;
@@ -121,13 +130,22 @@ Java_org_francasio_sing_audio_StftEngine_nativeInverse(
         JNIEnv* env, jobject /*thiz*/, jlong handle, jfloatArray in_tensor, jfloatArray out_stereo_pcm, jint num_bins) {
     if (!env) return;
     auto* engine = reinterpret_cast<sing::StftEngine*>(handle);
-    if (!engine || !in_tensor || !out_stereo_pcm) return;
+    if (!engine || !in_tensor || !out_stereo_pcm) {
+        throwIllegalArgument(env, "STFT inverse received a null engine or array");
+        return;
+    }
     jfloat* tensor_ptr = nullptr;
     jfloat* pcm_ptr = nullptr;
     try {
-        if (!engine->isValidNumBins(num_bins)) return;
-        if (env->GetArrayLength(in_tensor) < 4 * num_bins * sing::N_FRAMES ||
-            env->GetArrayLength(out_stereo_pcm) < 2 * sing::TOTAL_SAMPLES) return;
+        if (!engine->isValidNumBins(num_bins)) {
+            throwIllegalArgument(env, "num_bins is invalid for the configured FFT size");
+            return;
+        }
+        if ((jlong)env->GetArrayLength(in_tensor) < (jlong)4 * num_bins * sing::N_FRAMES ||
+            (jlong)env->GetArrayLength(out_stereo_pcm) < (jlong)2 * sing::TOTAL_SAMPLES) {
+            throwIllegalArgument(env, "STFT inverse array is smaller than the required size");
+            return;
+        }
 
         tensor_ptr = env->GetFloatArrayElements(in_tensor, nullptr);
         if (!tensor_ptr) return;
@@ -161,8 +179,15 @@ Java_org_francasio_sing_audio_StftEngine_nativeCenterCutTensor(
         JNIEnv* env, jobject /*thiz*/, jlong handle, jfloatArray tensor, jint num_bins) {
     if (!env) return;
     auto* engine = reinterpret_cast<sing::StftEngine*>(handle);
-    if (!engine || !tensor || num_bins <= 0 || num_bins > sing::MAX_N_BINS ||
-        env->GetArrayLength(tensor) < 4 * num_bins * sing::N_FRAMES) return;
+    if (!engine || !tensor) {
+        throwIllegalArgument(env, "STFT center cut received a null engine or array");
+        return;
+    }
+    if (!engine->isValidCenterBins(num_bins) ||
+        (jlong)env->GetArrayLength(tensor) < (jlong)4 * num_bins * sing::N_FRAMES) {
+        throwIllegalArgument(env, "num_bins or tensor size is invalid for center cut");
+        return;
+    }
     jfloat* data = nullptr;
     try {
         data = env->GetFloatArrayElements(tensor, nullptr);
@@ -186,9 +211,15 @@ Java_org_francasio_sing_audio_StftEngine_nativeCenterCutPcm(
         jfloatArray out, jint frames) {
     if (!env) return;
     auto* engine = reinterpret_cast<sing::StftEngine*>(handle);
-    if (!engine || !pcm || !out || frames <= 1) return;
-    if (env->GetArrayLength(pcm) < (jlong)frames * 2 ||
-        env->GetArrayLength(out) < (jlong)frames * 2) return;
+    if (!engine || !pcm || !out || frames <= 1) {
+        throwIllegalArgument(env, "STFT center cut PCM received invalid arguments");
+        return;
+    }
+    if ((jlong)env->GetArrayLength(pcm) < (jlong)frames * 2 ||
+        (jlong)env->GetArrayLength(out) < (jlong)frames * 2) {
+        throwIllegalArgument(env, "STFT center cut PCM arrays are too small");
+        return;
+    }
     jfloat* input = nullptr;
     jfloat* output = nullptr;
     try {

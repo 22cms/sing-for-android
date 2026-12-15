@@ -118,7 +118,7 @@ object ModelLoader {
     data class ModelVersion(
         val id: String,
         val displayName: String,
-        val engine: String, // "onnx" or "litert"
+        val engine: String, // "onnx", "mnn" or "native"
         val precision: String, // "FP16" or "FP32"
         val fileName: String,
         val fileSizeDesc: String,
@@ -316,6 +316,13 @@ object ModelLoader {
                 keepsBackingVocals = obj.optBoolean("keepsBackingVocals", false),
                 family = obj.optString("family", "")
             )
+            if (!org.francasio.sing.provider.SettingsValidation.isModelFileName(info.fileName) ||
+                !isEngineCompatible(info) ||
+                !isGeometryCompatible(info.networkType, info.blockSize, info.numBins, info.numFrames)
+            ) {
+                Log.w(TAG, "Ignoring cached selected model with invalid metadata: ${info.id}")
+                return null
+            }
             registerDynamicModel(info)
             info
         } catch (t: Throwable) {
@@ -518,6 +525,15 @@ object ModelLoader {
 
                     val precision = vObj.optString("precision", "FP16")
                     val fileName = vObj.getString("fileName")
+                    if (!org.francasio.sing.provider.SettingsValidation.isModelFileName(fileName)) {
+                        Log.w(TAG, "Skipping version $vId of model $mId: invalid fileName '$fileName'")
+                        continue
+                    }
+                    if (!isGeometryCompatible(networkType, blockSize, numBins, numFrames)) {
+                        Log.w(TAG, "Skipping version $vId of model $mId: incompatible geometry " +
+                            "(blockSize=$blockSize numBins=$numBins numFrames=$numFrames)")
+                        continue
+                    }
                     val fileSizeDesc = vObj.optString("fileSizeDesc", "")
                     val isRecommended = vObj.optBoolean("isRecommended", isVersionRecommended(engine, precision))
                     val vDesc = vObj.optString("description", "")
@@ -617,6 +633,34 @@ object ModelLoader {
             engine.equals(SingSettings.ENGINE_MNN, ignoreCase = true) -> !isTimeDomain
             else -> true
         }
+    }
+
+    /**
+     * The streaming engine uses fixed-size PCM/tensor buffers for the native,
+     * Band-SCNet and VR families. Reject catalog entries that would index past them.
+     */
+    internal fun isGeometryCompatible(
+        networkType: String,
+        blockSize: Int,
+        numBins: Int,
+        numFrames: Int
+    ): Boolean {
+        val nt = networkType.trim().lowercase()
+        val isTimeDomain = nt == "time_domain"
+        val isBandScnet = nt == "band_scnet"
+        val isVr = nt == "vr_3band" || nt == "vr"
+        if (numBins <= 0 || numBins > 4096) return false
+        if (numFrames <= 0 || numFrames > 4096) return false
+        if (isTimeDomain || isBandScnet) {
+            if (blockSize != 4096) return false
+        } else if (blockSize !in 1..4096) {
+            return false
+        }
+        if (isVr) {
+            if (numBins != 769) return false
+            if (numFrames != 256 && numFrames != 512) return false
+        }
+        return true
     }
 
     private fun isEngineCompatible(info: ModelInfo): Boolean =
@@ -961,6 +1005,10 @@ object ModelLoader {
             Log.w(TAG, "Cannot create backend: engine ${modelInfo.engine} does not support network ${modelInfo.networkType} for ${modelInfo.id}")
             return null
         }
+        if (!isGeometryCompatible(modelInfo.networkType, modelInfo.blockSize, modelInfo.numBins, modelInfo.numFrames)) {
+            Log.w(TAG, "Cannot create backend: invalid geometry for ${modelInfo.id}")
+            return null
+        }
 
         val qnnMode = SingSettings.getQnnUnmappedSocMode(context)
         val runtimeVariant = NativeLibDownloader.runtimeVariant(context)
@@ -1142,20 +1190,20 @@ object ModelLoader {
     private fun ensureModelExtracted(context: Context, moduleApkPath: String, fileName: String): File {
         require(org.francasio.sing.provider.SettingsValidation.isModelFileName(fileName)) { "Invalid model filename" }
         val targetFile = File(context.cacheDir, fileName)
-        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
-            return targetFile
-        }
 
         // 0. Check directly in module downloaded models dir or standard shared paths
         val directCandidates = getCandidateModelFiles(context, fileName)
         for (f in directCandidates) {
             try {
                 if (f.exists() && f.canRead() && f.length() > MIN_MODEL_BYTES) {
-                    if (targetFile.exists() && targetFile.length() == f.length()) {
+                    // Skip the cache copy itself so provider/APK freshness checks
+                    // can refresh it when the source changed.
+                    if (f.absolutePath == targetFile.absolutePath) continue
+                    val targetFresh = targetFile.exists() &&
+                        targetFile.length() == f.length() &&
+                        targetFile.lastModified() >= f.lastModified()
+                    if (targetFresh) {
                         return targetFile
-                    }
-                    if (f.absolutePath == targetFile.absolutePath) {
-                        return f
                     }
                     Log.i(TAG, "Copying model $fileName directly from ${f.absolutePath} to ${targetFile.absolutePath}...")
                     if (installModelStream(f.inputStream(), targetFile, fileName, f.length())) {
@@ -1171,7 +1219,15 @@ object ModelLoader {
             context.contentResolver.openFileDescriptor(contentUri, "r")?.use { pfd ->
                 val statSize = pfd.statSize
                 if (statSize > MIN_MODEL_BYTES) {
-                    if (targetFile.exists() && targetFile.length() == statSize) {
+                    val sourceMtime = try {
+                        android.system.Os.fstat(pfd.fileDescriptor).st_mtime * 1000L
+                    } catch (_: Throwable) {
+                        0L
+                    }
+                    val targetFresh = targetFile.exists() &&
+                        targetFile.length() == statSize &&
+                        (sourceMtime <= 0L || targetFile.lastModified() >= sourceMtime)
+                    if (targetFresh) {
                         return targetFile
                     }
                     Log.i(TAG, "Streaming downloaded model $fileName (${statSize / 1024 / 1024} MB) from SingSettingsProvider...")
@@ -1228,9 +1284,18 @@ object ModelLoader {
         }
 
         // Fallback: check assets directly
+        val hostApkMtime = try {
+            File(context.applicationInfo.sourceDir).lastModified()
+        } catch (_: Throwable) {
+            0L
+        }
         val assetNames = listOf(fileName, "assets/$fileName")
         for (name in assetNames) {
             try {
+                if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES &&
+                    hostApkMtime > 0L && targetFile.lastModified() >= hostApkMtime) {
+                    return targetFile
+                }
                 if (installModelStream(context.assets.open(name), targetFile, fileName)) {
                     Log.i(TAG, "Extracted model from assets/$name (${targetFile.length() / 1024 / 1024} MB)")
                     return targetFile

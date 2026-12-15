@@ -50,6 +50,12 @@ class AiStemSeparationEngine(
         get() = synchronized(pitchLock) { pitchShiftEngine.isActive() }
 
     init {
+        require(ModelLoader.isGeometryCompatible(
+            initialBackend.modelInfo.networkType,
+            initialBackend.modelInfo.blockSize,
+            initialBackend.modelInfo.numBins,
+            initialBackend.modelInfo.numFrames
+        )) { "Unsupported model geometry for ${initialBackend.modelInfo.id}" }
         stftEngine.configure(
             initialBackend.modelInfo.fftSize,
             initialBackend.modelInfo.compensation,
@@ -262,13 +268,34 @@ class AiStemSeparationEngine(
             // Settings/heartbeat refreshes can return the cached instance.
             // Flushing it would drop the entire decoded-ahead audio cushion.
             if (currentBackend === newBackend) return@withPipelineState
+            val newInfo = newBackend.modelInfo
+            require(ModelLoader.isGeometryCompatible(
+                newInfo.networkType, newInfo.blockSize, newInfo.numBins, newInfo.numFrames
+            )) { "Unsupported model geometry for ${newInfo.id}" }
+            val previousInfo = currentBackend.modelInfo
+            try {
+                stftEngine.configure(
+                    newInfo.fftSize,
+                    newInfo.compensation,
+                    newInfo.isInstrumental
+                )
+                syncPitchShiftRate(newInfo.sampleRate)
+                newBackend.resetStates()
+            } catch (t: Throwable) {
+                // Leave the engine on its previous configuration if the new one
+                // could not be configured/reset.
+                try {
+                    stftEngine.configure(
+                        previousInfo.fftSize,
+                        previousInfo.compensation,
+                        previousInfo.isInstrumental
+                    )
+                    syncPitchShiftRate(previousInfo.sampleRate)
+                } catch (_: Throwable) {
+                }
+                throw t
+            }
             currentBackend = newBackend
-            stftEngine.configure(
-                newBackend.modelInfo.fftSize,
-                newBackend.modelInfo.compensation,
-                newBackend.modelInfo.isInstrumental
-            )
-            syncPitchShiftRate(newBackend.modelInfo.sampleRate)
             seekGeneration.incrementAndGet()
             inWriteFrames = 0L
             inProcessedFrames = 0L
@@ -280,7 +307,6 @@ class AiStemSeparationEngine(
             isBufferingInitialChunk = active
             starveSinceMs = 0L
             pendingPipelineReset = false
-            newBackend.resetStates()
             vrDspEngine.reset()
             synchronized(pitchLock) {
                 pitchShiftEngine.reset()
@@ -288,7 +314,7 @@ class AiStemSeparationEngine(
             flushBuffersLocked()
             workCond.signalAll()
             pacingCond.signalAll()
-            Log.i(TAG, "AI engine updated with new inference backend (${newBackend.providerName}, timeDomain=${newBackend.modelInfo.isTimeDomain})")
+            Log.i(TAG, "AI engine updated with new inference backend (${newBackend.providerName}, timeDomain=${newInfo.isTimeDomain})")
         }
     }
 
@@ -1046,8 +1072,8 @@ class AiStemSeparationEngine(
                     backend.run(vrInputTensor, vrOutputTensor)
                     val tInf = System.currentTimeMillis()
 
-                    // Extract vocal stem directly
-                    vrDspEngine.inverse(vrOutputTensor, vrVocalPcm, isInstrumental = false)
+                    // Extract the stem the model was trained for.
+                    vrDspEngine.inverse(vrOutputTensor, vrVocalPcm, isInstrumental = isInstrumental)
                     val makeCenter = isPreserveSideActive
                     if (makeCenter) {
                         stftEngine.centerCutPcm(vrVocalPcm, vrCenterPcm, validSamples)

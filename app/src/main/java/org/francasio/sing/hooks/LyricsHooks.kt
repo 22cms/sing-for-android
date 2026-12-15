@@ -812,24 +812,35 @@ class LyricsHooks(
         logInfo("hookLyricsAdapter: successfully registered ${adapterClass.name}")
 
         // 1. Hook onBindViewHolder (blur and group centering)
-        val bindMethods = mutableListOf<java.lang.reflect.Method>()
+        val candidates = mutableListOf<java.lang.reflect.Method>()
         var curCls: Class<*>? = adapterClass
+        var isRecyclerAdapter = false
         while (curCls != null && curCls != Any::class.java) {
+            if (curCls.name.contains("RecyclerView") && curCls.name.endsWith("Adapter")) {
+                isRecyclerAdapter = true
+            }
             for (m in curCls.declaredMethods) {
                 if (java.lang.reflect.Modifier.isAbstract(m.modifiers)) continue
+                if (m.isBridge || m.isSynthetic) continue
                 if (m.parameterTypes.size != 2) continue
                 if (m.parameterTypes[1] != java.lang.Integer.TYPE) continue
-                if (!(m.parameterTypes[0].name.contains("ViewHolder") ||
-                        m.parameterTypes[0].name.contains("RecyclerView\$ViewHolder") ||
-                        m.name == "k" || m.name == "onBindViewHolder" || m.returnType == java.lang.Void.TYPE)) continue
-                m.isAccessible = true
-                if (bindMethods.none { it.name == m.name && it.parameterTypes.contentEquals(m.parameterTypes) }) {
-                    bindMethods.add(m)
+                if (candidates.none { it.name == m.name && it.parameterTypes.contentEquals(m.parameterTypes) }) {
+                    candidates.add(m)
                 }
             }
             curCls = curCls.superclass
         }
+        val preferred = candidates.filter { m ->
+            m.parameterTypes[0].name.contains("ViewHolder") ||
+                m.name == "k" || m.name == "onBindViewHolder"
+        }
+        val bindMethods = if (preferred.isNotEmpty()) preferred else if (isRecyclerAdapter) {
+            candidates.filter { it.returnType == java.lang.Void.TYPE }
+        } else {
+            emptyList()
+        }
         for (m in bindMethods) {
+            m.isAccessible = true
             hookMethod(m) { chain ->
                 // Remove only our previous centering before Apple Music rebinds
                 // this recycled holder, allowing the host to apply the new

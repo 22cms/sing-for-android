@@ -47,6 +47,9 @@ public:
     // True when num_bins is valid for the current FFT size and tensor contract.
     bool isValidNumBins(int num_bins) const;
 
+    // True when num_bins is valid for centerCutTensor (allows bins 1..).
+    bool isValidCenterBins(int num_bins) const;
+
     // Convert interleaved stereo float PCM [TOTAL_SAMPLES * 2] into
     // tensor [1, 4, num_bins, 256] in flat layout: ch * (num_bins * N_FRAMES) + bin * N_FRAMES + frame
     // Uses PyTorch-compatible center=True reflection padding. Zeroes out bins 0, 1, 2 only for vocal models.
@@ -85,6 +88,17 @@ private:
     std::vector<kiss_fft_cpx> worker_fin_c_[NUM_STFT_WORKERS];
     std::vector<float> worker_fout_r_[NUM_STFT_WORKERS];
     std::vector<float> worker_padded_out_[NUM_STFT_WORKERS];
+
+    // Scratch buffers for centerCutPcm (fixed 2048-point FFT), reused across calls.
+    std::vector<float> cc_input_[2];
+    std::vector<float> cc_accum_;
+    std::vector<float> cc_norm_;
+    std::vector<float> cc_fin_;
+    std::vector<float> cc_fout_;
+    std::vector<float> cc_window_;
+    std::vector<kiss_fft_cpx> cc_left_;
+    std::vector<kiss_fft_cpx> cc_right_;
+    std::vector<kiss_fft_cpx> cc_center_;
 
     std::vector<std::thread> workers_;
     std::queue<std::function<void()>> tasks_;

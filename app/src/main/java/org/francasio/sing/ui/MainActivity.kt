@@ -1043,6 +1043,14 @@ class MainActivity : ComponentActivity() {
             val t = intent.getIntExtra("threads", SingSettings.threadCount)
             val target = intent.getStringExtra("hardware_target") ?: if (intent.getBooleanExtra("force_cpu", false)) SingSettings.TARGET_CPU else SingSettings.hardwareTarget
             val m = intent.getStringExtra("model_id") ?: SingSettings.selectedModelId
+            if (!benchmarkRunning.compareAndSet(false, true)) {
+                android.util.Log.i("AppleSing_Bench", "Ignoring bench intent: benchmark already running")
+                return
+            }
+            val prevQnnDebug = OnnxBackendFactory.qnnDebug
+            val prevBypassXnnpack = OnnxBackendFactory.bypassXnnpack
+            val prevMnnBackend = org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference
+            val prevMnnLowPrecision = SingSettings.mnnLowPrecision
             val dbg = intent.getIntExtra("qnn_debug", 0)
             OnnxBackendFactory.qnnDebug = dbg
             OnnxBackendFactory.bypassXnnpack = intent.getBooleanExtra("bypass_xnnpack", false)
@@ -1053,11 +1061,7 @@ class MainActivity : ComponentActivity() {
             }
             org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = mnnBackend
             if (intent.hasExtra("mnn_low_precision")) {
-                SingSettings.mnnLowPrecision = intent.getBooleanExtra("mnn_low_precision", SingSettings.mnnLowPrecision)
-            }
-            if (!benchmarkRunning.compareAndSet(false, true)) {
-                android.util.Log.i("AppleSing_Bench", "Ignoring bench intent: benchmark already running")
-                return
+                SingSettings.mnnLowPrecision = intent.getBooleanExtra("mnn_low_precision", prevMnnLowPrecision)
             }
             bgExecutor.execute {
                 try {
@@ -1065,9 +1069,10 @@ class MainActivity : ComponentActivity() {
                         android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
                     }
                 } finally {
-                    org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference =
-                        org.francasio.sing.audio.backend.MnnInferenceBackend.BACKEND_AUTO
-                    OnnxBackendFactory.qnnDebug = 0
+                    org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = prevMnnBackend
+                    OnnxBackendFactory.qnnDebug = prevQnnDebug
+                    OnnxBackendFactory.bypassXnnpack = prevBypassXnnpack
+                    SingSettings.mnnLowPrecision = prevMnnLowPrecision
                 }
             }
         }

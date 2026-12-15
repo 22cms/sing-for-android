@@ -276,7 +276,9 @@ class LyricsSourceHub(
             selected = active,
             failures = failures,
             translated = translated,
-            canTranslate = SingSettings.isLyricsTranslationEnabled(appContext),
+            // Undo must stay available offline/for already translated lyrics; fresh
+            // translation uses the same eligibility rules as the in-player button.
+            canTranslate = translated || canOfferTranslation(),
             onTranslate = { done ->
                 // The sheet flips the button itself, so ask the store, not the value from open.
                 when {

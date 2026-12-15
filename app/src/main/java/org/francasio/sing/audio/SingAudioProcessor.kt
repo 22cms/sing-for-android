@@ -86,7 +86,7 @@ class SingAudioProcessor(
                 field = value
                 if (value && !wasEnabled) {
                     // Activation/reset belongs to the playback thread, not the UI.
-                    if (aiEngine == null) shouldInitialize = true
+                    if (aiEngine == null || !isEngineReady || isEngineFailed) shouldInitialize = true
                 } else if (!value && wasEnabled) {
                     aiEngine?.deactivate()
                     downResampler?.reset()
@@ -287,10 +287,10 @@ class SingAudioProcessor(
             if (released || generation != initializationGeneration.get()) {
                 false
             } else {
-                if (aiEngine == null) {
-                    isEngineReady = false
-                    isEngineFailed = true
-                }
+                // A failed recreation leaves the old engine unusable as the
+                // active backend: report the failure so toggling Sing retries.
+                isEngineReady = false
+                isEngineFailed = true
                 true
             }
         }
@@ -376,6 +376,7 @@ class SingAudioProcessor(
         if (!inputBuffer.hasRemaining()) {
             return
         }
+        val fallbackInput = inputBuffer.duplicate()
 
         try {
             val singActive = isEnabled
@@ -513,10 +514,12 @@ class SingAudioProcessor(
 
         } catch (e: Throwable) {
             Log.e(TAG, "Error in processQueueInput: ${e.message}", e)
-            // Keep playback alive if the failure happened before consuming the input.
-            if (inputBuffer.hasRemaining()) {
+            // Keep playback alive even if the failure happened after the input
+            // position was consumed: fall back to our untouched duplicate.
+            val fallback = if (inputBuffer.hasRemaining()) inputBuffer else fallbackInput
+            if (fallback.hasRemaining()) {
                 try {
-                    passThrough(processorObj, inputBuffer)
+                    passThrough(processorObj, fallback)
                 } catch (_: Throwable) {
                 }
             }

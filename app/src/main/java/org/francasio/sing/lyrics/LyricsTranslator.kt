@@ -227,7 +227,11 @@ object LyricsTranslator {
         for (span in inlineTranslationSpan.findAll(ttml)) {
             val openTag = span.value.substringBefore('>')
             val tag = xmlLanguageAttribute.find(openTag)?.groupValues?.get(1)
-            if (tag != null && baseLanguage(tag) == target) return true
+            if (tag != null && baseLanguage(tag) == target) {
+                val body = span.value.substringAfter('>', "").trimEnd()
+                    .removeSuffix("</span>").trim()
+                if (body.isNotEmpty()) return true
+            }
         }
         return false
     }
@@ -297,12 +301,12 @@ object LyricsTranslator {
         }
 
         // Apple keeps the sidecar in the head metadata; add it where Apple puts it.
-        val metadataEnd = builder.indexOf("</metadata>")
+        val metadataEnd = builder.indexOf("</metadata>", ignoreCase = true)
         if (metadataEnd >= 0) {
             builder.insert(metadataEnd, sidecar)
             return builder.toString()
         }
-        val headEnd = builder.indexOf("</head>")
+        val headEnd = builder.indexOf("</head>", ignoreCase = true)
         if (headEnd >= 0) {
             builder.insert(headEnd, "<metadata>" + sidecar + "</metadata>")
             return builder.toString()
@@ -430,6 +434,8 @@ object LyricsTranslator {
             val tag = match.value
             if (tag.startsWith("</")) {
                 if (roles.isNotEmpty()) roles.removeAt(roles.lastIndex)
+            } else if (tag.startsWith("<?") || tag.startsWith("<!")) {
+                // Processing instructions, comments and doctypes do not open spans.
             } else if (!tag.endsWith("/>")) {
                 roles.add(roleAttribute.find(tag)?.groupValues?.get(1)?.lowercase())
             }
@@ -455,6 +461,9 @@ object LyricsTranslator {
         var position = 0
         for (match in anyTag.findAll(ttml)) {
             val tag = match.value
+            if (tag.startsWith("<?") || tag.startsWith("<!")) {
+                continue
+            }
             if (tag.startsWith("</")) {
                 val wasRole = if (stack.isEmpty()) false else stack.removeAt(stack.lastIndex)
                 if (wasRole) {
@@ -487,12 +496,16 @@ object LyricsTranslator {
         }
 
     /** The opening tag with the key of the line, added when the file has none. */
-    private fun withKey(openTagText: String, key: String): String =
-        if (keyAttribute.containsMatchIn(openTagText)) {
-            openTagText
-        } else {
-            openTagText.dropLast(1) + " itunes:key=\"" + escape(key) + "\">"
+    private fun withKey(openTagText: String, key: String): String {
+        val match = keyAttribute.find(openTagText)
+        if (match != null) {
+            if (match.groupValues[1].isNotBlank()) return openTagText
+            return openTagText.substring(0, match.range.first) +
+                "itunes:key=\"" + escape(key) + "\"" +
+                openTagText.substring(match.range.last + 1)
         }
+        return openTagText.dropLast(1) + " itunes:key=\"" + escape(key) + "\">"
+    }
 
     private fun decode(value: String): String = XmlText.decode(value)
 

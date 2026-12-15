@@ -13,6 +13,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import org.francasio.sing.provider.SingSettings
 
 object ModelDownloader {
@@ -31,6 +32,8 @@ object ModelDownloader {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val downloadLock = Any()
     private val activeJobs = ConcurrentHashMap<String, AtomicBoolean>()
+    private val jobGenerations = ConcurrentHashMap<String, Long>()
+    private val nextJobGeneration = AtomicLong(0L)
     private val probeScheduled = ConcurrentHashMap.newKeySet<String>()
     private const val MIN_MODEL_BYTES = 1024L * 1024L
 
@@ -152,8 +155,10 @@ object ModelDownloader {
 
     fun deleteModel(context: Context, model: ModelLoader.ModelInfo): Boolean {
         synchronized(downloadLock) {
-            activeJobs[model.id]?.set(true)
-            activeJobs.remove(model.id)
+            activeJobs.remove(model.id)?.set(true)
+            // A newer generation invalidates any queued state posts from the
+            // cancelled worker so they cannot resurrect the deleted model.
+            jobGenerations[model.id] = nextJobGeneration.incrementAndGet()
         }
         val modelsDir = getModelsDir(context)
         val candidates = mutableListOf(
@@ -208,22 +213,26 @@ object ModelDownloader {
     ) {
         val appContext = context.applicationContext ?: context
         val cancel = AtomicBoolean(false)
+        val generation: Long
         synchronized(downloadLock) {
             if (downloadStates[model.id] is DownloadState.Downloading) {
                 Log.w(TAG, "Download already in progress for ${model.id}")
                 return
             }
             activeJobs.remove(model.id)?.set(true)
+            generation = nextJobGeneration.incrementAndGet()
+            jobGenerations[model.id] = generation
             activeJobs[model.id] = cancel
             downloadStates[model.id] = DownloadState.Downloading(0f, 0L, 0L)
         }
         val candidateUrls = ModelLoader.getModelDownloadUrls(appContext, model.fileName, model.downloadUrl)
         Log.i(TAG, "Starting download for ${model.id}, candidate URLs: $candidateUrls")
 
+        fun isCurrentJob(): Boolean = jobGenerations[model.id] == generation
+
         fun postState(state: DownloadState) {
             mainHandler.post {
-                val current = activeJobs[model.id]
-                if (current == null || current === cancel) {
+                if (isCurrentJob()) {
                     downloadStates[model.id] = state
                 }
             }
@@ -239,7 +248,7 @@ object ModelDownloader {
                     postState(DownloadState.Downloading(0f, 0L, 0L))
                     val ok = NativeLibDownloader.ensureOnnxRuntime(appContext) { label, p ->
                         mainHandler.post {
-                            if (activeJobs[model.id] === cancel) {
+                            if (isCurrentJob() && activeJobs[model.id] === cancel) {
                                 downloadStates[model.id] = DownloadState.Downloading(
                                     (p * 0.3f).coerceIn(0f, 0.3f), 0L, 0L
                                 )
@@ -349,7 +358,7 @@ object ModelDownloader {
                                         baseProgress
                                     }
                                     mainHandler.post {
-                                        if (activeJobs[model.id] === cancel) {
+                                        if (isCurrentJob() && activeJobs[model.id] === cancel) {
                                             downloadStates[model.id] = DownloadState.Downloading(progress, downloadedBytes, totalBytes)
                                         }
                                     }
@@ -385,8 +394,7 @@ object ModelDownloader {
                     Log.i(TAG, "Download completed successfully: ${finalFile.absolutePath} (${finalFile.length()} bytes)")
 
                     mainHandler.post {
-                        val current = activeJobs[model.id]
-                        if (current == null || current === cancel) {
+                        if (isCurrentJob()) {
                             downloadStates[model.id] = DownloadState.Completed
                             SingSettings.broadcastSettings(appContext)
                             onComplete?.invoke()

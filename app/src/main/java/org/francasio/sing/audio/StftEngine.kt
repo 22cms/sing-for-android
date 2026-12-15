@@ -110,6 +110,10 @@ class StftEngine : AutoCloseable {
     }
 
     private var nativeHandle: Long = nativeInit()
+    private var configuredFftSize: Int = N_FFT
+
+    private fun maxBinsForConfiguredFft(): Int =
+        minOf(MAX_N_BINS, configuredFftSize / 2 + 1)
 
     fun configure(fftSize: Int, compensation: Float = 1.035f, isInstrumental: Boolean = false) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
@@ -117,11 +121,15 @@ class StftEngine : AutoCloseable {
             "fftSize must be even and in $MIN_FFT_SIZE..$MAX_FFT_SIZE, got $fftSize"
         }
         nativeConfigure(nativeHandle, fftSize, compensation, isInstrumental)
+        configuredFftSize = fftSize
     }
 
     fun forward(stereoPcm: FloatArray, outTensor: FloatArray, numBins: Int = N_BINS) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
-        require(numBins >= 3 && numBins <= MAX_N_BINS) { "numBins must be in 3..$MAX_N_BINS, got $numBins" }
+        val maxBins = maxBinsForConfiguredFft()
+        require(numBins >= 3 && numBins <= maxBins) {
+            "numBins must be in 3..$maxBins for fftSize=$configuredFftSize, got $numBins"
+        }
         require(stereoPcm.size >= TOTAL_SAMPLES * 2)
         require(outTensor.size >= 4 * numBins * N_FRAMES)
         nativeForward(nativeHandle, stereoPcm, outTensor, numBins)
@@ -129,7 +137,10 @@ class StftEngine : AutoCloseable {
 
     fun inverse(inTensor: FloatArray, outStereoPcm: FloatArray, numBins: Int = N_BINS) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
-        require(numBins in 3..MAX_N_BINS) { "numBins must be in 3..$MAX_N_BINS, got $numBins" }
+        val maxBins = maxBinsForConfiguredFft()
+        require(numBins >= 3 && numBins <= maxBins) {
+            "numBins must be in 3..$maxBins for fftSize=$configuredFftSize, got $numBins"
+        }
         require(inTensor.size >= 4 * numBins * N_FRAMES)
         require(outStereoPcm.size >= TOTAL_SAMPLES * 2)
         nativeInverse(nativeHandle, inTensor, outStereoPcm, numBins)
@@ -137,7 +148,10 @@ class StftEngine : AutoCloseable {
 
     fun centerCutTensor(tensor: FloatArray, numBins: Int) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
-        require(numBins in 1..MAX_N_BINS) { "numBins must be in 1..$MAX_N_BINS, got $numBins" }
+        val maxBins = maxBinsForConfiguredFft()
+        require(numBins in 1..maxBins) {
+            "numBins must be in 1..$maxBins for fftSize=$configuredFftSize, got $numBins"
+        }
         require(tensor.size >= 4 * numBins * N_FRAMES)
         nativeCenterCutTensor(nativeHandle, tensor, numBins)
     }

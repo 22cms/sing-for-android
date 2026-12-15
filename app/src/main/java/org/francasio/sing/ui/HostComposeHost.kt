@@ -66,6 +66,7 @@ class HostComposeHost(
             true
         } catch (t: Throwable) {
             logError("Could not mount the card in the host window: ${t.message}", t)
+            dismiss()
             false
         }
     }

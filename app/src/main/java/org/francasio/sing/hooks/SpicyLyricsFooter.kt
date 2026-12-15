@@ -44,6 +44,7 @@ object SpicyLyricsFooter {
     private val rendered = WeakHashMap<TextView, CharSequence>()
     private val originals = WeakHashMap<TextView, CharSequence>()
     private val originalDirections = WeakHashMap<TextView, Int>()
+    private val originalHighlights = WeakHashMap<TextView, Int>()
 
     fun apply(view: TextView, credit: SpicyCredit?) {
         credits[view] = credit
@@ -130,12 +131,13 @@ object SpicyLyricsFooter {
                 updating[view] = true
                 try {
                     view.text = base
-                    view.movementMethod = null
                 } finally {
                     updating[view] = false
                 }
             }
-            originalDirections[view]?.let { direction ->
+            view.movementMethod = null
+            originalHighlights.remove(view)?.let { color -> view.highlightColor = color }
+            originalDirections.remove(view)?.let { direction ->
                 if (view.textDirection != direction) view.textDirection = direction
             }
             rendered.remove(view)
@@ -191,6 +193,9 @@ object SpicyLyricsFooter {
             updating[view] = false
         }
         if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
+        if (!originalHighlights.containsKey(view)) {
+            originalHighlights[view] = view.highlightColor
+        }
         view.movementMethod = LinkMovementMethod.getInstance()
         view.highlightColor = Color.TRANSPARENT
         rendered[view] = builder

@@ -60,7 +60,9 @@ class NativeInferenceBackend(
     override fun runTimeDomain(inPcm: FloatArray, outPcm: FloatArray, frameCount: Int) {
         val h = handle
         if (h == 0L) throw IllegalStateException("Native Vi-NNet engine is closed")
-        nativeProcess(h, inPcm, outPcm, frameCount, blockSize)
+        if (!nativeProcess(h, inPcm, outPcm, frameCount, blockSize)) {
+            throw IllegalStateException("Native Vi-NNet processing failed")
+        }
     }
 
     @Synchronized
@@ -89,7 +91,7 @@ class NativeInferenceBackend(
         outPcm: FloatArray,
         frameCount: Int,
         blockSize: Int
-    )
+    ): Boolean
     private external fun nativeReset(handle: Long)
     private external fun nativeDestroy(handle: Long)
 }
