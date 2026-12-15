@@ -25,6 +25,7 @@ import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.clock.MediaClockSyncHook
 import org.francasio.sing.hooks.AudioPipelineHooks
 import org.francasio.sing.hooks.LyricsHooks
+import org.francasio.sing.hooks.LyricsSourceHub
 import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
 import org.francasio.sing.update.UpdatePopupInjector
@@ -108,6 +109,21 @@ class SingXposedEntry : XposedModule() {
         NowPlayingMenuHooks(
             resolveModuleApkPath = { resolvedModulePath },
             nowPlayingUi = { lyricsHooks.currentLyricsFragment?.get() },
+            currentLyricsSource = { lyricsSourceHub.currentSourceLabel() },
+            openLyricsSourceCard = { activity -> lyricsSourceHub.openCard(activity) },
+            logInfo = ::logInfo,
+            logError = ::logError
+        )
+    }
+
+    // The two hooks point at each other (translate button state, lyrics page refresh), so the
+    // types are written out; without them the compiler cannot infer the cycle.
+    private val lyricsSourceHub: LyricsSourceHub by lazy {
+        LyricsSourceHub(
+            mainHandler = mainHandler,
+            moduleApkPath = { resolvedModulePath },
+            registerHook = { executable, hooker -> hookMethod(executable, hooker = hooker) },
+            respawnLyricsPage = { songInfo -> lyricsHooks.refreshLyricsPage(songInfo) },
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -123,7 +139,7 @@ class SingXposedEntry : XposedModule() {
         )
     }
 
-    private val lyricsHooks by lazy {
+    private val lyricsHooks: LyricsHooks by lazy {
         LyricsHooks(
             mainHandler = mainHandler,
             audioProcessorProvider = { audioProcessor },
@@ -140,6 +156,14 @@ class SingXposedEntry : XposedModule() {
             },
             onSingModeChanged = ::onSingModeChanged,
             losslessBadgeSuppressed = { isLosslessBadgeSuppressed },
+            canOfferTranslation = { lyricsSourceHub.canOfferTranslation() },
+            currentSpicyCredit = { lyricsSourceHub.currentSpicyCredit() },
+            onGenerateTranslation = {
+                lyricsSourceHub.translateShown { translated ->
+                    // On failure the button comes back, so the user can try again.
+                    if (!translated) lyricsHooks.refreshTranslationButton()
+                }
+            },
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -944,6 +968,7 @@ class SingXposedEntry : XposedModule() {
         audioPipelineHooks.install(cl)
         hookPlaybackController(cl)
         lyricsHooks.install(cl)
+        lyricsSourceHub.install(cl)
         nowPlayingMenuHooks.install(cl) { executable, hooker ->
             hookMethod(executable, hooker = hooker)
         }
