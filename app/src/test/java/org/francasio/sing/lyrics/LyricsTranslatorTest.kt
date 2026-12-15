@@ -131,6 +131,63 @@ class LyricsTranslatorTest {
     }
 
     @Test
+    fun inlineTranslationWithoutLanguageDoesNotMatchASpecificLanguage() {
+        val inline = ttml.replace(
+            "Hello</span>",
+            "Hello</span><span ttm:role=\"x-translation\">Ciao</span>"
+        )
+        val blankLanguage = ttml.replace(
+            "Hello</span>",
+            "Hello</span><span ttm:role=\"x-translation\" xml:lang=\"\">Ciao</span>"
+        )
+
+        assertFalse(LyricsTranslator.hasTranslation(inline, "it"))
+        assertFalse(LyricsTranslator.hasTranslation(blankLanguage, "it"))
+    }
+
+    @Test
+    fun lineTextsDecodeReferencesInASinglePass() {
+        val source = "<tt><body><div>" +
+            "<p>&amp;#39; &#x1F600; &#xD800;</p>" +
+            "</div></body></tt>"
+
+        assertEquals(listOf("&#39; 😀 &#xD800;"), LyricsTranslator.lineTexts(source))
+    }
+
+    @Test
+    fun generatedKeysDoNotCollideWithExistingKeys() {
+        val colliding = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" itunes:timing=\"Line\">" +
+            "<head><metadata></metadata></head><body><div>" +
+            "<p begin=\"00:00:01.000\" end=\"00:00:02.000\">One</p>" +
+            "<p begin=\"00:00:02.000\" end=\"00:00:03.000\" itunes:key=\"L1\">Two</p>" +
+            "</div></body></tt>"
+
+        val out = requireNotNull(
+            LyricsTranslator.embedTranslations(
+                colliding,
+                listOf(
+                    LyricsTranslator.TranslationLine("Uno"),
+                    LyricsTranslator.TranslationLine("Due")
+                ),
+                "it"
+            )
+        )
+
+        assertTrue(
+            out.contains(
+                "<p begin=\"00:00:01.000\" end=\"00:00:02.000\" itunes:key=\"L2\">One</p>"
+            )
+        )
+        assertTrue(
+            out.contains(
+                "<p begin=\"00:00:02.000\" end=\"00:00:03.000\" itunes:key=\"L1\">Two</p>"
+            )
+        )
+        assertTrue(out.contains("<text for=\"L2\">Uno</text>"))
+        assertTrue(out.contains("<text for=\"L1\">Due</text>"))
+    }
+
+    @Test
     fun backingVocalsStayOutOfTheLeadWords() {
         assertEquals(listOf("Crush, crush", "A (secret) crush"), LyricsTranslator.lineTexts(withBacking))
     }

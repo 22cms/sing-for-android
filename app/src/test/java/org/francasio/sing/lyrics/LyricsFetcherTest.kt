@@ -38,6 +38,23 @@ class LyricsFetcherTest {
     }
 
     @Test
+    fun kuwoOutOfOrderLinesUseSortedNeighboursForEndTimes() {
+        val lrcx = "[kuwo:022]\n" +
+            "[00:04.000]<5280,-5280>Third\n" +
+            "[00:01.000]<5280,-5280>First\n" +
+            "[00:02.000]<5280,-5280>Second"
+
+        val text = LyricsFetcher.kuwoTtml(lrcx, 60_000L).orEmpty()
+
+        assertTrue(text, text.contains("<p begin=\"00:00:01.000\" end=\"00:00:02.000\""))
+        assertTrue(text, text.contains("<p begin=\"00:00:02.000\" end=\"00:00:04.000\""))
+        assertTrue(text, text.contains("<p begin=\"00:00:04.000\" end=\"00:01:00.000\""))
+        assertTrue(text, text.contains("end=\"00:00:01.660\">First</span>"))
+        assertTrue(text, text.contains("end=\"00:00:02.660\">Second</span>"))
+        assertTrue(text, text.contains("end=\"00:00:04.660\">Third</span>"))
+    }
+
+    @Test
     fun kuwoWithoutFactorHasNoWordTiming() {
         assertTrue(LyricsFetcher.kuwoTtml("[00:01.000]<0,0>plain", 0L) == null)
         assertTrue(LyricsFetcher.kuwoTtml("[kuwo:000]\n[00:01.000]<10,10>x", 0L) == null)

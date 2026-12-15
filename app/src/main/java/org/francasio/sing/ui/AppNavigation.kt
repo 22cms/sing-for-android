@@ -34,7 +34,7 @@ data class SettingsTweak(val page: AppSubPage, val key: String) {
             SettingsTweak(AppSubPage.PITCH_SHIFTING, "single_row"),
             SettingsTweak(AppSubPage.LYRICS, "blur"),
             SettingsTweak(AppSubPage.LYRICS, "center"),
-            SettingsTweak(AppSubPage.LYRICS, "translation"),
+            SettingsTweak(AppSubPage.LYRICS, "translation_enable"),
             SettingsTweak(AppSubPage.LYRICS, "third_party"),
             SettingsTweak(AppSubPage.LYRICS, "spicy_key"),
             SettingsTweak(AppSubPage.PERFORMANCE, "hardware_target"),

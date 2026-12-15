@@ -53,7 +53,6 @@ object TtmlBuilder {
     private val timeAttribute = Regex("""(\b(?:begin|end|dur)\s*=\s*")([^"]*)(")""")
     private val clockValue = Regex("""^(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:[.,](\d{1,3}))?$""")
     private val countValue = Regex("""^(\d+(?:[.,]\d+)?)(ms|s|m|h)?$""")
-    private val numericReference = Regex("""&#(x?)([0-9a-fA-F]+);""")
 
     private val paragraphBlock = Regex("""<p\b[^>]*>[\s\S]*?</p>""")
     private val divBlock = Regex("""<div\b[^>]*>[\s\S]*?</div>""")
@@ -87,7 +86,7 @@ object TtmlBuilder {
         """(?i)^\s*(作词|作曲|编曲|制作人|出品|监制|混音|吉他|贝斯|弦乐|录音|词|曲|producer|composer|lyricist|arranger|written by|mixed by|mastered by|engineer|guitar|bass|drums|piano|keyboard|strings|vocals)\s*[:：]"""
     )
 
-    private data class Chunk(val timeMs: Long, val text: String)
+    private data class Chunk(val timeMs: Long, val text: String, val spaceBefore: Boolean)
 
     private class Line(
         val startMs: Long,
@@ -104,7 +103,7 @@ object TtmlBuilder {
         if (lrc.isNullOrBlank()) return null
 
         val lines = lrc.lineSequence()
-            .mapNotNull { parseLine(it) }
+            .flatMap { parseLine(it).asSequence() }
             .filter { it.text.isNotBlank() }
             .sortedBy { it.startMs }
             .toList()
@@ -134,10 +133,10 @@ object TtmlBuilder {
                     val chunkEnd = line.chunks.getOrNull(chunkIndex + 1)?.timeMs
                         ?: line.endHintMs
                         ?: endMs
+                    if (chunk.spaceBefore) builder.append(' ')
                     builder.append("<span begin=\"").append(clock(chunk.timeMs))
                         .append("\" end=\"").append(clock(maxOf(chunkEnd, chunk.timeMs + 10L)))
                         .append("\">").append(escape(chunk.text)).append("</span>")
-                    if (chunkIndex < line.chunks.lastIndex) builder.append(' ')
                 }
             }
             builder.append("</p>")
@@ -354,7 +353,7 @@ object TtmlBuilder {
         } else {
             ttml
         }
-        return decodeNumericReferences(times)
+        return XmlText.decodeNumericReferences(times)
     }
 
     /** One agent reference in a `ttm:agent` or `xml:id` attribute. */
@@ -369,27 +368,6 @@ object TtmlBuilder {
         if (!ttml.contains("voice")) return ttml
         return voiceAgent.replace(ttml) { match ->
             match.groupValues[1] + "=\"v" + match.groupValues[2] + "\""
-        }
-    }
-
-    /**
-     * QQ and LyricsPlus write an apostrophe as `&#x27;`. Apple's parser keeps that text as it
-     * is, so a lyric line reads `Don&#x27;t`. Turn every numeric reference into a plain
-     * character, and keep the four characters that must stay escaped escaped.
-     */
-    private fun decodeNumericReferences(ttml: String): String {
-        if (!ttml.contains("&#")) return ttml
-        return numericReference.replace(ttml) { match ->
-            val hex = match.groupValues[1].isNotEmpty()
-            val code = match.groupValues[2].toIntOrNull(if (hex) 16 else 10)
-            if (code == null || code <= 0) return@replace match.value
-            when (val char = code.toChar()) {
-                '&' -> "&amp;"
-                '<' -> "&lt;"
-                '>' -> "&gt;"
-                '"' -> "&quot;"
-                else -> char.toString()
-            }
         }
     }
 
@@ -570,16 +548,24 @@ object TtmlBuilder {
         return line.startMs + 4000L
     }
 
-    private fun parseLine(raw: String): Line? {
-        val match = lineTag.find(raw.trim()) ?: return null
-        val minutes = match.groupValues[1].toLongOrNull() ?: return null
-        val seconds = match.groupValues[2].toLongOrNull() ?: return null
-        val startMs = minutes * 60_000L + seconds * 1000L + fractionMillis(match.groupValues[3])
-        val body = match.groupValues[4].trim()
-        if (body.isEmpty()) return null
+    private fun parseLine(raw: String): List<Line> {
+        var rest = raw.trim()
+        val starts = ArrayList<Long>(1)
+        while (true) {
+            val match = lineTag.find(rest) ?: break
+            val minutes = match.groupValues[1].toLongOrNull() ?: break
+            val seconds = match.groupValues[2].toLongOrNull() ?: break
+            starts.add(minutes * 60_000L + seconds * 1000L + fractionMillis(match.groupValues[3]))
+            rest = match.groupValues[4].trimStart()
+            if (rest.isEmpty()) break
+        }
+        if (starts.isEmpty()) return emptyList()
+        val body = rest.trim()
+        if (body.isEmpty()) return emptyList()
 
         val chunks = mutableListOf<Chunk>()
         var endHint: Long? = null
+        var spaceAfterPrevious = false
         val matches = wordTag.findAll(body).toList()
         if (matches.isNotEmpty()) {
             matches.forEachIndexed { index, wordMatch ->
@@ -587,18 +573,27 @@ object TtmlBuilder {
                 val textStart = (wordMatch.range.last + 1).coerceAtMost(body.length)
                 val textEnd = (matches.getOrNull(index + 1)?.range?.first ?: body.length)
                     .coerceAtMost(body.length)
-                // Trimming drops the spaces that separate the words; the writer adds them back.
-                val text = body.substring(textStart, textEnd).trim()
+                val rawText = body.substring(textStart, textEnd)
+                val text = rawText.trim()
                 if (text.isEmpty()) {
                     // A stamp with no word after it closes the line, e.g. `<00:05.05>`.
                     endHint = wordStart
                 } else {
-                    chunks.add(Chunk(wordStart, text))
+                    val leadingSpace = rawText.firstOrNull()?.isWhitespace() == true
+                    val spaceBefore = chunks.isNotEmpty() && (spaceAfterPrevious || leadingSpace)
+                    chunks.add(Chunk(wordStart, text, spaceBefore))
+                    spaceAfterPrevious = rawText.lastOrNull()?.isWhitespace() == true
                 }
             }
         }
-        val plain = if (chunks.isEmpty()) body else chunks.joinToString(" ") { it.text }.trim()
-        return Line(startMs, plain, chunks, endHint)
+        val plain = if (chunks.isEmpty()) {
+            body
+        } else {
+            chunks.joinToString("") { chunk ->
+                (if (chunk.spaceBefore) " " else "") + chunk.text
+            }.trim()
+        }
+        return starts.map { Line(it, plain, chunks, endHint) }
     }
 
     private fun timeOf(match: MatchResult): Long? {
@@ -616,9 +611,5 @@ object TtmlBuilder {
         return String.format(Locale.US, "%02d:%02d:%06.3f", hours, minutes, seconds)
     }
 
-    private fun escape(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
+    private fun escape(text: String): String = XmlText.escape(text)
 }

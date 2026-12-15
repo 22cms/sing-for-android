@@ -15,16 +15,25 @@ import org.francasio.sing.util.DeviceHelper
 import org.francasio.sing.util.ModelLoader
 import org.francasio.sing.util.NativeLibDownloader
 import org.francasio.sing.util.NativeEnv
+import org.francasio.sing.util.OnnxRuntimeVariant
 
 object OnnxBackendFactory {
     private const val TAG = "AppleSing_OnnxFactory"
 
     private var ortEnv: OrtEnvironment? = null
-    private var ortSession: OrtSession? = null
     @Volatile
     private var onnxNativeLibsLoaded = false
     @Volatile
     private var vendorNativeLibsLoaded = false
+
+    private val ONNX_LIBS = listOf("libonnxruntime.so", "libonnxruntime4j_jni.so")
+    private val VENDOR_LIBS = listOf(
+        "libc++.so", "ld-android.so", "libdl_android.so", "libbase.so",
+        "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
+        "libhardware.so", "libhidlbase.so", "libvmmem.so",
+        "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
+        "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
+    )
 
     /**
      * Diagnostic level (set via the benchmark intent extra "qnn_debug"): 0 off,
@@ -54,7 +63,9 @@ object OnnxBackendFactory {
         moduleApkPath: String
     ): InferenceBackend {
         val requireQnn = target != SingSettings.TARGET_CPU && target != SingSettings.TARGET_GPU
-        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = requireQnn)
+        if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = requireQnn)) {
+            throw IllegalStateException("ONNX Runtime native libraries are unavailable")
+        }
 
         // Make the extracted cache dir visible to the classloader's native library
         // search path so ONNX Runtime's static initializer (which calls
@@ -74,7 +85,7 @@ object OnnxBackendFactory {
             val cls = Class.forName("ai.onnxruntime.OnnxRuntime", false, moduleCl)
             val initMethod = cls.getDeclaredMethod("initialiseAPIBase", Int::class.javaPrimitiveType)
             initMethod.isAccessible = true
-            val handle = initMethod.invoke(null, 23) as Long
+            val handle = initMethod.invoke(null, NativeLibDownloader.ORT_API_VERSION) as Long
             val handleField = cls.getDeclaredField("ortApiHandle")
             handleField.isAccessible = true
             handleField.setLong(null, handle)
@@ -89,7 +100,6 @@ object OnnxBackendFactory {
         val session = createSessionWithBestProvider(
             context, env, modelFile.absolutePath, threads, target, modelInfo, moduleApkPath
         )
-        ortSession = session
 
         return OnnxInferenceBackend(env, session, activeProviderName, activeProviderShort, modelInfo)
     }
@@ -99,80 +109,112 @@ object OnnxBackendFactory {
     var activeProviderShort: String = "Unknown"
         private set
 
-    fun ensureVendorNativeLibrariesLoaded(context: Context, moduleApkPath: String = "", onProgress: (String, Float) -> Unit = { _, _ -> }) {
-        if (vendorNativeLibsLoaded) return
+    private fun abiLibDirName(primaryAbi: String): String =
+        if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
+
+    private fun candidateLibraryDirs(context: Context, moduleApkPath: String, primaryAbi: String): List<File> {
+        val dirs = LinkedHashSet<File>()
+        dirs.add(File(context.cacheDir, "ort_libs_$primaryAbi"))
+        try {
+            context.applicationInfo?.nativeLibraryDir?.let { dirs.add(File(it)) }
+        } catch (_: Throwable) {}
+        if (moduleApkPath.isNotEmpty()) {
+            dirs.add(File(File(moduleApkPath).parentFile, "lib/${abiLibDirName(primaryAbi)}"))
+        }
+        return dirs.toList()
+    }
+
+    private fun loadLibraryFromDirs(
+        dirs: List<File>,
+        libName: String,
+        label: String,
+        loadedNames: MutableSet<String>
+    ): Boolean {
+        if (libName in loadedNames) return true
+        val candidates = if (libName == "libdl_android.so") {
+            listOf("libdl_android.so", "libdl_android_stub.so")
+        } else {
+            listOf(libName)
+        }
+        for (candidate in candidates) {
+            for (dir in dirs) {
+                val libFile = File(dir, candidate)
+                if (!libFile.exists() || libFile.length() <= 0L) continue
+                try {
+                    System.load(libFile.absolutePath)
+                    Log.i(TAG, "Successfully loaded $label native library: ${libFile.name} (${dir.absolutePath})")
+                    loadedNames.add(libName)
+                    return true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed loading ${libFile.absolutePath}: ${t.message}")
+                }
+            }
+        }
+        if (libName == "libcdsprpc.so" || libName == "vendor.qti.hardware.dsp@1.0.so") {
+            try {
+                val bareName = libName.removePrefix("lib").removeSuffix(".so")
+                System.loadLibrary(bareName)
+                Log.i(TAG, "Successfully loaded system $libName via loadLibrary")
+                loadedNames.add(libName)
+                return true
+            } catch (t: Throwable) {
+                Log.w(TAG, "System.loadLibrary($libName) failed: ${t.message}")
+            }
+        }
+        return false
+    }
+
+    private fun preloadQnnStub(context: Context, dirs: List<File>) {
+        val isAllSkeletonsMode = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_ALL_SKELETONS
+        if (isAllSkeletonsMode) {
+            Log.i(TAG, "All skeletons mode active: bypassing manual stub preloader to let libQnnHtp.so choose dynamically")
+            return
+        }
+        val skel = NativeLibDownloader.requiredSkeleton(context) ?: return
+        val stubName = "libQnnHtp${skel}Stub.so"
+        for (dir in dirs) {
+            val stubFile = File(dir, stubName)
+            if (!stubFile.exists()) continue
+            try {
+                System.load(stubFile.absolutePath)
+                Log.i(TAG, "Successfully loaded stub library: ${stubFile.name}")
+                return
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed loading ${stubFile.name} from ${dir.absolutePath}: ${t.message}")
+            }
+        }
+    }
+
+    fun ensureVendorNativeLibrariesLoaded(
+        context: Context,
+        moduleApkPath: String = "",
+        onProgress: (String, Float) -> Unit = { _, _ -> }
+    ): Boolean {
+        if (vendorNativeLibsLoaded) return true
         synchronized(this) {
-            if (vendorNativeLibsLoaded) return
+            if (vendorNativeLibsLoaded) return true
             try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
             val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-            val abiDirName = if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
+            // Must happen before the FastRPC transport library is loaded below.
             setupFastRpcSearchPaths(context, moduleApkPath, primaryAbi)
-            val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-            if (File(nativeDir, "libQnnHtp.so").exists()) {
-                Log.i(TAG, "Vendor/QNN libs already present in nativeLibraryDir")
-                vendorNativeLibsLoaded = true
-                return
-            }
-            if (moduleApkPath.isNotEmpty() && File(File(moduleApkPath).parentFile, "lib/$abiDirName/libQnnHtp.so").exists()) {
-                Log.i(TAG, "Vendor/QNN libs already present in module lib dir")
-                vendorNativeLibsLoaded = true
-                return
-            }
-            val targetDir = File(context.cacheDir, "ort_libs_$primaryAbi")
-            targetDir.mkdirs()
-            if (NativeLibDownloader.runtimeVariant(context) == org.francasio.sing.util.OnnxRuntimeVariant.QNN && !NativeLibDownloader.isQnnRuntimeInstalled(context)) {
+            if (NativeLibDownloader.runtimeVariant(context) == OnnxRuntimeVariant.QNN &&
+                !NativeLibDownloader.isQnnRuntimeInstalled(context)
+            ) {
                 Log.i(TAG, "QNN runtime native libs missing - attempting download")
-                NativeLibDownloader.downloadQnnRuntime(context, onProgress)
-            }
-            // If a specific skeleton is known, explicitly preload its matching stub.
-            // When all skeletons are extracted for an unmapped SoC, we do NOT load arbitrary
-            // stubs to prevent symbol collision; libQnnHtp.so will dlopen the correct stub via $ORIGIN.
-            val skel = NativeLibDownloader.requiredSkeleton(context)
-            if (skel != null) {
-                val stubFile = File(targetDir, "libQnnHtp${skel}Stub.so")
-                if (stubFile.exists()) {
-                    try {
-                        System.load(stubFile.absolutePath)
-                        Log.i(TAG, "Successfully loaded vendor stub library: ${stubFile.name}")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Failed loading ${stubFile.name}: ${t.message}")
-                    }
+                if (!NativeLibDownloader.downloadQnnRuntime(context, onProgress)) {
+                    Log.w(TAG, "QNN runtime native libs download failed")
                 }
             }
-            val vendorLibs = listOf(
-                "libc++.so", "ld-android.so", "libdl_android.so", "libbase.so",
-                "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
-                "libhardware.so", "libhidlbase.so", "libvmmem.so",
-                "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
-                "libQnnSystem.so", "libQnnHtp.so"
-            )
-            for (libName in vendorLibs) {
-                val candidates = if (libName == "libdl_android.so")
-                    listOf("libdl_android.so", "libdl_android_stub.so") else listOf(libName)
-                var loaded = false
-                for (candidate in candidates) {
-                    val libFile = File(targetDir, candidate)
-                    if (!libFile.exists()) continue
-                    try {
-                        System.load(libFile.absolutePath)
-                        Log.i(TAG, "Successfully loaded vendor native library: ${libFile.name}")
-                        loaded = true
-                        break
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Failed loading ${libFile.name}: ${t.message}")
-                    }
-                }
-                if (!loaded && (libName == "libcdsprpc.so" || libName == "vendor.qti.hardware.dsp@1.0.so")) {
-                    try {
-                        val bareName = libName.removePrefix("lib").removeSuffix(".so")
-                        System.loadLibrary(bareName)
-                        Log.i(TAG, "Successfully loaded system $libName via loadLibrary")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "System.loadLibrary($libName) failed: ${t.message}")
-                    }
-                }
+            val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
+            preloadQnnStub(context, dirs)
+            val loadedNames = mutableSetOf<String>()
+            for (libName in VENDOR_LIBS) {
+                loadLibraryFromDirs(dirs, libName, "vendor", loadedNames)
             }
-            vendorNativeLibsLoaded = true
+            val ready = "libQnnHtp.so" in loadedNames && "libQnnSystem.so" in loadedNames
+            vendorNativeLibsLoaded = ready
+            if (!ready) Log.w(TAG, "Required vendor/QNN native libraries not loaded")
+            return ready
         }
     }
 
@@ -181,128 +223,57 @@ object OnnxBackendFactory {
         moduleApkPath: String = "",
         requireQnn: Boolean = true,
         onProgress: (String, Float) -> Unit = { _, _ -> }
-    ) {
-        if (onnxNativeLibsLoaded) return
+    ): Boolean {
+        if (onnxNativeLibsLoaded) {
+            if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
+            return true
+        }
         synchronized(this) {
-            if (onnxNativeLibsLoaded) return
-
-            try {
-                System.loadLibrary("sing_dsp")
-            } catch (_: Throwable) {}
-            try {
-                System.loadLibrary("onnxruntime")
-                System.loadLibrary("onnxruntime4j_jni")
-                Log.i(TAG, "ONNX Native libraries loaded directly via System.loadLibrary")
-            } catch (t: Throwable) {
-                Log.i(TAG, "Direct System.loadLibrary for ONNX failed: ${t.message}, attempting extraction")
+            if (onnxNativeLibsLoaded) {
+                if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
+                return true
             }
-
+            try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
             val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-            val abiDirName = if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
-
-            // Must happen before the FastRPC transport library is loaded below:
-            // covers every path (extraction, nativeLibraryDir, module lib dir).
             setupFastRpcSearchPaths(context, moduleApkPath, primaryAbi)
 
-            // Check if already extracted by Package Manager
-            val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-            if (File(nativeDir, "libQnnHtp.so").exists()) {
-                Log.i(TAG, "Native QNN libraries already present in nativeLibraryDir: ${nativeDir.absolutePath}")
-                onnxNativeLibsLoaded = true
-                return
+            val loadedNames = mutableSetOf<String>()
+            try {
+                System.loadLibrary("onnxruntime")
+                loadedNames.add("libonnxruntime.so")
+                Log.i(TAG, "ONNX Runtime loaded directly via System.loadLibrary")
+            } catch (t: Throwable) {
+                Log.i(TAG, "Direct System.loadLibrary for ONNX failed: ${t.message}, loading from cache")
             }
-            if (moduleApkPath.isNotEmpty() && File(File(moduleApkPath).parentFile, "lib/$abiDirName/libQnnHtp.so").exists()) {
-                Log.i(TAG, "Native QNN libraries already present in module lib dir")
-                onnxNativeLibsLoaded = true
-                return
+            try {
+                System.loadLibrary("onnxruntime4j_jni")
+                loadedNames.add("libonnxruntime4j_jni.so")
+            } catch (t: Throwable) {
+                Log.i(TAG, "Direct System.loadLibrary for ONNX JNI failed: ${t.message}")
             }
 
             val targetDir = File(context.cacheDir, "ort_libs_$primaryAbi")
             targetDir.mkdirs()
-
-            // If the native libs are not already present (e.g. downloadable build),
-            // fetch them from Maven Central before attempting APK extraction.
             if (!NativeLibDownloader.isOnnxRuntimeInstalled(context)) {
                 Log.i(TAG, "ONNX Runtime native libs missing - attempting download")
-                NativeLibDownloader.downloadOnnxRuntime(context, onProgress)
-            }
-            if (requireQnn && NativeLibDownloader.runtimeVariant(context) == org.francasio.sing.util.OnnxRuntimeVariant.QNN && !NativeLibDownloader.isQnnRuntimeInstalled(context)) {
-                Log.i(TAG, "QNN runtime native libs missing - attempting download")
-                NativeLibDownloader.downloadQnnRuntime(context, onProgress)
-            }
-
-            // ONNX Runtime + QNN accelerator are downloaded from Maven by
-            // NativeLibDownloader (see above); they are NOT shipped in the APK, so
-            // there is nothing to extract from it here. The previous extraction
-            // loop only polluted the cache dir with libsing_dsp.so and friends.
-            Log.i(TAG, "ONNX/QNN native libraries expected in ${targetDir.absolutePath} (downloaded on demand)")
-
-            // If a specific skeleton is known and targeted, explicitly preload its matching stub.
-            // When all skeletons are kept (e.g. forced QNN mode via unmapped SoC popup),
-            // bypass manual stub preloading entirely: libQnnHtp.so queries the DSP and dlopens
-            // the matching stub dynamically on its own.
-            val isAllSkeletonsMode = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_ALL_SKELETONS
-            val skel = if (isAllSkeletonsMode) null else NativeLibDownloader.requiredSkeleton(context)
-            if (skel != null) {
-                val stubFile = File(targetDir, "libQnnHtp${skel}Stub.so")
-                if (stubFile.exists()) {
-                    try {
-                        System.load(stubFile.absolutePath)
-                        Log.i(TAG, "Successfully loaded stub library: ${stubFile.name}")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Failed loading stub ${stubFile.name}: ${t.message}")
-                    }
-                }
-            } else if (isAllSkeletonsMode) {
-                Log.i(TAG, "All skeletons mode active: bypassing manual stub preloader to let libQnnHtp.so choose dynamically")
-            }
-
-            val libsToLoad = listOf(
-                "libc++.so",
-                "ld-android.so",
-                "libdl_android.so",
-                "libbase.so",
-                "libdmabufheap.so",
-                "libcutils.so",
-                "libvndksupport.so",
-                "libutils.so",
-                "libhardware.so",
-                "libhidlbase.so",
-                "libvmmem.so",
-                "vendor.qti.hardware.dsp@1.0.so",
-                "libcdsprpc.so",
-                "libQnnSystem.so",
-                "libQnnHtp.so",
-                "libonnxruntime.so",
-                "libonnxruntime4j_jni.so"
-            )
-            for (libName in libsToLoad) {
-                val candidates = if (libName == "libdl_android.so")
-                    listOf("libdl_android.so", "libdl_android_stub.so") else listOf(libName)
-                var loaded = false
-                for (candidate in candidates) {
-                    val libFile = File(targetDir, candidate)
-                    if (!libFile.exists()) continue
-                    try {
-                        System.load(libFile.absolutePath)
-                        Log.i(TAG, "Successfully loaded ONNX/QNN native library: ${libFile.name}")
-                        loaded = true
-                        break
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Failed loading ${libFile.name}: ${t.message}")
-                    }
-                }
-                if (!loaded && (libName == "libcdsprpc.so" || libName == "vendor.qti.hardware.dsp@1.0.so")) {
-                    try {
-                        val bareName = libName.removePrefix("lib").removeSuffix(".so")
-                        System.loadLibrary(bareName)
-                        Log.i(TAG, "Successfully loaded system $libName via loadLibrary")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "System.loadLibrary($libName) failed: ${t.message}")
-                    }
+                if (!NativeLibDownloader.downloadOnnxRuntime(context, onProgress)) {
+                    Log.e(TAG, "ONNX Runtime native libraries download failed")
                 }
             }
-            onnxNativeLibsLoaded = true
+            if (requireQnn) {
+                ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
+            }
+
+            val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
+            for (libName in ONNX_LIBS) {
+                if (!loadLibraryFromDirs(dirs, libName, "ONNX", loadedNames)) {
+                    Log.w(TAG, "Required ONNX native library not loaded: $libName")
+                }
+            }
+            val ready = ONNX_LIBS.all { it in loadedNames }
+            onnxNativeLibsLoaded = ready
+            if (!ready) Log.e(TAG, "ONNX Runtime native libraries unavailable")
+            return ready
         }
     }
 
@@ -418,41 +389,23 @@ object OnnxBackendFactory {
 
     private fun findQnnLibrary(context: Context, moduleApkPath: String, libName: String): String? {
         if (!SingSettings.isArm64) return null
-        ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = true)
-        ensureVendorNativeLibrariesLoaded(context, moduleApkPath)
+        if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = true)) return null
 
         val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        val abiDirName = if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
-
-        // 1. Direct check in applicationInfo.nativeLibraryDir
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val directLib = File(nativeDir, libName)
-        if (directLib.exists() && directLib.canRead()) {
-            Log.i(TAG, "Found $libName in nativeLibraryDir: ${directLib.absolutePath}")
-            return directLib.absolutePath
+        val dirs = LinkedHashSet<File>()
+        dirs.addAll(candidateLibraryDirs(context, moduleApkPath, primaryAbi))
+        // Also look beside the resolved module path if it differs from moduleApkPath.
+        val resolvedModule = SingSettings.resolvedModulePath
+        if (!resolvedModule.isNullOrEmpty()) {
+            dirs.add(File(File(resolvedModule).parentFile, "lib/${abiLibDirName(primaryAbi)}"))
         }
-
-        // 2. Direct check in module APK's sibling lib directory (for Xposed / LSPatch)
-        val candidatePaths = listOf(moduleApkPath, SingSettings.resolvedModulePath ?: "")
-        for (apkPath in candidatePaths) {
-            if (apkPath.isNotEmpty()) {
-                val moduleLibDir = File(File(apkPath).parentFile, "lib/$abiDirName")
-                val moduleLib = File(moduleLibDir, libName)
-                if (moduleLib.exists() && moduleLib.canRead()) {
-                    Log.i(TAG, "Found $libName in module lib dir: ${moduleLib.absolutePath}")
-                    return moduleLib.absolutePath
-                }
+        for (dir in dirs) {
+            val lib = File(dir, libName)
+            if (lib.exists() && lib.length() > 0L && lib.canRead()) {
+                Log.i(TAG, "Found $libName at ${lib.absolutePath}")
+                return lib.absolutePath
             }
         }
-
-        // 3. Fallback to cacheDir/ort_libs_$primaryAbi
-        val qnnDir = File(context.cacheDir, "ort_libs_$primaryAbi")
-        val cachedLib = File(qnnDir, libName)
-        if (cachedLib.exists() && cachedLib.length() > 0) {
-            Log.i(TAG, "Found $libName in cacheDir: ${cachedLib.absolutePath}")
-            return cachedLib.absolutePath
-        }
-
         Log.w(TAG, "$libName not found")
         return null
     }
@@ -515,7 +468,7 @@ object OnnxBackendFactory {
             val preferPartitionedFirst = !forceStrictQnn && (debugQdqMixed || (qnnDebug and 16) != 0)
             val attemptModes = when {
                 forceStrictQnn -> listOf(false)
-                preferPartitionedFirst -> listOf(true)
+                preferPartitionedFirst -> listOf(true, false)
                 else -> listOf(false, true)
             }
             for (allowCpuFallback in attemptModes) {
@@ -1081,12 +1034,23 @@ object OnnxBackendFactory {
         return session
     }
 
+    private fun findDeclaredField(clazz: Class<*>, name: String): java.lang.reflect.Field? {
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            try {
+                return current.getDeclaredField(name)
+            } catch (_: NoSuchFieldException) {
+                current = current.superclass
+            }
+        }
+        return null
+    }
+
     private fun addNativeLibraryPath(context: Context, dir: File) {
         if (!dir.exists()) return
         try {
             val cl = context.classLoader
-            val pathListField = cl.javaClass.superclass?.getDeclaredField("pathList")
-                ?: cl.javaClass.getDeclaredField("pathList")
+            val pathListField = findDeclaredField(cl.javaClass, "pathList") ?: return
             pathListField.isAccessible = true
             val pathList = pathListField.get(cl)
             // Newer Android: nativeLibraryDirectories (List<File>)

@@ -70,6 +70,10 @@ import org.francasio.sing.util.XposedStatus
 class MainActivity : ComponentActivity() {
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val benchmarkRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val localSettingsChangedCallback: () -> Unit = {
+        runOnUiThread { syncUiStatesWithSettings() }
+    }
     private val isModuleLoadedState = mutableStateOf(false)
     private val selectedModelIdState = mutableStateOf(SingSettings.DEFAULT_MODEL_ID)
     private val currentTabState = mutableStateOf(AppTab.HOME)
@@ -179,7 +183,9 @@ class MainActivity : ComponentActivity() {
         // The cached catalog may already contain the QDQ16 sibling; the
         // refresh callback below retries once a freshly fetched catalog lands.
         maybeScheduleNpuUpgradePrompt(isUpdated)
-        SingSettings.onLocalSettingsChanged = { runOnUiThread { syncUiStatesWithSettings() } }
+        synchronized(SingSettings) {
+            SingSettings.onLocalSettingsChanged = localSettingsChangedCallback
+        }
         syncUiStatesWithSettings()
         bgExecutor.execute {
             SingSettings.updateHasDownloadedModels(this)
@@ -861,6 +867,10 @@ class MainActivity : ComponentActivity() {
     private fun runBenchmarkForSelection() {
         val modelId = selectedModelIdState.value
         if (modelId.isEmpty()) return
+        if (!benchmarkRunning.compareAndSet(false, true)) {
+            android.util.Log.i("AppleSing_Bench", "Ignoring benchmark request: another benchmark is running")
+            return
+        }
         benchmarkState.value = benchmarkState.value.copy(isRunning = true)
         val currentThreads = threadCountState.intValue
         val currentTarget = hardwareTargetState.value
@@ -951,6 +961,8 @@ class MainActivity : ComponentActivity() {
         } catch (e: Throwable) {
             android.util.Log.e("AppleSing_Bench", "Benchmark failed: ${e.javaClass.simpleName}: ${e.message}", e)
             onResult(0.0, 0.0, 0.0, 0.0, 0.0, "", 0)
+        } finally {
+            benchmarkRunning.set(false)
         }
     }
 
@@ -982,19 +994,30 @@ class MainActivity : ComponentActivity() {
         // On upgrade, an ONNX model may already be selected while its runtime
         // libs are missing: fetch them up front with a visible dialog.
         val sel = selectedModelIdState.value
-        if (!runtimeDownloadStarted && sel.contains("onnx", ignoreCase = true) &&
+        val selectedInfo = ModelLoader.findCatalogModel(sel)
+        val needsOnnxRuntime = selectedInfo?.isOnnx == true || sel.contains("onnx", ignoreCase = true)
+        if (!runtimeDownloadStarted && needsOnnxRuntime &&
             !NativeLibDownloader.isOnnxRuntimeInstalled(this)) {
             runtimeDownloadStarted = true
             showRuntimeDownloadDialogState.value = true
             runtimeDownloadLabelState.value = getString(R.string.downloading_onnx_runtime)
             bgExecutor.execute {
-                NativeLibDownloader.ensureOnnxRuntime(this@MainActivity) { label, p ->
-                    runOnUiThread {
-                        runtimeDownloadLabelState.value = label
-                        runtimeDownloadProgressState.value = p
+                val ok = try {
+                    NativeLibDownloader.ensureOnnxRuntime(this@MainActivity) { label, p ->
+                        runOnUiThread {
+                            runtimeDownloadLabelState.value = label
+                            runtimeDownloadProgressState.value = p
+                        }
                     }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AppleSing", "Runtime download failed: ${t.message}")
+                    false
                 }
-                runOnUiThread { showRuntimeDownloadDialogState.value = false }
+                runOnUiThread {
+                    showRuntimeDownloadDialogState.value = false
+                    // Allow a retry on the next resume after a transient failure.
+                    if (!ok) runtimeDownloadStarted = false
+                }
             }
         }
         isModuleLoadedState.value = XposedStatus.isModuleActive(this)
@@ -1028,6 +1051,10 @@ class MainActivity : ComponentActivity() {
             if (intent.hasExtra("mnn_low_precision")) {
                 SingSettings.mnnLowPrecision = intent.getBooleanExtra("mnn_low_precision", SingSettings.mnnLowPrecision)
             }
+            if (!benchmarkRunning.compareAndSet(false, true)) {
+                android.util.Log.i("AppleSing_Bench", "Ignoring bench intent: benchmark already running")
+                return
+            }
             bgExecutor.execute {
                 runBenchmark(t, target, m) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
                     android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
@@ -1044,6 +1071,8 @@ class MainActivity : ComponentActivity() {
         if (OnnxBackendFactory.qnnDebug <= 0) return
         try {
             (backend as? OnnxInferenceBackend)?.close()
+            // Do not leave ModelLoader's cache pointing at the closed session.
+            ModelLoader.invalidateBackend()
         } catch (t: Throwable) {
             android.util.Log.w("AppleSing_Bench", "Debug close failed: ${t.message}")
         }
@@ -1052,6 +1081,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        synchronized(SingSettings) {
+            if (SingSettings.onLocalSettingsChanged === localSettingsChangedCallback) {
+                SingSettings.onLocalSettingsChanged = null
+            }
+        }
         super.onDestroy()
         bgExecutor.shutdown()
     }

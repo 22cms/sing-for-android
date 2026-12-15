@@ -20,11 +20,22 @@ class UpdateCheckerTest {
 
     @Test fun parsesNewStableRelease() {
         val result = UpdateChecker.parseRelease(
-            """{"tag_name":"v1.2","html_url":"https://example.com/release","body":"Changes","draft":false,"prerelease":false}""",
+            """{"tag_name":"v1.2","html_url":"https://github.com/22cms/sing-for-android/releases/tag/v1.2","body":"Changes","draft":false,"prerelease":false}""",
             "1.1"
         )
         assertEquals("1.2", result?.availableVersion)
         assertEquals("Changes", result?.releaseNotes)
+    }
+
+    @Test fun rejectsUntrustedReleaseUrl() {
+        assertNull(UpdateChecker.parseRelease(
+            """{"tag_name":"v1.2","html_url":"javascript:alert(1)","draft":false,"prerelease":false}""",
+            "1.1"
+        ))
+        assertNull(UpdateChecker.parseRelease(
+            """{"tag_name":"v1.2","html_url":"http://example.com/release","draft":false,"prerelease":false}""",
+            "1.1"
+        ))
     }
 
     @Test fun ignoresCurrentOlderAndPrereleaseVersions() {

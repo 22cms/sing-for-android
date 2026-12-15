@@ -262,8 +262,10 @@ dependencies {
     // Vector 2.2 and LSPatch 1.2 provide libxposed API 102 at runtime. Keep compileOnly.
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("io.github.libxposed:service:102.0.0")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
-    implementation("com.qualcomm.qti:qnn-runtime:2.51.0")
+    // Java binding must match NativeLibDownloader.ONNX_RUNTIME_VERSION (1.31.0).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.0")
+    // QNN runtime libraries are downloaded on demand (NativeLibDownloader), and
+    // all QNN native libs are excluded from the APK below; no Gradle QNN artifact is needed.
     implementation("androidx.annotation:annotation:1.8.2")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

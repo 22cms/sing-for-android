@@ -113,8 +113,13 @@ class LyricsTranslationFallback(
                 if (!isFallback) {
                     // A new song replaces the previous load: its held result is stale.
                     releaseGate()
-                    if (field != null && systemLocale != null) field.set(viewModel, systemLocale)
-                    val locale = systemLocale ?: field?.get(viewModel) as? String ?: "en-US"
+                    val locale = try {
+                        if (field != null && systemLocale != null) field.set(viewModel, systemLocale)
+                        systemLocale ?: field?.get(viewModel) as? String ?: "en-US"
+                    } catch (t: Throwable) {
+                        logError("Failed to apply system lyrics locale", t)
+                        systemLocale ?: "en-US"
+                    }
                     synchronized(stateLock) {
                         activeLoad = LoadState(
                             WeakReference(viewModel),

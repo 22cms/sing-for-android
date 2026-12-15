@@ -88,7 +88,7 @@ object DeviceHelper {
         UNKNOWN
     }
 
-    // Extracted from QNN libQnnHtp.so (2.51.0) DspInfo capability table (+45 = FP16).
+    // Extracted from QNN libQnnHtp.so (2.52.0) DspInfo capability table (+45 = FP16).
     private val FP16_SUPPORTED_SOC_IDS = setOf(
         519, 536, 600, 601,           // SM8550 (8 Gen 2, V73)
         603, 604, 668, 688,           // QCS8550 (V73)

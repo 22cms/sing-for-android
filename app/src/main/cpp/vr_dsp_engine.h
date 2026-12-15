@@ -67,7 +67,7 @@ public:
     explicit VrDspEngine(int window_frames = 512);
     ~VrDspEngine();
 
-    void setWindowFrames(int frames);
+    bool setWindowFrames(int frames);
     int getWindowFrames() const { return window_frames_; }
     int getRoiFrames() const { return roi_frames_; }
     int getChunkSamples() const { return (window_frames_ - 1) * 512; }

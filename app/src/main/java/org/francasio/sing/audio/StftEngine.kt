@@ -6,6 +6,8 @@ class StftEngine : AutoCloseable {
         const val N_FFT = 6144
         const val N_BINS = 2048
         const val MAX_N_BINS = 3072
+        const val MIN_FFT_SIZE = 256
+        const val MAX_FFT_SIZE = 32768
         const val HOP_LENGTH = 1024
         const val N_FRAMES = 256
         const val TOTAL_SAMPLES = (N_FRAMES - 1) * HOP_LENGTH // 255 * 1024 = 261,120 samples (~5.92s @ 44.1kHz)
@@ -111,11 +113,15 @@ class StftEngine : AutoCloseable {
 
     fun configure(fftSize: Int, compensation: Float = 1.035f, isInstrumental: Boolean = false) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
+        require(fftSize in MIN_FFT_SIZE..MAX_FFT_SIZE && fftSize % 2 == 0) {
+            "fftSize must be even and in $MIN_FFT_SIZE..$MAX_FFT_SIZE, got $fftSize"
+        }
         nativeConfigure(nativeHandle, fftSize, compensation, isInstrumental)
     }
 
     fun forward(stereoPcm: FloatArray, outTensor: FloatArray, numBins: Int = N_BINS) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
+        require(numBins >= 3 && numBins <= MAX_N_BINS) { "numBins must be in 3..$MAX_N_BINS, got $numBins" }
         require(stereoPcm.size >= TOTAL_SAMPLES * 2)
         require(outTensor.size >= 4 * numBins * N_FRAMES)
         nativeForward(nativeHandle, stereoPcm, outTensor, numBins)
@@ -123,6 +129,7 @@ class StftEngine : AutoCloseable {
 
     fun inverse(inTensor: FloatArray, outStereoPcm: FloatArray, numBins: Int = N_BINS) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
+        require(numBins in 3..MAX_N_BINS) { "numBins must be in 3..$MAX_N_BINS, got $numBins" }
         require(inTensor.size >= 4 * numBins * N_FRAMES)
         require(outStereoPcm.size >= TOTAL_SAMPLES * 2)
         nativeInverse(nativeHandle, inTensor, outStereoPcm, numBins)
@@ -130,6 +137,7 @@ class StftEngine : AutoCloseable {
 
     fun centerCutTensor(tensor: FloatArray, numBins: Int) {
         check(nativeHandle != 0L) { "StftEngine is closed" }
+        require(numBins in 1..MAX_N_BINS) { "numBins must be in 1..$MAX_N_BINS, got $numBins" }
         require(tensor.size >= 4 * numBins * N_FRAMES)
         nativeCenterCutTensor(nativeHandle, tensor, numBins)
     }

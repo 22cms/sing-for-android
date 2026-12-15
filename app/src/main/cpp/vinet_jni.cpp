@@ -9,6 +9,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <new>
+#include <exception>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -66,41 +67,57 @@ JNIEXPORT jlong JNICALL
 Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeCreate(
     JNIEnv* env, jobject thiz, jstring jpath, jint threads) {
   (void)thiz;
-  if (jpath == nullptr) return 0;
+  if (env == nullptr || jpath == nullptr) return 0;
   const char* path = env->GetStringUTFChars(jpath, nullptr);
   if (path == nullptr) return 0;
 
-  auto* h = new (std::nothrow) VinetHandle();
-  if (h == nullptr) {
-    env->ReleaseStringUTFChars(jpath, path);
-    return 0;
-  }
+  VinetHandle* h = nullptr;
+  jlong result = 0;
+  try {
+    h = new (std::nothrow) VinetHandle();
+    if (h == nullptr) {
+      env->ReleaseStringUTFChars(jpath, path);
+      return 0;
+    }
 
-  const bool ok = h->v.load(path);
-  if (!ok) VERR("failed to load plan: %s", path);
+    const bool ok = h->v.load(path);
+    if (!ok) {
+      VERR("failed to load plan: %s", path);
+    } else if (h->v.block_frames != Vinet::EXPECTED_FRAMES ||
+               h->v.audio_slot < 0 || h->v.out_slot < 0 ||
+               h->v.slot_size[h->v.audio_slot] != Vinet::EXPECTED_SLOT_SIZE ||
+               h->v.slot_size[h->v.out_slot] != Vinet::EXPECTED_SLOT_SIZE) {
+      VERR("unsupported plan layout: block=%d audio=%u out=%u", h->v.block_frames,
+           h->v.audio_slot >= 0 ? h->v.slot_size[h->v.audio_slot] : 0u,
+           h->v.out_slot >= 0 ? h->v.slot_size[h->v.out_slot] : 0u);
+    } else {
+      int n = (int)threads;
+      if (n < 1) n = 1;
+      auto perf = detect_performance_cores(8);
+      if (perf.empty()) {
+        for (int i = 0; i < n && i < 8; i++) perf.push_back(i);
+      }
+      if ((int)perf.size() < n) n = (int)perf.size();
+      if (n < 1) n = 1;
+      if (n > 8) n = 8;
+      if ((int)perf.size() > n) perf.resize(n);
+      h->v.init_threads(n - 1, perf);
+      memset(h->planar_in, 0, sizeof(h->planar_in));
+      memset(h->planar_out, 0, sizeof(h->planar_out));
+      h->v.reset_states();
+      VLOG("engine created: %d threads, %d slots, %d ops", n, (int)h->v.slot.size(),
+           (int)h->v.ops.size());
+      result = (jlong)(intptr_t)h;
+      h = nullptr;  // ownership transferred to the Java handle
+    }
+  } catch (const std::exception& e) {
+    VERR("nativeCreate failed: %s", e.what());
+  } catch (...) {
+    VERR("nativeCreate failed: unknown exception");
+  }
   env->ReleaseStringUTFChars(jpath, path);
-  if (!ok) {
-    delete h;
-    return 0;
-  }
-
-  int n = (int)threads;
-  if (n < 1) n = 1;
-  auto perf = detect_performance_cores(8);
-  if (perf.empty()) {
-    for (int i=0;i<n && i<8;i++) perf.push_back(i);
-  }
-  if ((int)perf.size() < n) n = (int)perf.size();
-  if (n < 1) n = 1;
-  if (n > 8) n = 8;
-  if ((int)perf.size() > n) perf.resize(n);
-  h->v.init_threads(n - 1, perf);
-  memset(h->planar_in, 0, sizeof(h->planar_in));
-  memset(h->planar_out, 0, sizeof(h->planar_out));
-  h->v.reset_states();
-  VLOG("engine created: %d threads, %d slots, %d ops", n, (int)h->v.slot.size(),
-       (int)h->v.ops.size());
-  return (jlong)(intptr_t)h;
+  if (h != nullptr) delete h;
+  return result;
 }
 
 JNIEXPORT void JNICALL
@@ -108,65 +125,92 @@ Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeProcess(
     JNIEnv* env, jobject thiz, jlong handle, jfloatArray jin, jfloatArray jout,
     jint frameCount, jint blockSize) {
   (void)thiz;
+  if (env == nullptr) return;
   auto* h = (VinetHandle*)(intptr_t)handle;
   if (h == nullptr || jin == nullptr || jout == nullptr) return;
 
-  int bs = blockSize > 0 ? blockSize : 4096;
-  if (bs > 4096) bs = 4096; // VinetHandle planar buffers are sized for 4096 frames
-  int n = (int)frameCount;
-  if (n > bs) n = bs;
-  if (n < 0) n = 0;
+  try {
+    // The native plan is a fixed 4096-frame stereo-planar contract; reject any
+    // other block size instead of misindexing the planar buffers.
+    constexpr int kBlockFrames = Vinet::EXPECTED_FRAMES;
+    if (blockSize != kBlockFrames) return;
+    if (h->v.block_frames != kBlockFrames) return;
+    if (h->v.audio_slot < 0 || h->v.out_slot < 0) return;
 
-  if (env->GetArrayLength(jin) < 2 * n || env->GetArrayLength(jout) < 2 * n) return;
+    // frameCount < blockSize is supported: the remainder of the block is
+    // zero-padded and only the requested frameCount frames are copied out.
+    int n = (int)frameCount;
+    if (n < 0 || n > kBlockFrames) return;
 
-  // interleaved stereo input -> planar [L(bs), R(bs)]
-  jfloat* src = env->GetFloatArrayElements(jin, nullptr);
-  if (src == nullptr) return;
-  float* pl = h->planar_in;
-  float* pr = pl + bs;
-  for (int i = 0; i < n; i++) {
-    pl[i] = src[2 * i];
-    pr[i] = src[2 * i + 1];
+    if (env->GetArrayLength(jin) < 2 * n || env->GetArrayLength(jout) < 2 * n) return;
+
+    // interleaved stereo input -> planar [L(4096), R(4096)]
+    jfloat* src = env->GetFloatArrayElements(jin, nullptr);
+    if (src == nullptr) return;
+    float* pl = h->planar_in;
+    float* pr = pl + kBlockFrames;
+    for (int i = 0; i < n; i++) {
+      pl[i] = src[2 * i];
+      pr[i] = src[2 * i + 1];
+    }
+    for (int i = n; i < kBlockFrames; i++) {
+      pl[i] = 0.f;
+      pr[i] = 0.f;
+    }
+    env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
+    if (env->ExceptionCheck()) return;
+
+    h->v.run_block(h->planar_in, h->planar_out);
+
+    // planar output -> interleaved stereo
+    jfloat* dst = env->GetFloatArrayElements(jout, nullptr);
+    if (dst == nullptr) return;
+    const float* ol = h->planar_out;
+    const float* orr = ol + kBlockFrames;
+    for (int i = 0; i < n; i++) {
+      dst[2 * i] = ol[i];
+      dst[2 * i + 1] = orr[i];
+    }
+    env->ReleaseFloatArrayElements(jout, dst, 0);
+    (void)env->ExceptionCheck();
+  } catch (const std::exception& e) {
+    VERR("nativeProcess failed: %s", e.what());
+  } catch (...) {
+    VERR("nativeProcess failed: unknown exception");
   }
-  for (int i = n; i < bs; i++) {
-    pl[i] = 0.f;
-    pr[i] = 0.f;
-  }
-  env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-
-  h->v.run_block(h->planar_in, h->planar_out);
-
-  // planar output -> interleaved stereo
-  jfloat* dst = env->GetFloatArrayElements(jout, nullptr);
-  if (dst == nullptr) return;
-  const float* ol = h->planar_out;
-  const float* orr = ol + bs;
-  for (int i = 0; i < n; i++) {
-    dst[2 * i] = ol[i];
-    dst[2 * i + 1] = orr[i];
-  }
-  env->ReleaseFloatArrayElements(jout, dst, 0);
 }
 
 JNIEXPORT void JNICALL
 Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeReset(
     JNIEnv* env, jobject thiz, jlong handle) {
-  (void)env;
   (void)thiz;
   auto* h = (VinetHandle*)(intptr_t)handle;
-  if (h != nullptr) h->v.reset_states();
+  if (h == nullptr) return;
+  try {
+    h->v.reset_states();
+  } catch (const std::exception& e) {
+    VERR("nativeReset failed: %s", e.what());
+  } catch (...) {
+    VERR("nativeReset failed: unknown exception");
+  }
+  if (env != nullptr) (void)env->ExceptionCheck();
 }
 
 JNIEXPORT void JNICALL
 Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeDestroy(
     JNIEnv* env, jobject thiz, jlong handle) {
-  (void)env;
   (void)thiz;
   auto* h = (VinetHandle*)(intptr_t)handle;
-  if (h != nullptr) {
+  if (h == nullptr) return;
+  try {
     VLOG("engine destroyed");
     delete h;   // Vinet destructor joins the worker pool
+  } catch (const std::exception& e) {
+    VERR("nativeDestroy failed: %s", e.what());
+  } catch (...) {
+    VERR("nativeDestroy failed: unknown exception");
   }
+  if (env != nullptr) (void)env->ExceptionCheck();
 }
 
 // Java has no setenv(); the QNN/FastRPC stack reads its search paths from the
@@ -174,13 +218,15 @@ Java_org_francasio_sing_audio_backend_NativeInferenceBackend_nativeDestroy(
 JNIEXPORT jboolean JNICALL
 Java_org_francasio_sing_util_NativeEnv_setenv(
     JNIEnv* env, jclass, jstring name, jstring value) {
-  if (name == nullptr || value == nullptr) return JNI_FALSE;
+  if (env == nullptr || name == nullptr || value == nullptr) return JNI_FALSE;
   const char* n = env->GetStringUTFChars(name, nullptr);
+  if (n == nullptr) return JNI_FALSE;
   const char* v = env->GetStringUTFChars(value, nullptr);
   jboolean ok = JNI_FALSE;
-  if (n != nullptr && v != nullptr && setenv(n, v, 1) == 0) ok = JNI_TRUE;
+  if (v != nullptr && setenv(n, v, 1) == 0) ok = JNI_TRUE;
   if (n != nullptr) env->ReleaseStringUTFChars(name, n);
   if (v != nullptr) env->ReleaseStringUTFChars(value, v);
+  if (env->ExceptionCheck()) return JNI_FALSE;
   return ok;
 }
 
@@ -190,11 +236,12 @@ Java_org_francasio_sing_util_NativeEnv_setenv(
 JNIEXPORT jboolean JNICALL
 Java_org_francasio_sing_util_NativeEnv_chdir(
     JNIEnv* env, jclass, jstring path) {
-  if (path == nullptr) return JNI_FALSE;
+  if (env == nullptr || path == nullptr) return JNI_FALSE;
   const char* p = env->GetStringUTFChars(path, nullptr);
   jboolean ok = JNI_FALSE;
   if (p != nullptr && chdir(p) == 0) ok = JNI_TRUE;
   if (p != nullptr) env->ReleaseStringUTFChars(path, p);
+  if (env->ExceptionCheck()) return JNI_FALSE;
   return ok;
 }
 

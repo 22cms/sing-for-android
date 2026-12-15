@@ -71,8 +71,8 @@ object UpdateChecker {
             val availableVersion = normalizeVersion(tag) ?: return null
             val normalizedCurrent = normalizeVersion(currentVersion) ?: return null
             if (compareVersions(availableVersion, normalizedCurrent) <= 0) return null
-            val releaseUrl = root.optString("html_url")
-            if (releaseUrl.isBlank()) return null
+            val releaseUrl = root.optString("html_url").trim()
+            if (!isAllowedReleaseUrl(releaseUrl)) return null
             UpdateInfo(
                 currentVersion = normalizedCurrent,
                 availableVersion = availableVersion,
@@ -84,6 +84,14 @@ object UpdateChecker {
             Log.w(TAG, "Invalid release response: ${t.message}")
             null
         }
+    }
+
+    private fun isAllowedReleaseUrl(url: String): Boolean = try {
+        val uri = java.net.URI(url)
+        uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host.equals("github.com", ignoreCase = true)
+    } catch (_: Throwable) {
+        false
     }
 
     internal fun normalizeVersion(value: String): String? {

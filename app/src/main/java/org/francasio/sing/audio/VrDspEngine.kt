@@ -6,6 +6,7 @@ class VrDspEngine(windowFrames: Int = VrChunking.WINDOW_FRAMES) : AutoCloseable 
         const val VR_N_FFT = 768
         const val VR_TOTAL_BINS = 769
         const val OFFSET_FRAMES = VrChunking.CONTEXT_FRAMES
+        const val MAX_WINDOW_FRAMES = 4096
 
         init {
             try {
@@ -34,6 +35,15 @@ class VrDspEngine(windowFrames: Int = VrChunking.WINDOW_FRAMES) : AutoCloseable 
         private external fun nativeInverse(handle: Long, inMaskTensor: FloatArray, outStereoPcm: FloatArray, isInstrumental: Boolean)
     }
 
+    init {
+        require(windowFrames > 2 * OFFSET_FRAMES && windowFrames <= MAX_WINDOW_FRAMES) {
+            "VrDspEngine requires windowFrames in ${2 * OFFSET_FRAMES + 1}..$MAX_WINDOW_FRAMES, got $windowFrames"
+        }
+        require(VrChunking.hopSamples(windowFrames) > 0) {
+            "VrDspEngine windowFrames=$windowFrames is too small for the chunk crossfade"
+        }
+    }
+
     private var nativeHandle: Long = nativeInit(windowFrames)
     var windowFrames: Int = windowFrames
         private set
@@ -58,8 +68,14 @@ class VrDspEngine(windowFrames: Int = VrChunking.WINDOW_FRAMES) : AutoCloseable 
 
     fun setWindowSize(frames: Int) {
         check(nativeHandle != 0L) { "VrDspEngine is closed" }
-        windowFrames = frames
+        require(frames > 2 * OFFSET_FRAMES && frames <= MAX_WINDOW_FRAMES) {
+            "VrDspEngine requires windowFrames in ${2 * OFFSET_FRAMES + 1}..$MAX_WINDOW_FRAMES, got $frames"
+        }
+        require(VrChunking.hopSamples(frames) > 0) {
+            "VrDspEngine windowFrames=$frames is too small for the chunk crossfade"
+        }
         nativeSetWindowFrames(nativeHandle, frames)
+        windowFrames = frames
     }
 
     fun forward(stereoPcm: FloatArray, outTensor: FloatArray) {

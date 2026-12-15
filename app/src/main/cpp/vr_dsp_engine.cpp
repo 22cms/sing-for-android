@@ -2,13 +2,24 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace sing {
 
 constexpr float TWO_PI = 6.28318530717958647692f;
+constexpr int MAX_WINDOW_FRAMES = 4096;
+
+static bool valid_window_frames(int frames) {
+    return frames > 2 * 128 && frames <= MAX_WINDOW_FRAMES;
+}
 
 VrDspEngine::VrDspEngine(int window_frames)
-    : window_frames_(window_frames), roi_frames_(window_frames - 2 * OFFSET_FRAMES) {
+    : window_frames_(512), roi_frames_(256) {
+    if (!valid_window_frames(window_frames)) {
+        throw std::invalid_argument("VR window frames out of supported range");
+    }
+    window_frames_ = window_frames;
+    roi_frames_ = window_frames - 2 * OFFSET_FRAMES;
     fft_cfg_ = kiss_fftr_alloc(VR_N_FFT, 0, nullptr, nullptr);
     ifft_cfg_ = kiss_fftr_alloc(VR_N_FFT, 1, nullptr, nullptr);
     init_tables();
@@ -25,11 +36,13 @@ VrDspEngine::~VrDspEngine() {
     }
 }
 
-void VrDspEngine::setWindowFrames(int frames) {
-    if (frames == window_frames_) return;
+bool VrDspEngine::setWindowFrames(int frames) {
+    if (!valid_window_frames(frames)) return false;
+    if (frames == window_frames_) return true;
     window_frames_ = frames;
     roi_frames_ = window_frames_ - 2 * OFFSET_FRAMES;
     init_tables();
+    return true;
 }
 
 void VrDspEngine::reset() {
@@ -91,12 +104,30 @@ static void apply_reflect_pad(const float* in, int frames, int ch, int pad, std:
 }
 
 void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
+    if (!stereo_pcm_44k || !out_mag_tensor) return;
     const int chunk_samples_44k = (window_frames_ - 1) * 512;
     const int chunk_samples_22k = chunk_samples_44k / 2;
     const int chunk_samples_11k = chunk_samples_44k / 4;
 
+    // Sanitize non-finite input before the FFT/normalization path so a single
+    // NaN/Inf sample cannot poison the whole magnitude tensor.
+    const int input_floats = chunk_samples_44k * 2;
+    const float* input_pcm = stereo_pcm_44k;
+    std::vector<float> sanitized;
+    for (int i = 0; i < input_floats; ++i) {
+        if (!std::isfinite(stereo_pcm_44k[i])) {
+            sanitized.resize(input_floats);
+            for (int j = 0; j < input_floats; ++j) {
+                const float v = stereo_pcm_44k[j];
+                sanitized[j] = std::isfinite(v) ? v : 0.0f;
+            }
+            input_pcm = sanitized.data();
+            break;
+        }
+    }
+
     // 1. Resample to 22.05 kHz and 11.025 kHz via Polyphase Half-Band filters
-    HalfBand2x::downsample2x(stereo_pcm_44k, chunk_samples_44k, pcm_22k_.data());
+    HalfBand2x::downsample2x(input_pcm, chunk_samples_44k, pcm_22k_.data());
     HalfBand2x::downsample2x(pcm_22k_.data(), chunk_samples_22k, pcm_11k_.data());
 
     constexpr int PAD = VR_N_FFT / 2; // 384
@@ -137,7 +168,7 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
         }
 
         // --- Band 3: 44100 Hz, hl=512, crop [131..313) (182 bins) ---
-        apply_reflect_pad(stereo_pcm_44k, chunk_samples_44k, ch, PAD, padded);
+        apply_reflect_pad(input_pcm, chunk_samples_44k, ch, PAD, padded);
         for (int t = 0; t < window_frames_; ++t) {
             int start = t * 512;
             for (int n = 0; n < VR_N_FFT; ++n) {
@@ -175,7 +206,7 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
                 float r = cached_spec_[idx].r;
                 float i = cached_spec_[idx].i;
                 float mag = std::sqrt(r * r + i * i);
-                if (mag > max_mag) max_mag = mag;
+                if (std::isfinite(mag) && mag > max_mag) max_mag = mag;
             }
         }
     }
@@ -188,7 +219,8 @@ void VrDspEngine::forward(const float* stereo_pcm_44k, float* out_mag_tensor) {
                 int idx = ch * plane + bin * window_frames_ + t;
                 float r = cached_spec_[idx].r;
                 float i = cached_spec_[idx].i;
-                out_mag_tensor[idx] = std::sqrt(r * r + i * i) * inv_max;
+                const float v = std::sqrt(r * r + i * i) * inv_max;
+                out_mag_tensor[idx] = std::isfinite(v) ? v : 0.0f;
             }
         }
     }
@@ -251,6 +283,7 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
 
             for (int bin = 0; bin < 278; ++bin) {
                 float mask = in_mask_tensor[ch * plane_mask + bin * roi_frames_ + t];
+                if (!std::isfinite(mask)) mask = 0.0f;
                 if (!extract_instrumental) mask = 1.0f - mask;
                 auto orig = cached_spec_[ch * plane_in + bin * window_frames_ + src_t];
                 spec_band[bin] = {orig.r * mask, orig.i * mask};
@@ -277,6 +310,7 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
             for (int bin = 14; bin < 322; ++bin) {
                 int in_bin = 278 + (bin - 14);
                 float mask = in_mask_tensor[ch * plane_mask + in_bin * roi_frames_ + t];
+                if (!std::isfinite(mask)) mask = 0.0f;
                 if (!extract_instrumental) mask = 1.0f - mask;
                 auto orig = cached_spec_[ch * plane_in + in_bin * window_frames_ + src_t];
                 spec_band[bin] = {orig.r * mask, orig.i * mask};
@@ -304,6 +338,7 @@ void VrDspEngine::inverse(const float* in_mask_tensor, float* out_stereo_pcm_44k
             for (int bin = 131; bin < 313; ++bin) {
                 int in_bin = 278 + 308 + (bin - 131);
                 float mask = in_mask_tensor[ch * plane_mask + in_bin * roi_frames_ + t];
+                if (!std::isfinite(mask)) mask = 0.0f;
                 if (!extract_instrumental) mask = 1.0f - mask;
                 auto orig = cached_spec_[ch * plane_in + in_bin * window_frames_ + src_t];
                 spec_band[bin] = {orig.r * mask, orig.i * mask};

@@ -213,4 +213,17 @@
     <string name="desc_gemini_key_set">Salvata. Tocca per cambiarla o cancellarla.</string>
     <string name="setting_gemini_model_title">Modello Gemini</string>
     <string name="desc_gemini_model">Modello usato per tradurre il brano.</string>
+    <!-- Debug flags -->
+    <string name="title_flags">Flag di debug</string>
+    <string name="flag_section">Flag</string>
+    <string name="flag_force_no_qnn_soc_title">Forza stato non Snapdragon/HTP</string>
+    <string name="flag_force_no_qnn_soc_desc">Forza il rilevamento hardware a non riconoscere il SoC come Snapdragon con supporto Hexagon HTP.</string>
+    <string name="flag_force_unknown_qcom_soc_title">Forza SoC Qualcomm sconosciuto</string>
+    <string name="flag_force_unknown_qcom_soc_desc">Forza il rilevamento hardware a non riconoscere il SoC come un modello Snapdragon noto (e preferisce QDQ16 se non è attivo anche Forza HTP FP16 supportato).</string>
+    <string name="flag_force_htp_fp16_supported_title">Forza HTP FP16 supportato</string>
+    <string name="flag_force_htp_fp16_supported_desc">Forza il rilevamento hardware a considerare supportato Hexagon HTP FP16, ignorando il rilevamento sconosciuto/solo QDQ16.</string>
+    <string name="flag_debug_model_fetching_title">Instrada il download di modelli e aggiornamenti su localhost</string>
+    <string name="flag_debug_model_fetching_desc">Indirizza le richieste per models.json, latest.json e i pesi a http://localhost:18200.</string>
+    <string name="flag_pitch_single_row_title">Controlli di pitch su una riga</string>
+    <string name="flag_pitch_single_row_desc">Espande i controlli di trasposizione nel lettore in un’unica riga orizzontale invece di una griglia 2x2.</string>
 </resources>

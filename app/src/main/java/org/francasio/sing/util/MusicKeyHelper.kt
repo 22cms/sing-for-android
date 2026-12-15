@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import java.util.Collections
 import java.util.concurrent.Executors
 
@@ -14,6 +15,7 @@ import java.util.concurrent.Executors
 object MusicKeyHelper {
     private const val TAG = "AppleSing_Key"
 
+    // Common key spellings for a sharp preference: C#/F# sharps, the usual flat spellings elsewhere.
     private val SHARP_PC = arrayOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
     private val FLAT_PC = arrayOf("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
     private val LATIN_LETTERS = mapOf(
@@ -90,6 +92,20 @@ object MusicKeyHelper {
 
     fun parseKeyFromAudioAnalysisJson(json: String?): MusicalKey? {
         if (json.isNullOrEmpty()) return null
+        try {
+            val root = JSONObject(json)
+            val main = root.optJSONObject("attributes")
+                ?.optJSONObject("key")
+                ?.optJSONObject("main")
+                ?: root.optJSONObject("key")?.optJSONObject("main")
+            if (main != null) {
+                val tonic = if (main.has("tonic") && !main.isNull("tonic")) main.optString("tonic") else null
+                val mode = if (main.has("mode") && !main.isNull("mode")) main.optString("mode") else null
+                return parseBaseKey(tonic, mode)
+            }
+        } catch (_: Throwable) {
+            // Fall through to the regex fallback for malformed or unexpected payloads.
+        }
         val mainBlock = MAIN_KEY_REGEX.find(json)?.groupValues?.getOrNull(1) ?: return null
         val tonic = TONIC_REGEX.find(mainBlock)?.groupValues?.getOrNull(1)
         val mode = MODE_REGEX.find(mainBlock)?.groupValues?.getOrNull(1)
@@ -119,6 +135,78 @@ object MusicKeyHelper {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MusicalKey?>?): Boolean = size > 128
         }
     )
+    private const val NEGATIVE_CACHE_TTL_MS = 60_000L
+    private val stateLock = Any()
+    private val negativeCache = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 128
+    }
+
+    private class InFlightRequest {
+        val callbacks = ArrayList<(String, MusicalKey?) -> Unit>()
+        val pendingRunnables = ArrayList<Runnable>()
+        var initialMissDelivered = false
+    }
+
+    private val inFlight = HashMap<String, InFlightRequest>()
+
+    private fun isNegativeCachedLocked(songId: String): Boolean {
+        val expiresAt = negativeCache[songId] ?: return false
+        if (expiresAt <= System.currentTimeMillis()) {
+            negativeCache.remove(songId)
+            return false
+        }
+        return true
+    }
+
+    private fun markNegativeCachedLocked(songId: String) {
+        negativeCache[songId] = System.currentTimeMillis() + NEGATIVE_CACHE_TTL_MS
+    }
+
+    private fun postCallbacks(callbacks: List<(String, MusicalKey?) -> Unit>, songId: String, key: MusicalKey?) {
+        for (callback in callbacks) {
+            mainHandler.post { callback(songId, key) }
+        }
+    }
+
+    private fun completeRequest(songId: String, request: InFlightRequest, key: MusicalKey) {
+        val callbacks: List<(String, MusicalKey?) -> Unit>
+        val pending: List<Runnable>
+        synchronized(stateLock) {
+            if (inFlight[songId] !== request) return
+            memCache[songId] = key
+            negativeCache.remove(songId)
+            inFlight.remove(songId)
+            callbacks = request.callbacks.toList()
+            request.callbacks.clear()
+            pending = request.pendingRunnables.toList()
+            request.pendingRunnables.clear()
+        }
+        pending.forEach { mainHandler.removeCallbacks(it) }
+        postCallbacks(callbacks, songId, key)
+    }
+
+    private fun deliverInitialMiss(songId: String, request: InFlightRequest) {
+        val callbacks: List<(String, MusicalKey?) -> Unit>
+        synchronized(stateLock) {
+            if (inFlight[songId] !== request || request.initialMissDelivered) return
+            request.initialMissDelivered = true
+            callbacks = request.callbacks.toList()
+        }
+        postCallbacks(callbacks, songId, null)
+    }
+
+    private fun finishWithoutKey(songId: String, request: InFlightRequest) {
+        val pending: List<Runnable>
+        synchronized(stateLock) {
+            if (inFlight[songId] !== request) return
+            inFlight.remove(songId)
+            markNegativeCachedLocked(songId)
+            request.callbacks.clear()
+            pending = request.pendingRunnables.toList()
+            request.pendingRunnables.clear()
+        }
+        pending.forEach { mainHandler.removeCallbacks(it) }
+    }
 
     /** Unobfuscated model class; its name is the anchor for the structural holder lookup. */
     private const val ANALYSIS_CLASS = "com.apple.android.music.mediaapi.models.AudioAnalysis"
@@ -145,22 +233,50 @@ object MusicKeyHelper {
         onResolved: (songId: String, key: MusicalKey?) -> Unit
     ) {
         if (songId.isNullOrBlank()) return
-        if (memCache.containsKey(songId)) {
-            val hit = memCache[songId]
-            if (hit != null) {
-                mainHandler.post { onResolved(songId, hit) }
-                return
+        var startRequest: InFlightRequest? = null
+        var cachedKey: MusicalKey? = null
+        var cacheHit = false
+        var negativeHit = false
+        synchronized(stateLock) {
+            val cached = memCache[songId]
+            if (cached != null) {
+                cacheHit = true
+                cachedKey = cached
+            } else if (isNegativeCachedLocked(songId)) {
+                negativeHit = true
+            } else {
+                val existing = inFlight[songId]
+                if (existing != null) {
+                    existing.callbacks.add(onResolved)
+                    if (existing.initialMissDelivered) {
+                        mainHandler.post { onResolved(songId, null) }
+                    }
+                } else {
+                    val request = InFlightRequest()
+                    request.callbacks.add(onResolved)
+                    inFlight[songId] = request
+                    startRequest = request
+                }
             }
         }
+        if (cacheHit) {
+            val hit = cachedKey
+            mainHandler.post { onResolved(songId, hit) }
+            return
+        }
+        if (negativeHit) {
+            mainHandler.post { onResolved(songId, null) }
+            return
+        }
+        val request = startRequest ?: return
 
         val appCtx = context?.applicationContext ?: context
         bgExecutor.execute {
             try {
-                val cachedKey = readKeyDirect(appCtx, classLoader, songId)
-                if (cachedKey != null) {
-                    Log.i(TAG, "Resolved cached key for $songId -> ${cachedKey.originalCompact}")
-                    memCache[songId] = cachedKey
-                    mainHandler.post { onResolved(songId, cachedKey) }
+                val cachedKeyDirect = readKeyDirect(appCtx, classLoader, songId)
+                if (cachedKeyDirect != null) {
+                    Log.i(TAG, "Resolved cached key for $songId -> ${cachedKeyDirect.originalCompact}")
+                    completeRequest(songId, request, cachedKeyDirect)
                     return@execute
                 }
 
@@ -169,31 +285,55 @@ object MusicKeyHelper {
                 val holderCls = analysisHolderClass
                 val fMethod = fetchMethod
                 val playbackEnum = sourceEnumPlayback
+                var fetchRequested = false
                 if (holderCls != null && fMethod != null && playbackEnum != null) {
                     val holderInstance = getOrCreateHolder(holderCls)
                     if (holderInstance != null) {
                         Log.i(TAG, "Cache miss for $songId; requesting AudioAnalysis fetch via ${holderCls.name}")
                         fMethod.invoke(holderInstance, listOf(songId), playbackEnum)
-                        for (delayMs in longArrayOf(600L, 1500L, 3000L)) {
-                            mainHandler.postDelayed({
-                                bgExecutor.execute {
-                                    val delayed = readKeyDirect(appCtx, classLoader, songId)
-                                    if (delayed != null) {
-                                        Log.i(TAG, "Fetched key for $songId -> ${delayed.originalCompact}")
-                                        memCache[songId] = delayed
-                                        mainHandler.post { onResolved(songId, delayed) }
-                                    }
-                                }
-                            }, delayMs)
-                        }
+                        fetchRequested = true
                     }
-                } else {
+                }
+                if (!fetchRequested) {
                     Log.w(TAG, "Cache miss for $songId and AudioAnalysis fetch method unavailable")
                 }
-                mainHandler.post { onResolved(songId, null) }
+                deliverInitialMiss(songId, request)
+                if (!fetchRequested) {
+                    finishWithoutKey(songId, request)
+                    return@execute
+                }
+
+                val delays = longArrayOf(600L, 1500L, 3000L)
+                delays.forEachIndexed { index, delayMs ->
+                    val isLast = index == delays.lastIndex
+                    val runnable = Runnable {
+                        bgExecutor.execute {
+                            val stillActive = synchronized(stateLock) { inFlight[songId] === request }
+                            if (!stillActive) return@execute
+                            val delayed = try {
+                                readKeyDirect(appCtx, classLoader, songId)
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Delayed key lookup failed for $songId: ${t.message}")
+                                null
+                            }
+                            if (delayed != null) {
+                                Log.i(TAG, "Fetched key for $songId -> ${delayed.originalCompact}")
+                                completeRequest(songId, request, delayed)
+                            } else if (isLast) {
+                                finishWithoutKey(songId, request)
+                            }
+                        }
+                    }
+                    synchronized(stateLock) {
+                        if (inFlight[songId] !== request) return@execute
+                        request.pendingRunnables.add(runnable)
+                        mainHandler.postDelayed(runnable, delayMs)
+                    }
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed resolving key for $songId: ${t.message}")
-                mainHandler.post { onResolved(songId, null) }
+                deliverInitialMiss(songId, request)
+                finishWithoutKey(songId, request)
             }
         }
     }
@@ -269,21 +409,23 @@ object MusicKeyHelper {
         if (holderLookupDone) return
         synchronized(this) {
             if (holderLookupDone) return
-            holderLookupDone = true
             try {
                 // "n9.d" is the 7.0.x name of AudioAnalysisHolder. If an Apple Music update
                 // re-obfuscates it, fall back to finding it by structure: the only host class
                 // with a static `(String) -> AudioAnalysis` method (the analysis cache lookup).
-                val holderCls = ReflectionUtils.findClass("n9.d", classLoader)
-                    ?: findHolderByStructure(classLoader)
-                    ?: run {
-                        Log.w(TAG, "AudioAnalysisHolder class not found by name or structure")
-                        return
+                val holderCls = analysisHolderClass ?: run {
+                    val resolved = ReflectionUtils.findClass("n9.d", classLoader)
+                        ?: findHolderByStructure(classLoader)
+                        ?: run {
+                            Log.w(TAG, "AudioAnalysisHolder class not found by name or structure")
+                            return
+                        }
+                    if (resolved.name != "n9.d") {
+                        Log.i(TAG, "AudioAnalysisHolder resolved by structure: ${resolved.name}")
                     }
-                if (holderCls.name != "n9.d") {
-                    Log.i(TAG, "AudioAnalysisHolder resolved by structure: ${holderCls.name}")
+                    analysisHolderClass = resolved
+                    resolved
                 }
-                analysisHolderClass = holderCls
 
                 // Inspect declared method `(List, <SourceEnum>) -> void` instead of hardcoding o9.f vs o9.g
                 val method = holderCls.declaredMethods.firstOrNull { m ->
@@ -293,17 +435,23 @@ object MusicKeyHelper {
                         params[1].isEnum &&
                         m.returnType == Void.TYPE
                 }
-                if (method != null) {
-                    method.isAccessible = true
-                    fetchMethod = method
-                    val enumCls = method.parameterTypes[1]
-                    val constants = enumCls.enumConstants
-                    sourceEnumPlayback = constants?.firstOrNull { (it as? Enum<*>)?.name == "PLAYBACK" }
-                        ?: constants?.firstOrNull()
-                    Log.i(TAG, "Resolved AudioAnalysisHolder=${holderCls.name}, fetch=${method.name}(${enumCls.name}), enum=$sourceEnumPlayback")
-                } else {
+                if (method == null) {
                     Log.w(TAG, "No (List, Enum) fetch method found on ${holderCls.name}")
+                    return
                 }
+                method.isAccessible = true
+                val enumCls = method.parameterTypes[1]
+                val constants = enumCls.enumConstants
+                val playback = constants?.firstOrNull { (it as? Enum<*>)?.name == "PLAYBACK" }
+                    ?: constants?.firstOrNull()
+                if (playback == null) {
+                    Log.w(TAG, "No playback constant found in ${enumCls.name}")
+                    return
+                }
+                fetchMethod = method
+                sourceEnumPlayback = playback
+                holderLookupDone = true
+                Log.i(TAG, "Resolved AudioAnalysisHolder=${holderCls.name}, fetch=${method.name}(${enumCls.name}), enum=$playback")
             } catch (t: Throwable) {
                 Log.w(TAG, "AudioAnalysis holder metadata lookup failed: ${t.message}")
             }
@@ -346,7 +494,12 @@ object MusicKeyHelper {
                             it.parameterTypes.contentEquals(arrayOf(String::class.java))
                     }?.apply { isAccessible = true }
                 } ?: return null
-            val analysis = eMethod.invoke(null, songId) ?: return null
+            val analysis = if (java.lang.reflect.Modifier.isStatic(eMethod.modifiers)) {
+                eMethod.invoke(null, songId)
+            } else {
+                val holder = getOrCreateHolder(holderCls) ?: return null
+                eMethod.invoke(holder, songId)
+            } ?: return null
             val keyObj = ReflectionUtils.callMethod(analysis, "getKey") ?: return null
             val mainKey = ReflectionUtils.callMethod(keyObj, "getMain") ?: return null
             val tonic = ReflectionUtils.callMethod(mainKey, "getTonic") as? String

@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 
 object ModelLoader {
     private const val TAG = "AppleSing_ModelLoader"
+    private const val MIN_MODEL_BYTES = 1024L * 1024L
     private const val HUGGINGFACE_MODELS_JSON_URL =
         "https://huggingface.co/Francasio/sing-android-weights-db/resolve/main/models.json"
     private const val HUGGINGFACE_MODELS_BASE_URL =
@@ -324,21 +325,71 @@ object ModelLoader {
         } catch (_: Throwable) {}
     }
 
+    private fun dynamicVersionOf(info: ModelInfo): ModelVersion = ModelVersion(
+        id = info.id,
+        displayName = info.displayName,
+        engine = info.engine,
+        precision = info.precision,
+        fileName = info.fileName,
+        fileSizeDesc = info.fileSizeDesc,
+        isRecommended = info.isRecommended,
+        description = info.description,
+        minVersion = info.minVersion,
+        downloadUrl = info.downloadUrl,
+        keepsBackingVocals = info.keepsBackingVocals
+    )
+
+    private fun dynamicDefinitionOf(info: ModelInfo): ModelDefinition = ModelDefinition(
+        id = info.modelId,
+        displayName = info.modelDisplayName,
+        targetStem = info.targetStem,
+        networkType = info.networkType,
+        sampleRate = info.sampleRate,
+        blockSize = info.blockSize,
+        lookaheadSize = info.lookaheadSize,
+        numBins = info.numBins,
+        numFrames = info.numFrames,
+        fftSize = info.fftSize,
+        compensation = info.compensation,
+        hopSize = info.hopSize,
+        chunkSamples = info.chunkSamples,
+        crossfadeSamples = info.crossfadeSamples,
+        hopSamples = info.hopSamples,
+        vocalSdr = info.vocalSdr,
+        instSdr = info.instSdr,
+        description = info.description,
+        isDefault = false,
+        versions = listOf(dynamicVersionOf(info)),
+        minVersion = info.minVersion,
+        keepsBackingVocals = info.keepsBackingVocals,
+        family = info.family
+    )
+
     private fun updateModelCatalog(defs: List<ModelDefinition>, infos: List<ModelInfo>) {
-        MODEL_DEFINITIONS = defs
-        val combined = infos.toMutableList()
-        for (dyn in dynamicModels.values) {
-            val catalogMatch = combined.find { it.id == dyn.id }
-            val effectiveDyn = if (catalogMatch != null) {
-                dyn.copy(isRecommended = catalogMatch.isRecommended)
-            } else {
-                dyn
+        synchronized(catalogLock) {
+            val catalogIds = infos.mapTo(HashSet()) { it.id }
+            val combined = infos.toMutableList()
+            val defsMerged = defs.toMutableList()
+            var insertAt = 0
+            for (dyn in dynamicModels.values) {
+                // Catalog metadata is authoritative; dynamic cache is only for models
+                // that are absent from the catalog (e.g. a saved custom selection).
+                if (dyn.id in catalogIds) continue
+                combined.add(insertAt++, dyn)
+                val defIndex = defsMerged.indexOfFirst { it.id == dyn.modelId }
+                if (defIndex >= 0) {
+                    val def = defsMerged[defIndex]
+                    if (def.versions.none { it.id == dyn.id }) {
+                        defsMerged[defIndex] = def.copy(versions = def.versions + dynamicVersionOf(dyn))
+                    }
+                } else {
+                    defsMerged.add(dynamicDefinitionOf(dyn))
+                }
             }
-            combined.removeAll { it.id == dyn.id }
-            combined.add(0, effectiveDyn)
+            MODEL_DEFINITIONS = defsMerged
+            AVAILABLE_MODELS = combined
+            catalogVersion++
         }
-        AVAILABLE_MODELS = combined
-        catalogVersion++
     }
 
     /**
@@ -463,6 +514,10 @@ object ModelLoader {
                     // faster than the CPU ONNX path. Drop any lingering LiteRT variant
                     // here so stale catalogs also stop surfacing it in the picker.
                     if (engine.equals(SingSettings.ENGINE_LITERT, ignoreCase = true)) continue
+                    if (!isEngineCompatible(engine, networkType)) {
+                        Log.w(TAG, "Skipping version $vId of model $mId: engine $engine does not support network $networkType")
+                        continue
+                    }
 
                     // ONNX models stay visible even when their native libs are not
                     // downloaded yet: selecting one triggers the on-demand download.
@@ -561,6 +616,18 @@ object ModelLoader {
         return Pair(defs, infos)
     }
 
+    private fun isEngineCompatible(engine: String, networkType: String): Boolean {
+        val isTimeDomain = networkType.equals("time_domain", ignoreCase = true)
+        return when {
+            engine.equals(SingSettings.ENGINE_NATIVE, ignoreCase = true) -> isTimeDomain
+            engine.equals(SingSettings.ENGINE_MNN, ignoreCase = true) -> !isTimeDomain
+            else -> true
+        }
+    }
+
+    private fun isEngineCompatible(info: ModelInfo): Boolean =
+        isEngineCompatible(info.engine, info.networkType)
+
     private const val NATIVE_VERSION_ID = "apple_sing_native_fp32"
     private const val NATIVE_PLAN_FILE = "vi_nnet_fp32.vinet"
 
@@ -576,7 +643,9 @@ object ModelLoader {
         infos.removeAll { it.modelId == "apple_sing" && it.id != NATIVE_VERSION_ID }
         val idx = defs.indexOfFirst { it.id == "apple_sing" }
         if (idx >= 0 && defs[idx].versions.any { it.id != NATIVE_VERSION_ID }) {
-            defs[idx] = defs[idx].copy(versions = defs[idx].versions.filter { it.id == NATIVE_VERSION_ID })
+            val remaining = defs[idx].versions.filter { it.id == NATIVE_VERSION_ID }
+            if (remaining.isEmpty()) defs.removeAt(idx)
+            else defs[idx] = defs[idx].copy(versions = remaining)
         }
     }
 
@@ -775,9 +844,12 @@ object ModelLoader {
         return null
     }
 
+    @Volatile
     private var currentThreadCount: Int = -1
+    @Volatile
     var currentTarget: String = SingSettings.TARGET_NPU
         private set
+    @Volatile
     var currentModelId: String = ""
         private set
 
@@ -786,11 +858,15 @@ object ModelLoader {
     val defaultThreadCount: Int
         get() = minOf(6, maxOf(2, Runtime.getRuntime().availableProcessors() - 2))
 
+    @Volatile
     private var currentBackend: InferenceBackend? = null
+    @Volatile
     var currentQnnMode: String = ""
         private set
+    @Volatile
     internal var currentRuntimeVariant: OnnxRuntimeVariant? = null
         private set
+    @Volatile
     private var currentMnnLowPrecision: Boolean = true
 
     val isFallbackActive: Boolean
@@ -842,6 +918,10 @@ object ModelLoader {
         val targetThreads = threads ?: if (currentThreadCount > 0) currentThreadCount else defaultThreadCount
         val modelInfo = findCatalogModel(modelId) ?: run {
             Log.w(TAG, "Cannot create backend: model '$modelId' not found in catalog")
+            return null
+        }
+        if (!isEngineCompatible(modelInfo)) {
+            Log.w(TAG, "Cannot create backend: engine ${modelInfo.engine} does not support network ${modelInfo.networkType} for ${modelInfo.id}")
             return null
         }
 
@@ -947,13 +1027,23 @@ object ModelLoader {
     fun registerDynamicModel(info: ModelInfo) {
         // Register ONNX models even before their native libs are downloaded;
         // the backend creation path will fetch them on demand.
-
         dynamicModels[info.id] = info
         synchronized(catalogLock) {
             val list = AVAILABLE_MODELS.toMutableList()
             list.removeAll { it.id == info.id }
             list.add(0, info)
             AVAILABLE_MODELS = list
+            val defIndex = MODEL_DEFINITIONS.indexOfFirst { it.id == info.modelId }
+            if (defIndex >= 0) {
+                val def = MODEL_DEFINITIONS[defIndex]
+                if (def.versions.none { it.id == info.id }) {
+                    MODEL_DEFINITIONS = MODEL_DEFINITIONS.toMutableList().also { defs ->
+                        defs[defIndex] = def.copy(versions = def.versions + dynamicVersionOf(info))
+                    }
+                }
+            } else if (MODEL_DEFINITIONS.none { it.id == info.modelId }) {
+                MODEL_DEFINITIONS = MODEL_DEFINITIONS + dynamicDefinitionOf(info)
+            }
             catalogVersion++
             Log.i(TAG, "Registered dynamic model: ${info.id} (${info.fileName}, stem=${info.targetStem}, type=${info.networkType}, bins=${info.numBins})")
         }
@@ -979,10 +1069,53 @@ object ModelLoader {
         return list
     }
 
+    /**
+     * Writes [input] to a private temp file, validates its size, then atomically
+     * replaces [targetFile]. The old target stays intact until the new copy is complete.
+     */
+    private fun installModelStream(
+        input: java.io.InputStream,
+        targetFile: File,
+        fileName: String,
+        expectedSize: Long? = null
+    ): Boolean {
+        val dir = targetFile.parentFile ?: File(".")
+        val tmp = try {
+            AtomicFiles.tempFile(dir, "$fileName-", ".tmp")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not create temp file for model $fileName: ${t.message}")
+            return false
+        }
+        return try {
+            input.use { src ->
+                FileOutputStream(tmp).use { out ->
+                    src.copyTo(out)
+                    out.flush()
+                    try { out.fd.sync() } catch (_: Throwable) {}
+                }
+            }
+            val length = tmp.length()
+            if (length < MIN_MODEL_BYTES) {
+                Log.w(TAG, "Model $fileName copy too small ($length bytes)")
+                false
+            } else if (expectedSize != null && expectedSize > 0L && length != expectedSize) {
+                Log.w(TAG, "Model $fileName copy size mismatch: got $length, expected $expectedSize")
+                false
+            } else {
+                AtomicFiles.replace(tmp, targetFile)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed installing model $fileName: ${t.message}")
+            false
+        } finally {
+            tmp.delete()
+        }
+    }
+
     private fun ensureModelExtracted(context: Context, moduleApkPath: String, fileName: String): File {
         require(org.francasio.sing.provider.SettingsValidation.isModelFileName(fileName)) { "Invalid model filename" }
         val targetFile = File(context.cacheDir, fileName)
-        if (targetFile.exists() && targetFile.length() > 1024 * 1024) {
+        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
             return targetFile
         }
 
@@ -990,7 +1123,7 @@ object ModelLoader {
         val directCandidates = getCandidateModelFiles(context, fileName)
         for (f in directCandidates) {
             try {
-                if (f.exists() && f.canRead() && f.length() > 1024 * 1024) {
+                if (f.exists() && f.canRead() && f.length() > MIN_MODEL_BYTES) {
                     if (targetFile.exists() && targetFile.length() == f.length()) {
                         return targetFile
                     }
@@ -998,8 +1131,7 @@ object ModelLoader {
                         return f
                     }
                     Log.i(TAG, "Copying model $fileName directly from ${f.absolutePath} to ${targetFile.absolutePath}...")
-                    f.copyTo(targetFile, overwrite = true)
-                    if (targetFile.length() == f.length()) {
+                    if (installModelStream(f.inputStream(), targetFile, fileName, f.length())) {
                         return targetFile
                     }
                 }
@@ -1010,20 +1142,13 @@ object ModelLoader {
         try {
             val contentUri = Uri.parse("content://org.francasio.sing.provider/models/$fileName")
             context.contentResolver.openFileDescriptor(contentUri, "r")?.use { pfd ->
-                if (pfd.statSize > 1024 * 1024) {
-                    if (targetFile.exists() && targetFile.length() == pfd.statSize) {
+                val statSize = pfd.statSize
+                if (statSize > MIN_MODEL_BYTES) {
+                    if (targetFile.exists() && targetFile.length() == statSize) {
                         return targetFile
                     }
-                    Log.i(TAG, "Streaming downloaded model $fileName (${pfd.statSize / 1024 / 1024} MB) from SingSettingsProvider...")
-                    val tmpTarget = File(context.cacheDir, "$fileName.tmp")
-                    FileInputStream(pfd.fileDescriptor).use { input ->
-                        FileOutputStream(tmpTarget).use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    if (tmpTarget.length() == pfd.statSize) {
-                        if (targetFile.exists()) targetFile.delete()
-                        tmpTarget.renameTo(targetFile)
+                    Log.i(TAG, "Streaming downloaded model $fileName (${statSize / 1024 / 1024} MB) from SingSettingsProvider...")
+                    if (installModelStream(FileInputStream(pfd.fileDescriptor), targetFile, fileName, statSize)) {
                         Log.i(TAG, "Successfully extracted model from provider to ${targetFile.absolutePath}")
                         return targetFile
                     }
@@ -1063,13 +1188,10 @@ object ModelLoader {
                             }
 
                             Log.i(TAG, "Extracting model $fileName (${entry.size} bytes) from: ${apkFile.absolutePath}")
-                            zip.getInputStream(entry).use { input ->
-                                FileOutputStream(targetFile).use { output ->
-                                    input.copyTo(output)
-                                }
+                            if (installModelStream(zip.getInputStream(entry), targetFile, fileName, entry.size)) {
+                                Log.i(TAG, "Extracted model (${targetFile.length() / 1024 / 1024} MB) to ${targetFile.absolutePath}")
+                                return targetFile
                             }
-                            Log.i(TAG, "Extracted model (${targetFile.length() / 1024 / 1024} MB) to ${targetFile.absolutePath}")
-                            return targetFile
                         }
                     }
                 } catch (t: Throwable) {
@@ -1082,19 +1204,14 @@ object ModelLoader {
         val assetNames = listOf(fileName, "assets/$fileName")
         for (name in assetNames) {
             try {
-                context.assets.open(name).use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-                if (targetFile.exists() && targetFile.length() > 0) {
+                if (installModelStream(context.assets.open(name), targetFile, fileName)) {
                     Log.i(TAG, "Extracted model from assets/$name (${targetFile.length() / 1024 / 1024} MB)")
                     return targetFile
                 }
             } catch (_: Throwable) {}
         }
 
-        if (targetFile.exists() && targetFile.length() > 1024 * 1024) {
+        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
             return targetFile
         }
 
@@ -1102,38 +1219,31 @@ object ModelLoader {
         val catalogInfo = AVAILABLE_MODELS.find { it.fileName == fileName }
         val candidateUrls = getModelDownloadUrls(context, fileName, catalogInfo?.downloadUrl)
         Log.i(TAG, "Model $fileName not yet in cache. Downloading directly to ${targetFile.absolutePath} from: $candidateUrls")
-        val tmpTarget = File(context.cacheDir, "$fileName.tmp")
         for (urlStr in candidateUrls) {
+            var conn: java.net.HttpURLConnection? = null
             try {
                 val url = java.net.URL(urlStr)
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 20000
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "AppleMusicSing-Android")
                 }
                 if (conn.responseCode in 200..299) {
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmpTarget).use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    conn.disconnect()
-                    if (tmpTarget.length() > 1024 * 1024) {
-                        if (targetFile.exists()) targetFile.delete()
-                        tmpTarget.renameTo(targetFile)
+                    val expected = conn.contentLengthLong.takeIf { it > 0L }
+                    if (installModelStream(conn.inputStream, targetFile, fileName, expected)) {
                         Log.i(TAG, "Successfully downloaded model $fileName (${targetFile.length() / 1024 / 1024} MB) to cacheDir")
                         return targetFile
                     }
                 }
-                conn.disconnect()
             } catch (t: Throwable) {
                 Log.w(TAG, "Direct download attempt failed for $urlStr: ${t.message}")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
             }
         }
-        tmpTarget.delete()
 
-        if (targetFile.exists() && targetFile.length() > 1024 * 1024) {
+        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
             return targetFile
         }
 
@@ -1143,8 +1253,10 @@ object ModelLoader {
     val threadCount: Int
         get() = if (currentThreadCount > 0) currentThreadCount else defaultThreadCount
 
+    @Volatile
     var activeProviderName: String = "Unknown"
         private set
+    @Volatile
     var activeProviderShort: String = "Unknown"
         private set
 

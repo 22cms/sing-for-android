@@ -78,7 +78,6 @@ object LyricsTranslator {
     private val keyAttribute = Regex("""\bitunes:key\s*=\s*"([^"]*)"""")
     private val anyTag = Regex("""<[^>]+>""")
     private val whitespace = Regex("""\s+""")
-    private val numericReference = Regex("""&#(x?)([0-9a-fA-F]+);""")
     private val roleAttribute = Regex("""\bttm:role\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
     private val itunesMetadataOpen = Regex("""<iTunesMetadata\b[^>]*>""", RegexOption.IGNORE_CASE)
 
@@ -227,7 +226,7 @@ object LyricsTranslator {
         }
         for (span in inlineTranslationSpan.findAll(ttml)) {
             val tag = inlineTranslationLanguage.find(span.value)?.groupValues?.get(1)
-            if (tag == null || baseLanguage(tag) == target) return true
+            if (tag != null && baseLanguage(tag) == target) return true
         }
         return false
     }
@@ -328,14 +327,28 @@ object LyricsTranslator {
 
     /** Every paragraph with its opening tag, its lead words, its backing vocals and its key. */
     private fun paragraphs(ttml: String): List<Paragraph> {
-        val found = ArrayList<Paragraph>()
-        var index = 0
-        for (match in paragraph.findAll(ttml)) {
+        val matches = paragraph.findAll(ttml).toList()
+        val usedKeys = HashSet<String>()
+        for (match in matches) {
+            val open = openTag.find(match.value)?.value ?: continue
+            val key = keyAttribute.find(open)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            if (key != null) usedKeys.add(key)
+        }
+        val found = ArrayList<Paragraph>(matches.size)
+        var nextKey = 1
+        for (match in matches) {
             val block = match.value
             val open = openTag.find(block) ?: continue
             val inner = block.substring(open.value.length, block.length - CLOSE_PARAGRAPH.length)
-            val key = keyAttribute.find(open.value)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
-                ?: "L${index + 1}"
+            val existing = keyAttribute.find(open.value)?.groupValues?.get(1)
+                ?.takeIf { it.isNotBlank() }
+            val key = existing ?: run {
+                while ("L$nextKey" in usedKeys) nextKey++
+                val generated = "L$nextKey"
+                usedKeys.add(generated)
+                nextKey++
+                generated
+            }
             val words = lineWords(inner)
             found.add(
                 Paragraph(
@@ -347,7 +360,6 @@ object LyricsTranslator {
                     key
                 )
             )
-            index++
         }
         return found
     }
@@ -481,23 +493,9 @@ object LyricsTranslator {
             openTagText.dropLast(1) + " itunes:key=\"" + escape(key) + "\">"
         }
 
-    private fun decode(value: String): String = numericReference.replace(
-        value.replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&")
-    ) { match ->
-        val radix = if (match.groupValues[1].isEmpty()) 10 else 16
-        val code = match.groupValues[2].toIntOrNull(radix) ?: 0
-        if (code > 0) String(Character.toChars(code)) else match.value
-    }
+    private fun decode(value: String): String = XmlText.decode(value)
 
-    private fun escape(value: String): String = value
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
+    private fun escape(value: String): String = XmlText.escape(value)
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")

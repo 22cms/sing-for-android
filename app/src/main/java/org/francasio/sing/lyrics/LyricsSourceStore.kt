@@ -27,8 +27,13 @@ object LyricsSourceStore {
     private var prefs: SharedPreferences? = null
 
     /** TTML per track, written once and read many times. The prefs file holds the same data. */
-    private val trackCache = ConcurrentHashMap<String, SavedLyrics>()
-    private val failures = ConcurrentHashMap<String, MutableMap<LyricsSource, Failure>>()
+    private const val TRACK_CACHE_LIMIT = 64
+    private const val FAILURE_TRACK_LIMIT = 256
+    private val trackCache = object : LinkedHashMap<String, SavedLyrics>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SavedLyrics>?): Boolean =
+            size > TRACK_CACHE_LIMIT
+    }
+    private val failures = ConcurrentHashMap<String, ConcurrentHashMap<LyricsSource, Failure>>()
 
     /** Why a source gave no lyrics for a track. */
     enum class Failure {
@@ -75,7 +80,9 @@ object LyricsSourceStore {
 
     /** Lyrics saved for this track on an earlier play, from any third-party source. */
     fun saved(trackKey: String): SavedLyrics? {
-        trackCache[trackKey]?.let { return it }
+        synchronized(trackCache) {
+            trackCache[trackKey]?.let { return it }
+        }
         val store = prefs ?: return null
         val raw = try {
             store.getString(TRACK_PREFIX + trackKey, null)
@@ -123,7 +130,9 @@ object LyricsSourceStore {
             }
             return null
         }
-        trackCache[trackKey] = saved
+        synchronized(trackCache) {
+            trackCache[trackKey] = saved
+        }
         return saved
     }
 
@@ -143,15 +152,17 @@ object LyricsSourceStore {
         } else {
             ttml
         }
-        trackCache[trackKey] = SavedLyrics(
-            source,
-            savedTtml,
-            detail,
-            translated,
-            originalTtml,
-            credit,
-            savedWriters
-        )
+        synchronized(trackCache) {
+            trackCache[trackKey] = SavedLyrics(
+                source,
+                savedTtml,
+                detail,
+                translated,
+                originalTtml,
+                credit,
+                savedWriters
+            )
+        }
         failures[trackKey]?.remove(source)
         val store = prefs ?: return
         try {
@@ -196,7 +207,9 @@ object LyricsSourceStore {
 
     /** Forgets the lyrics of one track, so the next load uses Apple's own again. */
     fun clearTrack(trackKey: String) {
-        trackCache.remove(trackKey)
+        synchronized(trackCache) {
+            trackCache.remove(trackKey)
+        }
         failures.remove(trackKey)
         val store = prefs ?: return
         try {
@@ -210,9 +223,11 @@ object LyricsSourceStore {
         source: LyricsSource,
         failure: Failure = Failure.NOT_FOUND
     ) {
-        failures.getOrPut(trackKey) {
-            java.util.Collections.synchronizedMap(mutableMapOf())
-        }[source] = failure
+        failures.computeIfAbsent(trackKey) { ConcurrentHashMap() }[source] = failure
+        while (failures.size > FAILURE_TRACK_LIMIT) {
+            val eldest = failures.keys.firstOrNull { it != trackKey } ?: break
+            failures.remove(eldest)
+        }
     }
 
     /** Sources that gave nothing for this track, with the reason. */

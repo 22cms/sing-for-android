@@ -74,4 +74,13 @@ class MusicKeyHelperTest {
         assertEquals("Bbm", key.format(1))
         assertNull(MusicKeyHelper.parseKeyFromAudioAnalysisJson("""{"id":"1"}"""))
     }
+
+    @Test
+    fun `parseKeyFromAudioAnalysisJson decodes escaped tonic and top level key`() {
+        val escaped = """{"attributes":{"key":{"main":{"mode":"minor","tonic":"B\u266d"}}}}"""
+        assertEquals("Bbm", MusicKeyHelper.parseKeyFromAudioAnalysisJson(escaped)!!.format(0))
+
+        val topLevel = """{"key":{"main":{"tonic":"F#","mode":"major"}}}"""
+        assertEquals("F#", MusicKeyHelper.parseKeyFromAudioAnalysisJson(topLevel)!!.format(0))
+    }
 }

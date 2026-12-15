@@ -96,9 +96,11 @@ class MnnInferenceBackend(
         Log.i(TAG, "MNN backend ready: $shortProviderName")
     }
 
+    @Synchronized
     override fun run(stftInput: FloatArray, vocalOutput: FloatArray) {
-        if (handle == 0L) throw IllegalStateException("MNN engine closed")
-        if (!nativeRun(handle, stftInput, vocalOutput))
+        val h = handle
+        if (h == 0L) throw IllegalStateException("MNN engine closed")
+        if (!nativeRun(h, stftInput, vocalOutput))
             throw IllegalStateException("MNN run failed")
     }
 
@@ -106,19 +108,31 @@ class MnnInferenceBackend(
         throw UnsupportedOperationException("MNN time-domain not implemented")
     }
 
+    @Synchronized
     override fun runBandscnet(spectralIn: FloatArray, spectralOut: FloatArray) {
-        if (handle == 0L) throw IllegalStateException("MNN engine closed")
-        if (!nativeBandscnetRun(handle, spectralIn, spectralOut))
+        val h = handle
+        if (h == 0L) throw IllegalStateException("MNN engine closed")
+        if (!nativeBandscnetRun(h, spectralIn, spectralOut))
             throw IllegalStateException("MNN Band-SCNet run failed")
     }
 
+    @Synchronized
     override fun resetStates() {
-        if (handle != 0L) nativeBandscnetReset(handle)
+        val h = handle
+        if (h != 0L && modelInfo.isBandScnet) nativeBandscnetReset(h)
     }
 
+    @Synchronized
     override fun close() {
-        val h = handle; handle = 0L
-        if (h != 0L) nativeDestroy(h)
+        val h = handle
+        handle = 0L
+        if (h != 0L) {
+            try {
+                nativeDestroy(h)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Error destroying MNN engine: ${t.message}")
+            }
+        }
     }
 
     private external fun nativeCreate(path: String, cachePrefix: String, threads: Int, backendPref: Int, lowPrecision: Boolean): Long

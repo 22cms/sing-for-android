@@ -533,8 +533,9 @@ object LyricsFetcher {
         }
         if (parsed.isEmpty()) return null
 
-        val lines = parsed.sortedBy { it.first }.mapIndexed { index, entry ->
-            val end = parsed.getOrNull(index + 1)?.first
+        val sorted = parsed.sortedBy { it.first }
+        val lines = sorted.mapIndexed { index, entry ->
+            val end = sorted.getOrNull(index + 1)?.first
                 ?: fallbackDurationMs.takeIf { it > entry.first }
                 ?: (entry.first + 4_000L)
             TtmlBuilder.TimedLine(entry.second, entry.first, maxOf(end, entry.first + 1L), entry.third)

@@ -32,6 +32,8 @@ constexpr int MAX_TENSOR_SIZE = TENSOR_CHANNELS * MAX_N_BINS * N_FRAMES; // 3,14
 constexpr float DEFAULT_COMPENSATION = 1.035f;
 constexpr float COMPENSATION = 1.035f; // Legacy default compensation factor
 constexpr int NUM_STFT_WORKERS = 4;
+constexpr int MIN_FFT_SIZE = 256;
+constexpr int MAX_FFT_SIZE = 32768;
 
 class StftEngine {
 public:
@@ -39,7 +41,11 @@ public:
     ~StftEngine();
 
     // Reconfigure FFT window size, volume compensation factor, and target stem type.
-    void configure(int fft_size, float compensation = DEFAULT_COMPENSATION, bool is_instrumental = false);
+    // Returns false (leaving the engine unchanged) for unsupported FFT sizes.
+    bool configure(int fft_size, float compensation = DEFAULT_COMPENSATION, bool is_instrumental = false);
+
+    // True when num_bins is valid for the current FFT size and tensor contract.
+    bool isValidNumBins(int num_bins) const;
 
     // Convert interleaved stereo float PCM [TOTAL_SAMPLES * 2] into
     // tensor [1, 4, num_bins, 256] in flat layout: ch * (num_bins * N_FRAMES) + bin * N_FRAMES + frame

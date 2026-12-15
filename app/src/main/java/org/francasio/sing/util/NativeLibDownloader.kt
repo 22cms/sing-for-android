@@ -12,13 +12,16 @@ import java.util.zip.ZipFile
 object NativeLibDownloader {
     private const val TAG = "AppleSing_NativeLibDownloader"
 
-    private const val ONNX_RUNTIME_VERSION = "1.31.0"
-    private const val QNN_EP_PLUGIN_VERSION = "2.8.0"
-    private const val QNN_RUNTIME_VERSION = "2.52.0"
+    // Keep these in sync with app/build.gradle.kts and ORT_API_VERSION.
+    internal const val ONNX_RUNTIME_VERSION = "1.31.0"
+    internal const val ORT_API_VERSION = 31
+    internal const val QNN_EP_PLUGIN_VERSION = "2.8.0"
+    internal const val QNN_RUNTIME_VERSION = "2.52.0"
     private const val MAVEN_BASE = "https://repo1.maven.org/maven2"
     private const val ORT_CACHE_ID_FILE = "ort-runtime-id"
     private const val QNN_CACHE_ID_FILE = "qnn-runtime-id"
-    private const val QNN_PLUGIN_LIB = "libonnxruntime_providers_qnn.so"
+    internal const val QNN_PLUGIN_LIB = "libonnxruntime_providers_qnn.so"
+    private val QNN_CORE_REQUIRED = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
     private const val WEBGPU_PLUGIN_LIB = "libonnxruntime_providers_webgpu.so"
     private const val WEBGPU_CACHE_ID_FILE = "webgpu-ep-id"
     private const val WEBGPU_PLUGIN_VERSION = "ort1.31.0-r1"
@@ -41,6 +44,7 @@ object NativeLibDownloader {
         }
     }
 
+    @Synchronized
     internal fun ensureWebGpuPlugin(
         context: Context,
         onProgress: (String, Float) -> Unit = { _, _ -> }
@@ -57,20 +61,28 @@ object NativeLibDownloader {
         if (target.exists() && target.length() > 0L && cachedId == WEBGPU_PLUGIN_VERSION) {
             return target
         }
-        val tmp = File(dir, "$WEBGPU_PLUGIN_LIB.tmp")
-        for (url in webGpuPluginUrls(context, dirName)) {
-            tmp.delete()
-            Log.i(TAG, "Fetching WebGPU plugin EP from $url...")
-            if (downloadFile(url, tmp) { p -> onProgress("Downloading WebGPU EP...", p) } && tmp.length() > 0L) {
-                if (tmp.renameTo(target) || (tmp.copyTo(target, overwrite = true).let { tmp.delete(); true })) {
-                    try { target.setExecutable(true, false) } catch (_: Throwable) {}
-                    try { File(dir, WEBGPU_CACHE_ID_FILE).writeText(WEBGPU_PLUGIN_VERSION) } catch (_: Throwable) {}
-                    Log.i(TAG, "Cached WebGPU plugin EP (${target.length()} bytes): ${target.absolutePath}")
-                    return target
+        val tmp = try {
+            AtomicFiles.tempFile(dir, "webgpu-", ".tmp")
+        } catch (_: Throwable) {
+            Log.w(TAG, "Could not create temp file for WebGPU EP")
+            return null
+        }
+        try {
+            for (url in webGpuPluginUrls(context, dirName)) {
+                if (tmp.exists()) tmp.delete()
+                Log.i(TAG, "Fetching WebGPU plugin EP from $url...")
+                if (downloadFile(url, tmp) { p -> onProgress("Downloading WebGPU EP...", p) } && tmp.length() > 0L) {
+                    if (AtomicFiles.replace(tmp, target)) {
+                        try { target.setExecutable(true, false) } catch (_: Throwable) {}
+                        try { File(dir, WEBGPU_CACHE_ID_FILE).writeText(WEBGPU_PLUGIN_VERSION) } catch (_: Throwable) {}
+                        Log.i(TAG, "Cached WebGPU plugin EP (${target.length()} bytes): ${target.absolutePath}")
+                        return target
+                    }
                 }
             }
+        } finally {
+            tmp.delete()
         }
-        tmp.delete()
         Log.w(TAG, "WebGPU plugin EP unavailable")
         return null
     }
@@ -155,13 +167,28 @@ object NativeLibDownloader {
 
     fun isQnnRuntimeInstalled(context: Context): Boolean {
         val dir = getLibsDir(context)
-        if (!File(dir, "libQnnHtp.so").exists() || !File(dir, QNN_PLUGIN_LIB).exists()) return false
+        if (QNN_CORE_REQUIRED.any { File(dir, it).length() <= 0L } || !File(dir, QNN_PLUGIN_LIB).exists()) {
+            return false
+        }
         val cachedId = try {
             File(dir, QNN_CACHE_ID_FILE).readText().trim()
         } catch (_: Throwable) {
             return false
         }
-        return cachedId == qnnCacheId()
+        if (cachedId != qnnCacheId()) return false
+        val skeleton = requiredSkeleton(context)
+        if (skeleton != null) {
+            return File(dir, "libQnnHtp${skeleton}Stub.so").length() > 0L &&
+                File(dir, "libQnnHtp${skeleton}Skel.so").length() > 0L
+        }
+        val allSkeletons = org.francasio.sing.provider.SingSettings.getQnnUnmappedSocMode(context) ==
+            org.francasio.sing.provider.SingSettings.QNN_UNMAPPED_ALL_SKELETONS
+        if (allSkeletons) {
+            val files = dir.listFiles() ?: return false
+            return files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
+                files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
+        }
+        return true
     }
 
     fun mapSocToSkeleton(soc: String): String? {
@@ -280,12 +307,13 @@ object NativeLibDownloader {
                 return false
             }
             val total = conn.contentLengthLong
+            dest.parentFile?.mkdirs()
             if (dest.exists()) dest.delete()
+            var downloaded = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(dest).use { output ->
                     val buf = ByteArray(64 * 1024)
                     var read: Int
-                    var downloaded = 0L
                     var lastUpdate = 0L
                     while (input.read(buf).also { read = it } != -1) {
                         output.write(buf, 0, read)
@@ -298,7 +326,13 @@ object NativeLibDownloader {
                         }
                     }
                     output.flush()
+                    try { output.fd.sync() } catch (_: Throwable) {}
                 }
+            }
+            if (total > 0 && downloaded != total) {
+                Log.w(TAG, "Short download from $url: got $downloaded of $total bytes")
+                dest.delete()
+                return false
             }
             return dest.exists() && dest.length() > 0
         } catch (t: Throwable) {
@@ -345,6 +379,58 @@ object NativeLibDownloader {
         return extracted
     }
 
+    /**
+     * Extracts into a private staging directory first and only moves the files
+     * into [destDir] after every required native library is present and non-empty.
+     * A failed/corrupt archive therefore cannot leave a partial installation.
+     */
+    private fun extractAtomically(
+        aarFile: File,
+        destDir: File,
+        wanted: Set<String>,
+        required: Set<String>,
+        extractAllSkeletons: Boolean = false,
+        validate: ((File) -> Boolean)? = null
+    ): Boolean {
+        val parent = destDir.parentFile ?: destDir
+        val stage = try {
+            val tmp = File.createTempFile("sing-extract-", ".dir", parent)
+            tmp.delete()
+            tmp.mkdirs()
+            tmp
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not create extraction staging dir: ${t.message}", t)
+            return false
+        }
+        try {
+            extractEntries(aarFile, stage, wanted, extractAllSkeletons)
+            val missing = required.filter { File(stage, it).length() <= 0L }
+            if (missing.isNotEmpty()) {
+                Log.w(TAG, "Archive ${aarFile.name} is missing required libraries: $missing")
+                return false
+            }
+            if (validate != null && !validate(stage)) {
+                Log.w(TAG, "Archive ${aarFile.name} failed post-extraction validation")
+                return false
+            }
+            destDir.mkdirs()
+            val files = stage.listFiles()?.filter { it.isFile }.orEmpty()
+            for (file in files) {
+                val installed = AtomicFiles.replace(file, File(destDir, file.name))
+                if (!installed) {
+                    Log.w(TAG, "Failed to install ${file.name} from ${aarFile.name}")
+                    return false
+                }
+            }
+            return true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed extracting ${aarFile.name}: ${t.message}", t)
+            return false
+        } finally {
+            AtomicFiles.deleteRecursively(stage)
+        }
+    }
+
     private fun safeGetString(context: Context, resId: Int, fallback: String): String {
         return try {
             context.getString(resId)
@@ -353,43 +439,54 @@ object NativeLibDownloader {
         }
     }
 
+    @Synchronized
     fun downloadOnnxRuntime(context: Context, onProgress: (String, Float) -> Unit): Boolean {
-        currentLabel = safeGetString(context, R.string.downloading_onnx_runtime, "Downloading ONNX Runtime...")
         val dir = getLibsDir(context)
         val variant = runtimeVariant(context)
-        val tmpAar = File(context.cacheDir, "onnxruntime-android.aar.tmp")
-        val ok = downloadFile(ONNX_AAR_URL, tmpAar) { p ->
-            currentProgress = p * 0.7f
+        val tmpAar = try {
+            AtomicFiles.tempFile(context.cacheDir, "onnxruntime-", ".aar.tmp")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not create ONNX Runtime temp file: ${t.message}", t)
+            return false
+        }
+        var success = false
+        try {
+            currentLabel = safeGetString(context, R.string.downloading_onnx_runtime, "Downloading ONNX Runtime...")
+            val ok = downloadFile(ONNX_AAR_URL, tmpAar) { p ->
+                currentProgress = p * 0.7f
+                onProgress(currentLabel, currentProgress)
+            }
+            if (!ok) return false
+            currentLabel = safeGetString(context, R.string.extracting_onnx_runtime, "Extracting ONNX Runtime...")
+            currentProgress = 0.75f
             onProgress(currentLabel, currentProgress)
-        }
-        if (!ok) {
-            currentLabel = ""
+            val wanted = setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")
+            File(dir, ORT_CACHE_ID_FILE).delete()
+            if (!extractAtomically(tmpAar, dir, wanted, wanted)) {
+                Log.w(TAG, "ONNX Runtime archive did not contain all required native libraries")
+                return false
+            }
+            if (variant == OnnxRuntimeVariant.STANDARD) {
+                dir.listFiles { _, name ->
+                    name.startsWith("libQnn") || name == QNN_PLUGIN_LIB || name == QNN_CACHE_ID_FILE
+                }?.forEach { it.delete() }
+            }
+            File(dir, ORT_CACHE_ID_FILE).writeText(runtimeCacheId())
+            currentProgress = 1f
+            onProgress(currentLabel, currentProgress)
+            success = true
+            return true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed installing ONNX Runtime: ${t.message}", t)
             return false
-        }
-        currentLabel = safeGetString(context, R.string.extracting_onnx_runtime, "Extracting ONNX Runtime...")
-        currentProgress = 0.75f
-        onProgress(currentLabel, currentProgress)
-        val wanted = setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")
-        File(dir, ORT_CACHE_ID_FILE).delete()
-        val extracted = extractEntries(tmpAar, dir, wanted)
-        tmpAar.delete()
-        if (extracted != wanted || wanted.any { File(dir, it).length() == 0L }) {
-            Log.w(TAG, "ONNX Runtime archive did not contain all required native libraries")
+        } finally {
+            tmpAar.delete()
             currentLabel = ""
-            return false
+            if (!success) File(dir, ORT_CACHE_ID_FILE).delete()
         }
-        if (variant == OnnxRuntimeVariant.STANDARD) {
-            dir.listFiles { _, name ->
-                name.startsWith("libQnn") || name == QNN_PLUGIN_LIB || name == QNN_CACHE_ID_FILE
-            }?.forEach { it.delete() }
-        }
-        File(dir, ORT_CACHE_ID_FILE).writeText(runtimeCacheId())
-        currentProgress = 1f
-        onProgress(currentLabel, currentProgress)
-        currentLabel = ""
-        return File(dir, "libonnxruntime.so").exists()
     }
 
+    @Synchronized
     fun downloadQnnRuntime(context: Context, onProgress: (String, Float) -> Unit): Boolean {
         val skeleton = requiredSkeleton(context)
         val isAllSkeletons = skeleton == null &&
@@ -397,68 +494,98 @@ object NativeLibDownloader {
                 org.francasio.sing.provider.SingSettings.QNN_UNMAPPED_ALL_SKELETONS
         if (skeleton == null && !isAllSkeletons) return false
 
-        currentLabel = safeGetString(context, R.string.downloading_qnn_accelerator, "Downloading QNN Accelerator...")
         val dir = getLibsDir(context)
-        File(dir, QNN_CACHE_ID_FILE).delete()
-
-        val tmpPluginAar = File(context.cacheDir, "onnxruntime-android-qnn-plugin.aar.tmp")
-        val pluginOk = downloadFile(QNN_EP_PLUGIN_AAR_URL, tmpPluginAar) { p ->
-            currentProgress = p * 0.15f
-            onProgress(currentLabel, currentProgress)
+        val tmpPluginAar = try {
+            AtomicFiles.tempFile(context.cacheDir, "qnn-plugin-", ".aar.tmp")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Could not create QNN plugin temp file: ${t.message}", t)
+            return false
         }
-        if (!pluginOk) {
+        val tmpAar = try {
+            AtomicFiles.tempFile(context.cacheDir, "qnn-runtime-", ".aar.tmp")
+        } catch (t: Throwable) {
             tmpPluginAar.delete()
-            currentLabel = ""
+            Log.e(TAG, "Could not create QNN runtime temp file: ${t.message}", t)
             return false
         }
-        val pluginExtracted = extractEntries(tmpPluginAar, dir, setOf(QNN_PLUGIN_LIB))
-        tmpPluginAar.delete()
-        if (QNN_PLUGIN_LIB !in pluginExtracted || File(dir, QNN_PLUGIN_LIB).length() == 0L) {
-            Log.w(TAG, "QNN plugin archive did not contain $QNN_PLUGIN_LIB")
-            currentLabel = ""
-            return false
-        }
+        var success = false
+        try {
+            File(dir, QNN_CACHE_ID_FILE).delete()
+            currentLabel = safeGetString(context, R.string.downloading_qnn_accelerator, "Downloading QNN Accelerator...")
+            val pluginOk = downloadFile(QNN_EP_PLUGIN_AAR_URL, tmpPluginAar) { p ->
+                currentProgress = p * 0.15f
+                onProgress(currentLabel, currentProgress)
+            }
+            if (!pluginOk) return false
+            if (!extractAtomically(tmpPluginAar, dir, setOf(QNN_PLUGIN_LIB), setOf(QNN_PLUGIN_LIB))) {
+                Log.w(TAG, "QNN plugin archive did not contain $QNN_PLUGIN_LIB")
+                return false
+            }
 
-        val tmpAar = File(context.cacheDir, "qnn-runtime.aar.tmp")
-        val ok = downloadFile(QNN_AAR_URL, tmpAar) { p ->
-            currentProgress = 0.15f + p * 0.55f
+            val ok = downloadFile(QNN_AAR_URL, tmpAar) { p ->
+                currentProgress = 0.15f + p * 0.55f
+                onProgress(currentLabel, currentProgress)
+            }
+            if (!ok) return false
+            currentLabel = safeGetString(context, R.string.extracting_qnn_accelerator, "Extracting QNN Accelerator...")
+            currentProgress = 0.75f
             onProgress(currentLabel, currentProgress)
-        }
-        if (!ok) {
-            currentLabel = ""
-            return false
-        }
-        currentLabel = safeGetString(context, R.string.extracting_qnn_accelerator, "Extracting QNN Accelerator...")
-        currentProgress = 0.75f
-        onProgress(currentLabel, currentProgress)
 
-        val wanted = mutableSetOf(
-            "libc++.so", "ld-android.so", "libdl_android.so", "libbase.so",
-            "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
-            "libhardware.so", "libhidlbase.so", "libvmmem.so",
-            "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
-            "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
-        )
-        if (skeleton != null) {
-            wanted.add("libQnnHtp${skeleton}Stub.so")
-            wanted.add("libQnnHtp${skeleton}Skel.so")
-        }
-        extractEntries(tmpAar, dir, wanted, extractAllSkeletons = isAllSkeletons)
-        // libdl_android.so fallback: if the real one failed to extract, the stub covers it
-        if (!File(dir, "libdl_android.so").exists() && File(dir, "libdl_android_stub.so").exists()) {
-            File(dir, "libdl_android_stub.so").copyTo(File(dir, "libdl_android.so"), overwrite = true)
-        }
-        tmpAar.delete()
-        val installed = File(dir, "libQnnHtp.so").exists() && File(dir, QNN_PLUGIN_LIB).exists()
-        if (installed) {
+            val wanted = mutableSetOf(
+                "libc++.so", "ld-android.so", "libdl_android.so", "libbase.so",
+                "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
+                "libhardware.so", "libhidlbase.so", "libvmmem.so",
+                "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
+                "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
+            )
+            val required = QNN_CORE_REQUIRED.toMutableSet()
+            if (skeleton != null) {
+                val stub = "libQnnHtp${skeleton}Stub.so"
+                val skel = "libQnnHtp${skeleton}Skel.so"
+                wanted.add(stub)
+                wanted.add(skel)
+                required.add(stub)
+                required.add(skel)
+            }
+            val validated = extractAtomically(
+                aarFile = tmpAar,
+                destDir = dir,
+                wanted = wanted,
+                required = required,
+                extractAllSkeletons = isAllSkeletons,
+                validate = if (isAllSkeletons) { stage ->
+                    val files = stage.listFiles().orEmpty()
+                    files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
+                        files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
+                } else null
+            )
+            if (!validated) {
+                Log.w(TAG, "QNN runtime archive did not contain all required native libraries")
+                return false
+            }
+            // libdl_android.so fallback: if the real one failed to extract, the stub covers it
+            if (!File(dir, "libdl_android.so").exists() && File(dir, "libdl_android_stub.so").exists()) {
+                try {
+                    File(dir, "libdl_android_stub.so").copyTo(File(dir, "libdl_android.so"), overwrite = true)
+                } catch (_: Throwable) {}
+            }
             File(dir, QNN_CACHE_ID_FILE).writeText(qnnCacheId())
+            currentProgress = 1f
+            onProgress(currentLabel, currentProgress)
+            success = true
+            return true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed installing QNN runtime: ${t.message}", t)
+            return false
+        } finally {
+            tmpPluginAar.delete()
+            tmpAar.delete()
+            currentLabel = ""
+            if (!success) File(dir, QNN_CACHE_ID_FILE).delete()
         }
-        currentProgress = 1f
-        onProgress(currentLabel, currentProgress)
-        currentLabel = ""
-        return installed
     }
 
+    @Synchronized
     fun ensureOnnxRuntime(context: Context, onProgress: (String, Float) -> Unit): Boolean {
         if (!isOnnxRuntimeInstalled(context)) {
             if (!downloadOnnxRuntime(context, onProgress)) return false

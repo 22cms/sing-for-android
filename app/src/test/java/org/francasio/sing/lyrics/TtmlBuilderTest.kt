@@ -47,6 +47,46 @@ class TtmlBuilderTest {
     }
 
     @Test
+    fun enhancedLrcKeepsSourceSpacingBetweenCjkWords() {
+        val lrc = "[00:01.00]<00:01.00>こん<00:01.50>にち<00:02.00>は\n" +
+            "[00:03.00]<00:03.00>Hello <00:03.50>world"
+
+        val ttml = TtmlBuilder.fromLrc(lrc, 10_000L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains(">こん</span><span begin=\"00:00:01.500\""))
+        assertTrue(ttml.contains(">にち</span><span begin=\"00:00:02.000\""))
+        assertTrue(ttml.contains(">Hello</span> <span begin=\"00:00:03.500\""))
+    }
+
+    @Test
+    fun repeatedLeadingTimestampsCreateOneLinePerStamp() {
+        val lrc = "[00:01.00][00:02.00]Same line\n[00:03.00]Next"
+
+        val ttml = TtmlBuilder.fromLrc(lrc, 10_000L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:01.000\" end=\"00:00:02.000\" itunes:key=\"L1\" " +
+                    "ttm:agent=\"v1\">Same line</p>"
+            )
+        )
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:02.000\" end=\"00:00:03.000\" itunes:key=\"L2\" " +
+                    "ttm:agent=\"v1\">Same line</p>"
+            )
+        )
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:03.000\" end=\"00:00:10.000\" itunes:key=\"L3\" " +
+                    "ttm:agent=\"v1\">Next</p>"
+            )
+        )
+    }
+
+    @Test
     fun lrcRedClosingStampEndsTheLastWord() {
         // lrc.red writes one space after every word and a last stamp with no word after it.
         val lrc = "[00:02.63]<00:02.63>If <00:02.93>you <00:03.67>me <00:05.05>\n[00:08.36]Next line"
@@ -377,6 +417,16 @@ class TtmlBuilderTest {
         assertTrue(fixed.contains("Don't"))
         assertTrue(fixed.contains("&amp;"))
         assertTrue(fixed.contains("&lt;3"))
+        assertWellFormed(fixed)
+    }
+
+    @Test
+    fun normalizeTimesDecodesSupplementaryNumericReferencesAndKeepsNamedEntities() {
+        val source = "<tt><p begin=\"00:01.000\">Don&#x27;t &amp;#39; &#x1F600; &#38;</p></tt>"
+
+        val fixed = TtmlBuilder.normalizeTimes(source)
+
+        assertTrue(fixed.contains("Don't &amp;#39; 😀 &amp;"))
         assertWellFormed(fixed)
     }
 

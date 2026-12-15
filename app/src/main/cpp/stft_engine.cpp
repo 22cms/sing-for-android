@@ -67,9 +67,14 @@ StftEngine::~StftEngine() {
     kiss_fftr_free(center_inverse_);
 }
 
-void StftEngine::configure(int fft_size, float compensation, bool is_instrumental) {
-    if (fft_size <= 0) fft_size = DEFAULT_N_FFT;
-    if (compensation <= 0.0f) compensation = DEFAULT_COMPENSATION;
+bool StftEngine::configure(int fft_size, float compensation, bool is_instrumental) {
+    static_assert(MIN_FFT_SIZE > 0 && (MIN_FFT_SIZE % 2) == 0, "MIN_FFT_SIZE must be positive even");
+    static_assert((MAX_FFT_SIZE % 2) == 0, "MAX_FFT_SIZE must be even");
+    static_assert(MAX_FFT_SIZE / 2 <= TOTAL_SAMPLES - 1, "MAX_FFT_SIZE reflection pad must fit input");
+    if (fft_size < MIN_FFT_SIZE || fft_size > MAX_FFT_SIZE || (fft_size & 1) != 0) {
+        return false;
+    }
+    if (!std::isfinite(compensation) || compensation <= 0.0f) compensation = DEFAULT_COMPENSATION;
 
     wait_all();
 
@@ -77,7 +82,7 @@ void StftEngine::configure(int fft_size, float compensation, bool is_instrumenta
     is_instrumental_ = is_instrumental;
 
     if (fft_size == n_fft_) {
-        return;
+        return true;
     }
 
     n_fft_ = fft_size;
@@ -97,6 +102,11 @@ void StftEngine::configure(int fft_size, float compensation, bool is_instrumenta
         worker_fout_r_[w].resize(n_fft_);
         worker_padded_out_[w].resize(padded_samples_);
     }
+    return true;
+}
+
+bool StftEngine::isValidNumBins(int num_bins) const {
+    return num_bins >= 3 && num_bins <= MAX_N_BINS && num_bins <= n_fft_ / 2 + 1;
 }
 
 // JamesDSP-style center estimate, with a quadrature side copy mixed into the
@@ -145,15 +155,15 @@ void StftEngine::centerCutPcm(const float* pcm, float* out, int frames) {
         window[n] = 0.5f * (1.0f - std::cos(TWO_PI * n / fft));
     }
     std::vector<kiss_fft_cpx> left(pad + 1), right(pad + 1), center(pad + 1);
+    const long long period = 2LL * (frames - 1);
     for (int ch = 0; ch < 2; ++ch) {
         for (int i = 0; i < padded; ++i) {
-            int pos = i - pad;
-            // Reflect at both ends (same boundary convention as model STFT).
-            while (pos < 0 || pos >= frames) {
-                if (pos < 0) pos = -pos;
-                if (pos >= frames) pos = 2 * frames - 2 - pos;
-            }
-            input[ch][i] = pcm[2 * pos + ch];
+            long long pos = (long long)i - pad;
+            long long p = pos % period;
+            if (p < 0) p += period;
+            if (p >= frames) p = period - p;
+            const int idx = (int)p;
+            input[ch][i] = pcm[2 * idx + ch];
         }
     }
     for (int start = 0; start + fft <= padded; start += hop) {
@@ -233,7 +243,7 @@ void StftEngine::init_tables(int n_fft) {
 }
 
 void StftEngine::forward(const float* stereo_pcm, float* out_tensor, int num_bins) {
-    if (num_bins <= 0 || num_bins > MAX_N_BINS) num_bins = DEFAULT_N_BINS;
+    if (!stereo_pcm || !out_tensor || !isValidNumBins(num_bins)) return;
 
     const int pad = pad_samples_;
     // Apply PyTorch center=True reflect padding for both stereo channels
@@ -284,11 +294,12 @@ void StftEngine::forward(const float* stereo_pcm, float* out_tensor, int num_bin
                 int start_bin = 0;
                 if (!is_inst) {
                     // UVR MDX-NET zeroes bins 0, 1, 2 only for vocal models
-                    for (int bin = 0; bin < 3; ++bin) {
+                    const int zero_bins = std::min(3, num_bins);
+                    for (int bin = 0; bin < zero_bins; ++bin) {
                         out_re[bin * N_FRAMES] = 0.0f;
                         out_im[bin * N_FRAMES] = 0.0f;
                     }
-                    start_bin = 3;
+                    start_bin = zero_bins;
                 }
 
                 // Store bins start_bin..num_bins-1 into tensor
@@ -304,7 +315,7 @@ void StftEngine::forward(const float* stereo_pcm, float* out_tensor, int num_bin
 }
 
 void StftEngine::inverse(const float* in_tensor, float* out_stereo_pcm, int num_bins) {
-    if (num_bins <= 0 || num_bins > MAX_N_BINS) num_bins = DEFAULT_N_BINS;
+    if (!in_tensor || !out_stereo_pcm || !isValidNumBins(num_bins)) return;
 
     const int total_tasks = 2 * N_FRAMES; // 512
     const int frames_per_worker = total_tasks / NUM_STFT_WORKERS; // 128

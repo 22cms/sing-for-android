@@ -14,6 +14,8 @@
 #include <condition_variable>
 #include <algorithm>
 #include <chrono>
+#include <limits>
+#include <climits>
 
 #if defined(__linux__)
 #include <sched.h>
@@ -122,6 +124,7 @@ struct Op {
   uint32_t r0;
 };
 #pragma pack(pop)
+static_assert(sizeof(Op) == 44, "vinet Op record layout must stay 44 bytes");
 
 struct Vinet {
   std::vector<float> storage;        // raw file
@@ -132,12 +135,18 @@ struct Vinet {
   std::vector<uint8_t> slot_is_state;
   std::vector<Op> ops;
   int audio_slot = -1, out_slot = -1;
+  int block_frames = 0;              // validated 4096-frame stereo-planar contract
   int nthreads = 4;
   Pool* pool = nullptr;
   std::vector<float> stat_scratch;   // nthreads * 2 * 256
   static constexpr int SCRATCH_STRIDE = 1024;
+  static constexpr int EXPECTED_FRAMES = 4096;
+  static constexpr uint32_t EXPECTED_SLOT_SIZE = 2 * EXPECTED_FRAMES; // stereo planar
 
-  ~Vinet() { delete pool; }
+  ~Vinet() {
+    delete pool;
+    for (float* q : slot) free(q);
+  }
 
   bool load(const char* path);
 
@@ -145,7 +154,7 @@ struct Vinet {
 
   void reset_states() {
     for (size_t i = 0; i < slot.size(); i++)
-      if (slot_is_state[i]) memset(slot[i], 0, slot_size[i] * 4);
+      if (slot_is_state[i] && slot[i]) memset(slot[i], 0, (size_t)slot_size[i] * 4);
   }
 
   void run_block(const float* in, float* out);
@@ -166,56 +175,286 @@ struct Vinet {
 };
 
 bool Vinet::load(const char* path) {
+  audio_slot = -1;
+  out_slot = -1;
+  block_frames = 0;
+  if (!path) return false;
   FILE* f = fopen(path, "rb");
   if (!f) { fprintf(stderr, "cannot open %s\n", path); return false; }
-  fseek(f, 0, SEEK_END);
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
   long sz = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  storage.resize(sz);
-  if (fread(storage.data(), 1, sz, f) != (size_t)sz) { fclose(f); return false; }
+  if (sz < 28 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return false; }
+  const size_t total = (size_t)sz;
+  storage.resize(total);
+  if (fread(storage.data(), 1, total, f) != total) { fclose(f); return false; }
   fclose(f);
 
   const uint8_t* p = (const uint8_t*)storage.data();
+  auto fail = [](const char* msg) -> bool {
+    fprintf(stderr, "vinet: %s\n", msg);
+    return false;
+  };
+  auto mul_u64 = [](uint64_t a, uint64_t b, uint64_t* out) -> bool {
+    if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) return false;
+    *out = a * b;
+    return true;
+  };
+
   uint32_t magic, ver, nw, nslots, nops, audio, out;
   memcpy(&magic, p, 4); memcpy(&ver, p+4, 4); memcpy(&nw, p+8, 4);
   memcpy(&nslots, p+12, 4); memcpy(&nops, p+16, 4);
   memcpy(&audio, p+20, 4); memcpy(&out, p+24, 4);
-  if (magic != 0x54454e56) { fprintf(stderr, "bad magic\n"); return false; }  // 'VNET'
-  audio_slot = audio; out_slot = out;
+  if (magic != 0x54454e56) return fail("bad magic");  // 'VNET'
+  if (nslots == 0 || nslots > 65536) return fail("unsupported slot count");
   size_t off = 28;
 
-  std::vector<uint32_t> wid(nw), wlen(nw);
+  // ---- weight table
+  if ((size_t)nw > (total - off) / 8) return fail("weight table truncated");
+  std::vector<uint32_t> wlen(nw);
   for (uint32_t i = 0; i < nw; i++) {
-    memcpy(&wid[i], p + off, 4); memcpy(&wlen[i], p + off + 4, 4);
+    uint32_t wid;
+    memcpy(&wid, p + off, 4);
+    memcpy(&wlen[i], p + off + 4, 4);
     off += 8;
+  }
+  uint64_t woff = 0;
+  for (uint32_t i = 0; i < nw; i++) {
+    if (woff > std::numeric_limits<uint64_t>::max() - wlen[i])
+      return fail("weight size overflow");
+    woff += wlen[i];
+    if (woff > (uint64_t)(total - off) / 4) return fail("weight data truncated");
   }
   wptr.resize(nw); wsize.resize(nw);
   const float* wbase = (const float*)(p + off);
-  size_t woff = 0;
+  size_t wcursor = 0;
   for (uint32_t i = 0; i < nw; i++) {
-    wptr[i] = wbase + woff;
+    wptr[i] = wbase + wcursor;
     wsize[i] = wlen[i];
-    woff += wlen[i];
+    wcursor += wlen[i];
   }
-  off += woff * 4;
+  off += (size_t)woff * 4;
 
-  slot.resize(nslots); slot_size.resize(nslots); slot_is_state.resize(nslots);
+  // ---- slot table (read descriptors first; allocate only after all validation)
+  if ((size_t)nslots > (total - off) / 8) return fail("slot table truncated");
+  slot.assign(nslots, nullptr);
+  slot_size.assign(nslots, 0);
+  slot_is_state.assign(nslots, 0);
+  uint64_t total_slot_floats = 0;
+  constexpr uint64_t MAX_SLOT_FLOATS = 64ull * 1024 * 1024;
+  constexpr uint64_t MAX_TOTAL_SLOT_FLOATS = 128ull * 1024 * 1024;
   for (uint32_t i = 0; i < nslots; i++) {
     uint32_t s; uint8_t st;
     memcpy(&s, p + off, 4); memcpy(&st, p + off + 4, 1);
     off += 8;
-    slot_size[i] = s; slot_is_state[i] = st;
-    void* q = nullptr;
-    if (posix_memalign(&q, 64, ((size_t)s * 4 + 63) & ~63ull) != 0) return false;
-    slot[i] = (float*)q;
-    memset(slot[i], 0, (size_t)s * 4);
+    if (s > MAX_SLOT_FLOATS) return fail("slot too large");
+    total_slot_floats += s;
+    if (total_slot_floats > MAX_TOTAL_SLOT_FLOATS) return fail("total slot memory too large");
+    slot_size[i] = s;
+    slot_is_state[i] = st ? 1 : 0;
   }
 
+  // ---- operation table
+  if ((uint64_t)nops > (uint64_t)(total - off) / 44) return fail("op table truncated");
   ops.resize(nops);
   for (uint32_t i = 0; i < nops; i++) {
     Op& o = ops[i];
     memcpy(&o, p + off, 44);
     off += 44;
+  }
+
+  // ---- fixed Vi-NNet stereo-planar block contract
+  if (audio >= nslots || out >= nslots) return fail("audio/out slot index out of range");
+  audio_slot = (int)audio;
+  out_slot = (int)out;
+  if (slot_size[audio_slot] != EXPECTED_SLOT_SIZE ||
+      slot_size[out_slot] != EXPECTED_SLOT_SIZE)
+    return fail("plan audio/out slots must be 8192 floats (stereo 4096-frame planar)");
+  block_frames = EXPECTED_FRAMES;
+
+  auto check_slot = [&](uint32_t opi, uint16_t s, uint64_t need, const char* what) -> bool {
+    if ((uint32_t)s >= nslots) {
+      fprintf(stderr, "vinet: invalid op %u: %s slot index %u out of range\n", opi, what, (unsigned)s);
+      return false;
+    }
+    if (need > slot_size[s]) {
+      fprintf(stderr, "vinet: invalid op %u: %s slot %u needs %llu floats, has %u\n",
+              opi, what, (unsigned)s, (unsigned long long)need, (unsigned)slot_size[s]);
+      return false;
+    }
+    return true;
+  };
+  auto check_weight = [&](uint32_t opi, uint16_t w, uint64_t need, const char* what) -> bool {
+    if ((uint32_t)w >= nw) {
+      fprintf(stderr, "vinet: invalid op %u: %s weight index %u out of range\n", opi, what, (unsigned)w);
+      return false;
+    }
+    if (need > wsize[w]) {
+      fprintf(stderr, "vinet: invalid op %u: %s weight %u needs %llu floats, has %zu\n",
+              opi, what, (unsigned)w, (unsigned long long)need, wsize[w]);
+      return false;
+    }
+    return true;
+  };
+  auto op_fail = [&](uint32_t opi, const char* msg) -> bool {
+    fprintf(stderr, "vinet: invalid op %u: %s\n", opi, msg);
+    return false;
+  };
+
+  for (uint32_t i = 0; i < nops; i++) {
+    const Op& o = ops[i];
+    switch (o.type) {
+      case 1: { // stem + stem state
+        const uint64_t S = o.u0, stride = o.u1, B = o.d0, N = o.d3, K = 64;
+        if (!S || !stride || !B || !N || S > N || S + N < K)
+          return op_fail(i, "bad stem dimensions");
+        if (!check_weight(i, o.w, K, "stem weight") || !check_weight(i, o.bias, 1, "stem bias"))
+          return false;
+        if (wsize[o.w] % K != 0) return op_fail(i, "stem weight size not divisible by 64");
+        const uint64_t CO = wsize[o.w] / K;
+        if (!CO || CO > INT_MAX) return op_fail(i, "bad stem output channels");
+        if (!check_weight(i, o.bias, CO, "stem bias")) return false;
+        const uint64_t T = (S + N - K) / stride + 1;
+        if (T > INT_MAX) return op_fail(i, "bad stem frame count");
+        uint64_t bt, need;
+        if (!mul_u64(B, T, &bt) || bt > INT_MAX) return op_fail(i, "stem work overflow");
+        if (!mul_u64(B, N, &need) || !check_slot(i, o.in0, need, "stem input")) return false;
+        if (!mul_u64(B, S, &need) || !check_slot(i, o.state, need, "stem state")) return false;
+        if (!mul_u64(B * CO, T, &need) || !check_slot(i, o.out, need, "stem output")) return false;
+        break;
+      }
+      case 2: { // gemm
+        const uint64_t B = o.d0, cin = o.d1, T = o.d3, CO = o.u0;
+        if (!B || !cin || !T || !CO || o.u1 > 2)
+          return op_fail(i, "bad gemm dimensions");
+        uint64_t wNeed, prod, need;
+        if (!mul_u64(cin, CO, &wNeed) || !check_weight(i, o.w, wNeed, "gemm weight")) return false;
+        if (!check_weight(i, o.bias, CO, "gemm bias")) return false;
+        if (!mul_u64(B, CO, &prod) || prod > INT_MAX) return op_fail(i, "gemm row overflow");
+        if (!mul_u64(B * cin, T, &need) || !check_slot(i, o.in0, need, "gemm input")) return false;
+        if (!mul_u64(prod, T, &need) || !check_slot(i, o.out, need, "gemm output")) return false;
+        break;
+      }
+      case 3: { // dwstate
+        const uint64_t T = o.d3, d = o.u0;
+        const uint64_t rows = (uint64_t)o.d0 * o.d1 * o.d2;
+        if (!o.d0 || !o.d1 || !o.d2 || !T || !d || !rows || rows % 2 || rows > INT_MAX)
+          return op_fail(i, "bad dwstate dimensions");
+        const uint64_t C = rows / 2;
+        uint64_t c3;
+        if (!mul_u64(C, 3, &c3) || !check_weight(i, o.w, c3, "dwstate weight")) return false;
+        if (!check_weight(i, o.bias, C, "dwstate bias")) return false;
+        if ((uint32_t)o.state >= nslots) return op_fail(i, "dwstate state slot out of range");
+        if (slot_size[o.state] < rows) return op_fail(i, "dwstate state slot too small");
+        const uint64_t S = slot_size[o.state] / rows;
+        if (!S || 2 * d > S) return op_fail(i, "bad dwstate kernel/state span");
+        uint64_t need, stateNeed;
+        if (!mul_u64(rows, T, &need)) return op_fail(i, "dwstate size overflow");
+        if (!check_slot(i, o.in0, need, "dwstate input") ||
+            !check_slot(i, o.out, need, "dwstate output")) return false;
+        if (!mul_u64(rows, S, &stateNeed) || !check_slot(i, o.state, stateNeed, "dwstate state"))
+          return false;
+        break;
+      }
+      case 4: { // norm1/norm2
+        const uint64_t outer = (uint64_t)o.d0 * o.d1, C = o.d2, T = o.d3;
+        if (!o.d0 || !o.d1 || !C || !T || outer > 2 || T > 128)
+          return op_fail(i, "bad norm dimensions (outer<=2, T<=128 required)");
+        if (!check_weight(i, o.gamma, C, "norm gamma") ||
+            !check_weight(i, o.beta, C, "norm beta")) return false;
+        uint64_t need;
+        if (!mul_u64(outer * C, T, &need)) return op_fail(i, "norm size overflow");
+        if (!check_slot(i, o.in0, need, "norm input") ||
+            !check_slot(i, o.out, need, "norm output")) return false;
+        break;
+      }
+      case 5: { // addstate
+        const uint64_t T = o.d3, rows = (uint64_t)o.d0 * o.d1 * o.d2, S = o.u0;
+        if (!o.d0 || !o.d1 || !o.d2 || !T || !S || !rows || rows > INT_MAX)
+          return op_fail(i, "bad addstate dimensions");
+        uint64_t need, stateNeed;
+        if (!mul_u64(rows, T, &need)) return op_fail(i, "addstate size overflow");
+        if (!check_slot(i, o.in0, need, "addstate input") ||
+            !check_slot(i, o.in1, need, "addstate history") ||
+            !check_slot(i, o.out, need, "addstate output")) return false;
+        if (!mul_u64(rows, S, &stateNeed) || !check_slot(i, o.state, stateNeed, "addstate state"))
+          return false;
+        break;
+      }
+      case 6: { // add
+        if ((uint32_t)o.out >= nslots) return op_fail(i, "add out slot out of range");
+        const uint64_t n = slot_size[o.out];
+        if (n > INT_MAX) return op_fail(i, "add size too large");
+        if (!check_slot(i, o.in0, n, "add input a") ||
+            !check_slot(i, o.in1, n, "add input b")) return false;
+        break;
+      }
+      case 7: { // maskconv
+        const uint64_t B = o.d0, Hin = o.d2, T = o.d3, KH = o.u0, pad = o.u1;
+        if (!B || !Hin || !T || !KH || T > 128) return op_fail(i, "bad maskconv dimensions");
+        const int64_t Hout64 = (int64_t)Hin + 2 * (int64_t)pad - (int64_t)KH + 1;
+        if (Hout64 <= 0 || Hout64 > INT_MAX) return op_fail(i, "bad maskconv output height");
+        const uint64_t Hout = (uint64_t)Hout64;
+        if (!check_weight(i, o.w, KH, "maskconv weight") ||
+            !check_weight(i, o.bias, 1, "maskconv bias")) return false;
+        uint64_t need;
+        if (!mul_u64(B, Hout, &need) || need > INT_MAX) return op_fail(i, "maskconv row overflow");
+        if (!mul_u64(B * Hin, T, &need) || !check_slot(i, o.in0, need, "maskconv input")) return false;
+        if (!mul_u64(B * Hout, T, &need) || !check_slot(i, o.out, need, "maskconv output")) return false;
+        break;
+      }
+      case 8: { // sigmoid
+        if ((uint32_t)o.out >= nslots) return op_fail(i, "sigmoid out slot out of range");
+        const uint64_t n = slot_size[o.out];
+        if (n > INT_MAX) return op_fail(i, "sigmoid size too large");
+        if (!check_slot(i, o.in0, n, "sigmoid input")) return false;
+        break;
+      }
+      case 9: { // maskmul
+        const uint64_t T = o.d3, rows = (uint64_t)o.d0 * o.d1 * o.d2, S = o.u0;
+        if (!o.d0 || !o.d1 || !o.d2 || !T || !S || !rows || rows > INT_MAX)
+          return op_fail(i, "bad maskmul dimensions");
+        uint64_t need, stateNeed;
+        if (!mul_u64(rows, T, &need)) return op_fail(i, "maskmul size overflow");
+        if (!check_slot(i, o.in0, need, "maskmul mask") ||
+            !check_slot(i, o.in1, need, "maskmul features") ||
+            !check_slot(i, o.out, need, "maskmul output")) return false;
+        if (!mul_u64(rows, S, &stateNeed) || !check_slot(i, o.state, stateNeed, "maskmul state"))
+          return false;
+        break;
+      }
+      case 10: { // deconv
+        const uint64_t B = o.d0, C = o.d1, T = o.d3, stride = o.u0, pad = o.u1;
+        if (!B || !C || !T || !stride) return op_fail(i, "bad deconv dimensions");
+        if (!check_weight(i, o.w, 1, "deconv weight") || !check_weight(i, o.bias, 1, "deconv bias"))
+          return false;
+        if (wsize[o.w] % C != 0) return op_fail(i, "deconv weight size not divisible by C");
+        const uint64_t K = wsize[o.w] / C;
+        if (!K || K > INT_MAX) return op_fail(i, "bad deconv kernel size");
+        if ((uint64_t)T * stride > INT_MAX) return op_fail(i, "deconv stride overflow");
+        const int64_t ON64 = (int64_t)T * (int64_t)stride - 2 * (int64_t)pad + (int64_t)K;
+        if (ON64 <= 0 || ON64 > INT_MAX) return op_fail(i, "bad deconv output length");
+        const uint64_t ON = (uint64_t)ON64;
+        uint64_t need;
+        if (!mul_u64(B * C, T, &need) || !check_slot(i, o.in0, need, "deconv input")) return false;
+        if (!mul_u64(B, C, &need) || !check_slot(i, o.state, need, "deconv state")) return false;
+        if (!mul_u64(B, ON, &need) || !check_slot(i, o.out, need, "deconv output")) return false;
+        break;
+      }
+      default:
+        return op_fail(i, "unknown op type");
+    }
+  }
+
+  // ---- allocate validated slot buffers
+  for (uint32_t i = 0; i < nslots; i++) {
+    const size_t s = slot_size[i];
+    if (s == 0) continue;
+    const size_t bytes = s * 4;
+    const size_t alloc = (bytes + 63) & ~(size_t)63;
+    void* q = nullptr;
+    if (posix_memalign(&q, 64, alloc) != 0 || q == nullptr) return fail("slot allocation failed");
+    slot[i] = (float*)q;
+    memset(slot[i], 0, bytes);
   }
   fprintf(stderr, "loaded: %u weights, %u slots, %u ops\n", nw, nslots, nops);
   return true;
@@ -598,6 +837,8 @@ void Vinet::k_deconv(const Op& o, int tid, int tn) {
 }
 
 void Vinet::run_block(const float* in, float* out) {
+  if (!pool || !in || !out || audio_slot < 0 || out_slot < 0 ||
+      !slot[audio_slot] || !slot[out_slot]) return;
   memcpy(slot[audio_slot], in, (size_t)slot_size[audio_slot] * 4);
   for (const Op& o : ops) {
     switch (o.type) {
@@ -613,7 +854,7 @@ void Vinet::run_block(const float* in, float* out) {
       case 8: pool->run([&](int t, int n) { k_sigmoid(o, t, n); }); break;
       case 9: pool->run([&](int t, int n) { k_maskmul(o, t, n); }); break;
       case 10: pool->run([&](int t, int n) { k_deconv(o, t, n); }); break;
-      default: fprintf(stderr, "unknown op %u\n", o.type); abort();
+      default: fprintf(stderr, "unknown op %u\n", o.type); return;
     }
   }
   memcpy(out, slot[out_slot], (size_t)slot_size[out_slot] * 4);

@@ -26,6 +26,8 @@ object ModelDownloader {
 
     private val executor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val downloadLock = Any()
+    private const val MIN_MODEL_BYTES = 1024L * 1024L
 
     fun getModelsDir(context: Context): File {
         val dir = File(context.filesDir, "models")
@@ -121,12 +123,10 @@ object ModelDownloader {
         val appContext = context.applicationContext ?: context
         executor.execute {
             for (m in models) {
-                if (!downloadStates.containsKey(m.id)) {
-                    val isDown = isModelDownloaded(appContext, m)
-                    mainHandler.post {
-                        if (!downloadStates.containsKey(m.id)) {
-                            downloadStates[m.id] = if (isDown) DownloadState.Completed else DownloadState.Idle
-                        }
+                val isDown = isModelDownloaded(appContext, m)
+                mainHandler.post {
+                    if (!downloadStates.containsKey(m.id)) {
+                        downloadStates[m.id] = if (isDown) DownloadState.Completed else DownloadState.Idle
                     }
                 }
             }
@@ -171,14 +171,14 @@ object ModelDownloader {
         model: ModelLoader.ModelInfo,
         onComplete: (() -> Unit)? = null
     ) {
-        val currentState = downloadStates[model.id]
-        if (currentState is DownloadState.Downloading) {
-            Log.w(TAG, "Download already in progress for ${model.id}")
-            return
-        }
-
         val appContext = context.applicationContext ?: context
-        downloadStates[model.id] = DownloadState.Downloading(0f, 0L, 0L)
+        synchronized(downloadLock) {
+            if (downloadStates[model.id] is DownloadState.Downloading) {
+                Log.w(TAG, "Download already in progress for ${model.id}")
+                return
+            }
+            downloadStates[model.id] = DownloadState.Downloading(0f, 0L, 0L)
+        }
         val candidateUrls = ModelLoader.getModelDownloadUrls(appContext, model.fileName, model.downloadUrl)
         Log.i(TAG, "Starting download for ${model.id}, candidate URLs: $candidateUrls")
 
@@ -205,7 +205,15 @@ object ModelDownloader {
 
             val modelsDir = getModelsDir(appContext)
             val finalFile = File(modelsDir, model.fileName)
-            val tmpFile = File(modelsDir, "${model.fileName}.tmp")
+            val tmpFile = try {
+                AtomicFiles.tempFile(modelsDir, "${model.fileName}-", ".tmp")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Could not create download temp file for ${model.id}: ${t.message}", t)
+                mainHandler.post {
+                    downloadStates[model.id] = DownloadState.Error(t.message ?: "Download failed")
+                }
+                return@execute
+            }
 
             var connection: HttpURLConnection? = null
             var lastError: Throwable? = null
@@ -259,16 +267,13 @@ object ModelDownloader {
             try {
                 val conn = connection ?: throw IllegalStateException(lastError?.message ?: "Could not connect to any download server")
                 val totalBytes = conn.contentLengthLong
+                var downloadedBytes = 0L
 
-                if (tmpFile.exists()) {
-                    tmpFile.delete()
-                }
-
+                if (tmpFile.exists()) tmpFile.delete()
                 conn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var bytesRead: Int
-                        var downloadedBytes = 0L
                         var lastProgressUpdate = 0L
 
                         while (input.read(buffer).also { bytesRead = it } != -1) {
@@ -276,7 +281,7 @@ object ModelDownloader {
                             downloadedBytes += bytesRead
 
                             val now = System.currentTimeMillis()
-                            if (now - lastProgressUpdate > 100 || downloadedBytes == totalBytes) {
+                            if (now - lastProgressUpdate > 100 || (totalBytes > 0 && downloadedBytes == totalBytes)) {
                                 lastProgressUpdate = now
                                 val baseProgress = if (totalBytes > 0) downloadedBytes.toFloat() / totalBytes else 0f
                                 val progress = if (model.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)) {
@@ -290,14 +295,17 @@ object ModelDownloader {
                             }
                         }
                         output.flush()
+                        try { output.fd.sync() } catch (_: Throwable) {}
                     }
                 }
 
-                if (finalFile.exists()) {
-                    finalFile.delete()
+                if (totalBytes > 0 && downloadedBytes != totalBytes) {
+                    throw IllegalStateException("Incomplete download: $downloadedBytes of $totalBytes bytes")
                 }
-
-                if (!tmpFile.renameTo(finalFile)) {
+                if (downloadedBytes < MIN_MODEL_BYTES) {
+                    throw IllegalStateException("Downloaded model is too small ($downloadedBytes bytes)")
+                }
+                if (!AtomicFiles.replace(tmpFile, finalFile)) {
                     throw IllegalStateException("Failed to move temporary file to final destination")
                 }
 
@@ -318,12 +326,12 @@ object ModelDownloader {
 
             } catch (t: Throwable) {
                 Log.e(TAG, "Download failed for ${model.id}: ${t.message}", t)
-                tmpFile.delete()
                 mainHandler.post {
                     downloadStates[model.id] = DownloadState.Error(t.message ?: "Download failed")
                 }
             } finally {
                 connection?.disconnect()
+                tmpFile.delete()
             }
         }
     }

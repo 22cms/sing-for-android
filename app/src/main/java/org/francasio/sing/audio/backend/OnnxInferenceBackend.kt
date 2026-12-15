@@ -93,6 +93,7 @@ class OnnxInferenceBackend(
     private var bandscnetStateTensorsA: Array<OnnxTensor>? = null
     private var bandscnetStateTensorsB: Array<OnnxTensor>? = null
     private var bandscnetPingPong = 0
+    private var closed = false
 
     init {
         if (modelInfo.isTimeDomain) {
@@ -252,7 +253,9 @@ class OnnxInferenceBackend(
         )
     }
 
+    @Synchronized
     override fun runBandscnet(spectralIn: FloatArray, spectralOut: FloatArray) {
+        check(!closed) { "ONNX engine closed" }
         val main = bandscnetMainIn ?: throw IllegalStateException("Band-SCNet backend not initialised")
         val mainTensor = bandscnetMainTensor ?: throw IllegalStateException("Band-SCNet input tensor missing")
         require(spectralIn.size >= bandscnetInSize) { "Input tensor too small" }
@@ -296,7 +299,9 @@ class OnnxInferenceBackend(
         bandscnetPingPong = 1 - bandscnetPingPong
     }
 
+    @Synchronized
     override fun run(stftInput: FloatArray, vocalOutput: FloatArray) {
+        check(!closed) { "ONNX engine closed" }
         val inputName = session.inputNames.firstOrNull() ?: "input"
         val inputTensor = if (isInputFp16) {
             val sb = stftShortBufferIn ?: ByteBuffer.allocateDirect(floatCount * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
@@ -339,7 +344,9 @@ class OnnxInferenceBackend(
         }
     }
 
+    @Synchronized
     override fun runTimeDomain(inPcm: FloatArray, outPcm: FloatArray, frameCount: Int) {
+        check(!closed) { "ONNX engine closed" }
         val blockSize = modelInfo.blockSize
         val toCopy = minOf(frameCount, blockSize)
 
@@ -439,7 +446,9 @@ class OnnxInferenceBackend(
     }
 
 
+    @Synchronized
     override fun resetStates() {
+        if (closed) return
         if (numStates > 0 && stateBuffersA != null && stateBuffersB != null) {
             for (i in 0 until numStates) {
                 when (val b = stateBuffersA[i]) {
@@ -485,7 +494,10 @@ class OnnxInferenceBackend(
         buffer.rewind()
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         stateTensorsA?.forEach {
             try { it.close() } catch (_: Throwable) {}
         }
@@ -499,10 +511,9 @@ class OnnxInferenceBackend(
             try { it.close() } catch (_: Throwable) {}
         }
         try { bandscnetMainTensor?.close() } catch (_: Throwable) {}
-        // Free the native ORT session (model weights + memory arenas). ModelLoader
-        // defers close() by 30s after a backend swap, so no in-flight run() can be
-        // using it. Without this, every model/settings switch leaked a full session
-        // until the app hit multi-GB RSS and the lowmemorykiller killed it.
+        // Free the native ORT session (model weights + memory arenas). All run/reset
+        // methods are synchronized on this instance, so close() waits for an in-flight
+        // inference to return instead of relying on a delay in ModelLoader.
         try {
             session.close()
         } catch (_: Throwable) {}

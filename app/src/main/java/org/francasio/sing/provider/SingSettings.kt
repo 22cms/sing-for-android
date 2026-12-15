@@ -125,7 +125,6 @@ object SingSettings {
         abstract fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean)
         abstract fun writePrefs(editor: SharedPreferences.Editor)
         abstract fun writeBundle(bundle: Bundle)
-        abstract fun writeIntent(intent: Intent)
         abstract fun readBundle(bundle: Bundle)
     }
 
@@ -146,7 +145,6 @@ object SingSettings {
 
         override fun writePrefs(editor: SharedPreferences.Editor) { editor.putBoolean(key, value) }
         override fun writeBundle(bundle: Bundle) { bundle.putBoolean(key, value) }
-        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
         override fun readBundle(bundle: Bundle) { value = bundle.getBoolean(key, value) }
     }
 
@@ -161,7 +159,6 @@ object SingSettings {
 
         override fun writePrefs(editor: SharedPreferences.Editor) { editor.putInt(key, value) }
         override fun writeBundle(bundle: Bundle) { bundle.putInt(key, value) }
-        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
         override fun readBundle(bundle: Bundle) { value = bundle.getInt(key, value) }
     }
 
@@ -176,7 +173,6 @@ object SingSettings {
 
         override fun writePrefs(editor: SharedPreferences.Editor) { editor.putString(key, value) }
         override fun writeBundle(bundle: Bundle) { bundle.putString(key, value) }
-        override fun writeIntent(intent: Intent) { intent.putExtra(key, value) }
         override fun readBundle(bundle: Bundle) { value = sanitize(bundle.getString(key, value)) }
     }
 
@@ -281,6 +277,7 @@ object SingSettings {
     @Volatile var moduleReachable: Boolean = false
     @Volatile var moduleVersion: String? = null
 
+    @Volatile
     var onLocalSettingsChanged: (() -> Unit)? = null
     private var onChangeCallback: (() -> Unit)? = null
     private var settingsSyncRetryCount = 0
@@ -640,32 +637,13 @@ object SingSettings {
         bundle.putBoolean(KEY_FORCE_CPU, forceCpu)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun createSettingsUpdateIntent(context: Context, targetPackage: String? = null): Intent {
-        val modelInfo = org.francasio.sing.util.ModelLoader.findCatalogModel(selectedModelId)
+        // The broadcast is only a notification that settings changed; the receiver
+        // ignores its payload and re-reads settings and the model catalog through
+        // the caller-checked provider.
         return Intent(ACTION_SETTINGS_UPDATE).apply {
-            if (targetPackage != null) setPackage(targetPackage) else setPackage("com.apple.android.music")
-            for (spec in specs) {
-                if (spec.synced) spec.writeIntent(this)
-            }
-            putExtra(KEY_FORCE_CPU, forceCpu)
-            putExtra("module_apk_path", context.applicationInfo.sourceDir)
-            if (modelInfo != null) {
-                putExtra("model_target_stem", modelInfo.targetStem)
-                putExtra("model_network_type", modelInfo.networkType)
-                putExtra("model_num_bins", modelInfo.numBins)
-                putExtra("model_num_frames", modelInfo.numFrames)
-                putExtra("model_fft_size", modelInfo.fftSize)
-                putExtra("model_compensation", modelInfo.compensation)
-                putExtra("model_hop_size", modelInfo.hopSize)
-                putExtra("model_chunk_samples", modelInfo.chunkSamples)
-                putExtra("model_crossfade_samples", modelInfo.crossfadeSamples)
-                putExtra("model_hop_samples", modelInfo.hopSamples)
-                putExtra("model_block_size", modelInfo.blockSize)
-                putExtra("model_lookahead_size", modelInfo.lookaheadSize)
-                putExtra("model_file_name", modelInfo.fileName)
-                putExtra("model_engine", modelInfo.engine)
-                putExtra("model_precision", modelInfo.precision)
-            }
+            setPackage(targetPackage ?: "com.apple.android.music")
         }
     }
 

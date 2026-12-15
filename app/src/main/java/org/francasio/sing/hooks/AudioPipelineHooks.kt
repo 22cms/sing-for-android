@@ -388,7 +388,7 @@ class AudioPipelineHooks(
                         if (currentOutput == null || !currentOutput.hasRemaining()) {
                             val drainBuf = processor.drainPendingOutput(chain.thisObject)
                             if (drainBuf != null) {
-                                return@hookMethod chain.proceed()
+                                return@hookMethod drainBuf
                             }
                         }
                     }
@@ -439,7 +439,7 @@ class AudioPipelineHooks(
                     }
                     onSingModeChanged(enabled)
                     logInfo("VocalsAudioProcessor.setMode: mode=$mode (enabled=$enabled)")
-                    chain.proceed()
+                    return@hookMethod chain.proceed()
                 }
             }
         } catch (t: Throwable) {

@@ -77,7 +77,9 @@ class LyricsSourceHub(
 
     private val card by lazy { LyricsSourceCard(moduleApkPath, logInfo, logError) }
 
-    private val fetching: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private val fetchLock = Any()
+    private val inFlightFetches =
+        HashMap<String, MutableList<(LyricsSourceStore.Failure?) -> Unit>>()
     private val writerBackfillAttempted: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     fun install(classLoader: ClassLoader) {
@@ -197,7 +199,9 @@ class LyricsSourceHub(
      */
     fun canOfferTranslation(): Boolean {
         if (!SingSettings.isLyricsTranslationEnabled(appContext)) return false
+        val query = currentQuery ?: return false
         val (key, ttml) = shown ?: return false
+        if (key != query.key) return false
         if (!isOnline(appContext)) return false
         if (!LyricsTranslator.hasSync(ttml)) return false
         val language = targetLanguage()
@@ -304,13 +308,13 @@ class LyricsSourceHub(
             // Drop the saved copy, so Apple's own lyrics are used from now on.
             LyricsSourceStore.clearTrack(query.key)
             logInfo("Lyrics source Apple Music: saved lyrics of ${query.title} dropped")
-            reloadLyrics()
+            reloadLyricsIfCurrent(query)
             onResult(null)
             return
         }
         val saved = LyricsSourceStore.saved(query.key)
         if (saved != null && saved.source == source) {
-            reloadLyrics()
+            reloadLyricsIfCurrent(query)
             onResult(null)
             return
         }
@@ -322,7 +326,7 @@ class LyricsSourceHub(
         val source = LyricsSourceStore.activeSource(query.key)
         LyricsSourceStore.clearTrack(query.key)
         if (!source.isRemote) {
-            reloadLyrics()
+            reloadLyricsIfCurrent(query)
             onResult(true)
             return
         }
@@ -380,20 +384,37 @@ class LyricsSourceHub(
             }
         }
         val token = token(source, query)
-        if (!fetching.add(token)) {
-            onResult(LyricsSourceStore.Failure.NOT_FOUND)
-            return
+        synchronized(fetchLock) {
+            val pending = inFlightFetches[token]
+            if (pending != null) {
+                // Coalesce a second UI request for the same source/track into the
+                // running fetch instead of reporting a spurious NOT_FOUND.
+                pending.add(onResult)
+                return
+            }
+            inFlightFetches[token] = mutableListOf(onResult)
         }
         val spicyKey = SingSettings.getSpicyLyricsKey(appContext)
         Thread {
             val fetched = runCatching { LyricsFetcher.fetch(source, query, spicyKey) }.getOrNull()
             mainHandler.post {
-                fetching.remove(token)
+                val callbacks = synchronized(fetchLock) {
+                    inFlightFetches.remove(token)?.toList() ?: emptyList()
+                }
+                fun finish(failure: LyricsSourceStore.Failure?) {
+                    for (callback in callbacks) {
+                        try {
+                            callback(failure)
+                        } catch (t: Throwable) {
+                            logError("Lyrics source callback failed", t)
+                        }
+                    }
+                }
                 when {
                     fetched == null -> {
                         LyricsSourceStore.markUnavailable(query.key, source)
                         logInfo("Lyrics source ${source.label}: no lyrics for ${query.title}")
-                        onResult(LyricsSourceStore.Failure.NOT_FOUND)
+                        finish(LyricsSourceStore.Failure.NOT_FOUND)
                     }
                     fetched.appleFallback -> {
                         val failure = LyricsSourceStore.Failure.APPLE_FALLBACK
@@ -401,7 +422,7 @@ class LyricsSourceHub(
                         logInfo(
                             "Lyrics source ${source.label}: fell back to Apple for ${query.title}"
                         )
-                        onResult(failure)
+                        finish(failure)
                     }
                     else -> {
                         LyricsSourceStore.put(
@@ -412,12 +433,12 @@ class LyricsSourceHub(
                             credit = fetched.credit,
                             writers = fetched.writers
                         )
-                        reloadLyrics()
+                        reloadLyricsIfCurrent(query)
                         logInfo(
                             "Lyrics source ${labelWithDetail(source, fetched.detail)}: " +
                                 "lyrics for ${query.title} saved"
                         )
-                        onResult(null)
+                        finish(null)
                     }
                 }
             }
@@ -439,6 +460,7 @@ class LyricsSourceHub(
         val useGemini = SingSettings.isGeminiTranslationEnabled(appContext)
         val model = SingSettings.getGeminiModel(appContext)
         val language = targetLanguage()
+        val savedBeforeTranslation = LyricsSourceStore.saved(query.key)
         Thread {
             val translated = runCatching {
                 LyricsTranslator.translate(
@@ -458,27 +480,41 @@ class LyricsSourceHub(
                     onResult(false)
                     return@post
                 }
-                val current = LyricsSourceStore.saved(query.key)
+                val stillCurrent = currentQuery?.key == query.key
+                val sameShown = stillCurrent && shown?.let { it.first == query.key && it.second == ttml } == true
+                val savedNow = LyricsSourceStore.saved(query.key)
+                if (savedNow != savedBeforeTranslation || (stillCurrent && !sameShown)) {
+                    logInfo("Lyrics translation: lyrics changed while translating ${query.title}; result discarded")
+                    onResult(false)
+                    return@post
+                }
                 // Keep the words from before the first translation, so undo can return them.
                 val original = when {
-                    current == null -> ttml
-                    current.translated -> current.originalTtml
-                    else -> current.ttml
+                    savedNow == null -> ttml
+                    savedNow.translated -> savedNow.originalTtml
+                    else -> savedNow.ttml
                 }
                 LyricsSourceStore.put(
                     trackKey = query.key,
-                    source = current?.source ?: LyricsSource.APPLE_MUSIC,
+                    source = savedNow?.source ?: LyricsSource.APPLE_MUSIC,
                     ttml = translated,
-                    detail = current?.detail,
+                    detail = savedNow?.detail,
                     translated = true,
                     originalTtml = original,
-                    credit = current?.credit,
-                    writers = current?.writers.orEmpty()
+                    credit = savedNow?.credit,
+                    writers = savedNow?.writers.orEmpty()
                 )
-                shown = query.key to translated
-                reloadLyrics()
-                onResult(true)
-                logInfo("Lyrics translation ($language): saved for ${query.title}")
+                if (stillCurrent && sameShown) {
+                    shown = query.key to translated
+                    reloadLyrics()
+                    onResult(true)
+                    logInfo("Lyrics translation ($language): saved for ${query.title}")
+                } else {
+                    // Track switched while the request was in flight: keep the saved
+                    // translation for the previous track, but do not touch the current player.
+                    logInfo("Lyrics translation ($language): saved for previous track ${query.title}")
+                    onResult(false)
+                }
             }
         }.start()
     }
@@ -506,9 +542,13 @@ class LyricsSourceHub(
                 writers = saved.writers
             )
         }
-        reloadLyrics()
+        reloadLyricsIfCurrent(query)
         onResult(false)
         logInfo("Lyrics translation: undone for ${query.title}")
+    }
+
+    private fun reloadLyricsIfCurrent(query: LyricsQuery) {
+        if (currentQuery?.key == query.key) reloadLyrics()
     }
 
     /** Asks the host to load the current track's lyrics again; our parse hook then wins. */

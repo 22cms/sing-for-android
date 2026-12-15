@@ -256,12 +256,12 @@ object ReflectionUtils {
         return getCachedField(clazz, fieldName)?.getFloat(null) ?: 0.0f
     }
 
-    fun setStaticFloatField(clazz: Class<*>, fieldName: String, value: Float) {
-        val field = findField(clazz, fieldName) ?: return
+    fun setStaticFloatField(clazz: Class<*>, fieldName: String, value: Float): Boolean {
+        val field = findField(clazz, fieldName) ?: return false
         field.isAccessible = true
         try {
             field.setFloat(null, value)
-            return
+            return true
         } catch (_: Throwable) {}
 
         try {
@@ -270,7 +270,7 @@ object ReflectionUtils {
             val flags = flagsField.getInt(field)
             flagsField.setInt(field, flags and java.lang.reflect.Modifier.FINAL.inv())
             field.setFloat(null, value)
-            return
+            return true
         } catch (_: Throwable) {}
 
         try {
@@ -281,9 +281,11 @@ object ReflectionUtils {
             val staticOffset = unsafeClass.getMethod("staticFieldOffset", Field::class.java).invoke(unsafe, field) as Long
             unsafeClass.getMethod("putFloat", Any::class.java, java.lang.Long.TYPE, java.lang.Float.TYPE)
                 .invoke(unsafe, staticBase, staticOffset, value)
+            return true
         } catch (t: Throwable) {
             android.util.Log.e("AppleMusicSing", "setStaticFloatField failed for $fieldName: ${t.message}")
         }
+        return false
     }
 
     fun getStaticObjectField(clazz: Class<*>, fieldName: String): Any? {
