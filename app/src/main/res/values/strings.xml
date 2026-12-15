@@ -193,6 +193,7 @@
     <string name="btn_qnn_try_all_skeletons">Try NPU acceleration</string>
     <string name="btn_qnn_standard_ort">Use standard CPU</string>
     <string name="btn_cancel">Cancel</string>
+    <string name="btn_save">Save</string>
 
     <!-- Debug Flags Screen -->
     <string name="title_flags">Debug flags</string>
@@ -207,4 +208,48 @@
     <string name="flag_debug_model_fetching_desc">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>
     <string name="flag_pitch_single_row_title">Single-row pitch controls</string>
     <string name="flag_pitch_single_row_desc">Expands the in-player pitch shift controls into a single horizontal row instead of a 2x2 grid.</string>
+    <!-- Lyrics source card -->
+    <string name="lyrics_source_row">Lyrics from: %1$s</string>
+    <string name="lyrics_source_title">Lyrics source</string>
+    <string name="lyrics_source_refresh">Refresh lyrics</string>
+    <string name="lyrics_source_desc_apple">Apple\'s own timed lyrics. Already on this device.</string>
+    <string name="lyrics_source_desc_unison">Community lyrics database. Needs no key.</string>
+    <string name="lyrics_source_desc_lrcred">Word timing from lrc.red, a free lyrics service. Needs no key.</string>
+    <string name="lyrics_source_desc_betterlyrics">Large cached library with Apple-style timing.</string>
+    <string name="lyrics_source_desc_lyricsplus">Collects lyrics from QQ, Spotify, Deezer and Musixmatch.</string>
+    <string name="lyrics_source_desc_netease">Chinese lyrics database with word timing. Needs no key.</string>
+    <string name="lyrics_source_desc_kuwo">Chinese lyrics database with word timing from its LRCX. Needs no key.</string>
+    <string name="lyrics_source_desc_lrclib">Open lyrics database with line timing. Needs no key.</string>
+    <string name="lyrics_source_desc_amll">Community word timing, found by Apple song ID.</string>
+    <string name="lyrics_source_desc_lrcmux">Collects word timing from Deezer and KuGou. Needs no key.</string>
+    <string name="lyrics_source_desc_spicy">Community word timing. Needs your own API key.</string>
+    <string name="lyrics_source_spicy_footer">Lyrics from Spicy Lyrics</string>
+    <string name="lyrics_source_credit_uploaded_by">Uploaded by</string>
+    <string name="lyrics_source_credit_made_by">, made by</string>
+    <string name="lyrics_source_desc_spicy_key_needed">Add an API key in Settings &gt; Lyrics enhancements.</string>
+    <string name="setting_third_party_lyrics_title">Enable third-party sources</string>
+    <string name="desc_third_party_lyrics">Adds a "Lyrics from" row to the player menu. Pick a source there to load its lyrics.</string>
+    <string name="setting_spicy_key_title">Spicy Lyrics API key</string>
+    <string name="setting_spicy_key_field">API key</string>
+    <string name="desc_spicy_key_unset">Not set. Get one from the Spicy Lyrics developer dashboard.</string>
+    <string name="desc_spicy_key_set">Saved. Tap to change or clear it.</string>
+    <string name="lyrics_source_unavailable">Lyrics unavailable</string>
+    <string name="lyrics_source_apple_fallback">Fell back to Apple</string>
+    <string name="settings_group_interface">Interface</string>
+    <string name="settings_group_lyrics_sources">Lyrics Sources</string>
+    <string name="action_random_tweak">Random</string>
+    <!-- Lyrics translation -->
+    <string name="lyrics_source_translate">Translate lyrics</string>
+    <string name="lyrics_source_undo_translation">Undo translation</string>
+    <string name="settings_group_translation">Translation</string>
+    <string name="setting_lyrics_translation_title">Real-time translation</string>
+    <string name="desc_lyrics_translation">Adds a translate button to the lyrics source card. The translation is saved with the track.</string>
+    <string name="setting_gemini_translation_title">Gemini translation</string>
+    <string name="desc_gemini_translation">Gemini translates the whole song in one request. When off, Google Translate is used and needs no key.</string>
+    <string name="setting_gemini_key_title">Gemini API key</string>
+    <string name="setting_gemini_key_field">API key</string>
+    <string name="desc_gemini_key_unset">Not set. Get one from Google AI Studio.</string>
+    <string name="desc_gemini_key_set">Saved. Tap to change or clear it.</string>
+    <string name="setting_gemini_model_title">Gemini model</string>
+    <string name="desc_gemini_model">Model used to translate the song.</string>
 </resources>
