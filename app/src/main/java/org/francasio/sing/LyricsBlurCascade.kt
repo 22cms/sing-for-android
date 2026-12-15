@@ -1,52 +1,46 @@
 package org.francasio.sing
 
-/** Positions are adapter positions of lyric rows, not distances between arbitrary adapter items. */
+import kotlin.math.abs
+import kotlin.math.min
+
+/** One inactive line's look: how far it is blurred. */
+internal data class LyricsLineLook(val blur: Float)
+
+/**
+ * Port of Spicy Lyrics' inactive-line look. Every line past the active one is blurred by its
+ * distance from it. Distances count lyric rows, not adapter positions, so credits and the
+ * instrumental dots never add a step.
+ */
 internal object LyricsBlurCascade {
-    // Waydroid/tablet lyrics are about 32 physical pixels tall. RenderEffect
-    // takes physical pixels, so scale the nominal cascade with the actual lyric
-    // font. The 0.25 strength applies equally to every level on every device.
+    /** Blur a line gains per row of distance, in units of the reference 56 px lyric size. */
+    const val BLUR_MULTIPLIER = 1.25f
+
+    /** The reference cap: 5 rows of distance plus a hair (6.83125 px). */
+    const val MAX_BLUR = BLUR_MULTIPLIER * 5f + BLUR_MULTIPLIER * 0.465f
+
+    /** The reference sizes its blur in CSS px next to a 56 px lyric line. */
+    const val REFERENCE_TEXT_SIZE_PX = 56f
+
     fun scaleForTextSize(textSizePx: Float): Float =
-        if (textSizePx.isFinite() && textSizePx > 0f) (textSizePx / 32f).coerceIn(0.5f, 4f) * 0.25f else 0.25f
+        if (textSizePx.isFinite() && textSizePx > 0f) (textSizePx / REFERENCE_TEXT_SIZE_PX).coerceIn(0.5f, 4f) else 1f
 
-    fun radii(
-        lyrics: List<Int>,
-        visible: Set<Int>,
-        focused: Set<Int>,
-        reference: Int,
-        dots: Int? = null,
-        blurPreviousReference: Boolean = false
-    ): Map<Int, Float> {
+    /**
+     * The blur radius of every lyric row. The rows being sung and the tapped row stay sharp.
+     */
+    fun looks(lyrics: List<Int>, focused: Set<Int>, reference: Int): Map<Int, LyricsLineLook> {
         val rows = lyrics.distinct().sorted()
-        val result = mutableMapOf<Int, Float>()
-
-        // The two preceding *unfocused lyric rows* are blurred, even when a
-        // focused row is interleaved. A dot or a credit never consumes a slot.
-        rows.asReversed().asSequence().filter { it < reference && it !in focused }
-            .take(2).forEach { result[it] = 5f }
-
-        val after = if (dots != null && dots >= reference) dots else reference
-        var count = 0
-        val lastVisible = visible.filter { it > after }.maxOrNull()
-        val tolerance = rows.firstOrNull { lastVisible != null && it > lastVisible && it !in focused }
-        for (pos in rows) {
-            if (pos <= after || pos in focused) continue
-            count++
-            val radius = when (count) {
-                1 -> 5f
-                2 -> 10f
-                else -> 12f
+        if (rows.isEmpty()) return emptyMap()
+        val sharp = rows.filter { it in focused || it == reference }
+        val anchorIndices = (if (sharp.isEmpty()) listOf(rows.first()) else sharp).map { rows.indexOf(it) }
+        val result = mutableMapOf<Int, LyricsLineLook>()
+        rows.forEachIndexed { index, position ->
+            if (index in anchorIndices) {
+                result[position] = LyricsLineLook(0f)
+                return@forEachIndexed
             }
-            // At most one attached row past the viewport gets the 12px blur.
-            if (pos in visible || pos == tolerance) {
-                result[pos] = radius
-            }
+            val distance = anchorIndices.minOf { abs(index - it) }
+            result[position] = LyricsLineLook(min(BLUR_MULTIPLIER * distance, MAX_BLUR))
         }
-        if (blurPreviousReference && reference in rows && reference !in focused) {
-            result[reference] = 5f
-        }
-        // A tapped reference stays sharp even before the player focuses it.
-        if (!blurPreviousReference) result.remove(reference)
-        focused.forEach { result.remove(it) }
         return result
     }
 }
