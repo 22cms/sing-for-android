@@ -12,10 +12,10 @@ internal data class LyricsLineLook(val blur: Float)
  * instrumental dots never add a step.
  */
 internal object LyricsBlurCascade {
-    /** Blur a line gains per row of distance, in units of the reference 56 px lyric size. */
-    const val BLUR_MULTIPLIER = 1.25f
+    /** Blur a line gains per row of distance, doubled from the reference 1.25 px. */
+    const val BLUR_MULTIPLIER = 2.5f
 
-    /** The reference cap: 5 rows of distance plus a hair (6.83125 px). */
+    /** The reference cap: 5 rows of distance plus a hair (13.6625 px at doubled strength). */
     const val MAX_BLUR = BLUR_MULTIPLIER * 5f + BLUR_MULTIPLIER * 0.465f
 
     /** The reference sizes its blur in CSS px next to a 56 px lyric line. */
@@ -26,19 +26,27 @@ internal object LyricsBlurCascade {
 
     /**
      * The blur radius of every lyric row. The rows being sung and the tapped row stay sharp.
+     * [reference] is null when no row is tapped or has been focused yet; then every row is
+     * inactive and blurred, including the first lyric line.
      */
-    fun looks(lyrics: List<Int>, focused: Set<Int>, reference: Int): Map<Int, LyricsLineLook> {
+    fun looks(lyrics: List<Int>, focused: Set<Int>, reference: Int?): Map<Int, LyricsLineLook> {
         val rows = lyrics.distinct().sorted()
         if (rows.isEmpty()) return emptyMap()
-        val sharp = rows.filter { it in focused || it == reference }
-        val anchorIndices = (if (sharp.isEmpty()) listOf(rows.first()) else sharp).map { rows.indexOf(it) }
+        val sharp = rows.filter { it in focused || (reference != null && it == reference) }
+        val anchorIndices = sharp.map { rows.indexOf(it) }
         val result = mutableMapOf<Int, LyricsLineLook>()
         rows.forEachIndexed { index, position ->
             if (index in anchorIndices) {
                 result[position] = LyricsLineLook(0f)
                 return@forEachIndexed
             }
-            val distance = anchorIndices.minOf { abs(index - it) }
+            // Without an active reference, use a virtual anchor before the first line so
+            // the opening lyric is still blurred until it actually becomes active.
+            val distance = if (anchorIndices.isEmpty()) {
+                index + 1
+            } else {
+                anchorIndices.minOf { abs(index - it) }
+            }
             result[position] = LyricsLineLook(min(BLUR_MULTIPLIER * distance, MAX_BLUR))
         }
         return result

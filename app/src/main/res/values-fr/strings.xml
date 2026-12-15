@@ -185,19 +185,6 @@
     <string name="btn_cancel">Annuler</string>
     <string name="btn_save">Enregistrer</string>
 
-    <!-- Debug Flags Screen -->
-    <string name="title_flags">Drapeaux de débogage</string>
-    <string name="flag_section">Drapeaux</string>
-    <string name="flag_force_no_qnn_soc_title">Forcer l\'état non-Snapdragon/HTP</string>
-    <string name="flag_force_no_qnn_soc_desc">Force la détection matérielle à ne pas reconnaître le SoC comme un Snapdragon compatible Hexagon HTP.</string>
-    <string name="flag_force_unknown_qcom_soc_title">Forcer l\'état de SoC Qualcomm inconnu</string>
-    <string name="flag_force_unknown_qcom_soc_desc">Force la détection matérielle à ne pas reconnaître le SoC comme un modèle Snapdragon connu (et privilégie QDQ16, sauf si « Forcer HTP FP16 pris en charge » est aussi activé).</string>
-    <string name="flag_force_htp_fp16_supported_title">Forcer HTP FP16 pris en charge</string>
-    <string name="flag_force_htp_fp16_supported_desc">Force la détection matérielle à considérer Hexagon HTP FP16 comme pris en charge, en contournant la détection inconnu/QDQ16 uniquement.</string>
-    <string name="flag_debug_model_fetching_title">Rediriger la récupération des modèles et mises à jour vers localhost</string>
-    <string name="flag_debug_model_fetching_desc">Dirige les requêtes de models.json, latest.json et des poids vers http://localhost:18200.</string>
-    <string name="flag_pitch_single_row_title">Contrôles de hauteur sur une ligne</string>
-    <string name="flag_pitch_single_row_desc">Étend les contrôles de changement de hauteur du lecteur sur une seule ligne horizontale au lieu d\'une grille 2×2.</string>
 
     <!-- Lyrics source card -->
     <string name="lyrics_source_row">Paroles de : %1$s</string>

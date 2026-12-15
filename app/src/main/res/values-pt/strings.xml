@@ -185,19 +185,6 @@
     <string name="btn_cancel">Cancelar</string>
     <string name="btn_save">Guardar</string>
 
-    <!-- Debug Flags Screen -->
-    <string name="title_flags">Sinalizadores de depuração</string>
-    <string name="flag_section">Sinalizadores</string>
-    <string name="flag_force_no_qnn_soc_title">Forçar estado sem Snapdragon/HTP</string>
-    <string name="flag_force_no_qnn_soc_desc">Força a detecção de hardware a não reconhecer o SoC como um Snapdragon com suporte a Hexagon HTP.</string>
-    <string name="flag_force_unknown_qcom_soc_title">Forçar estado de SoC Qualcomm desconhecido</string>
-    <string name="flag_force_unknown_qcom_soc_desc">Força a detecção de hardware a não reconhecer o SoC como um modelo Snapdragon conhecido (e prefere QDQ16, a menos que “Forçar HTP FP16 suportado” também esteja ativado).</string>
-    <string name="flag_force_htp_fp16_supported_title">Forçar HTP FP16 suportado</string>
-    <string name="flag_force_htp_fp16_supported_desc">Força a detecção de hardware a tratar o Hexagon HTP FP16 como suportado, substituindo a detecção de desconhecido/somente QDQ16.</string>
-    <string name="flag_debug_model_fetching_title">Redirecionar busca de modelos e atualizações para localhost</string>
-    <string name="flag_debug_model_fetching_desc">Direciona solicitações de models.json, latest.json e pesos para http://localhost:18200.</string>
-    <string name="flag_pitch_single_row_title">Controles de tom em uma linha</string>
-    <string name="flag_pitch_single_row_desc">Expande os controles de mudança de tom do player para uma única linha horizontal em vez de uma grade 2×2.</string>
 
     <!-- Lyrics source card -->
     <string name="lyrics_source_row">Letra de: %1$s</string>

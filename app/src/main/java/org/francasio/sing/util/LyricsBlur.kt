@@ -349,7 +349,7 @@ class LyricsBlurController(val ids: LyricsResourceIds) {
         }
         if (state.tapped != null && state.tapped in focusedLyrics) state.tapped = null
         if (focusedLyrics.isNotEmpty()) state.lastFocused = focusedLyrics.maxOrNull()
-        val reference = state.tapped ?: state.lastFocused ?: rows.minOrNull()!!
+        val reference = state.tapped ?: state.lastFocused
         val looks = LyricsBlurCascade.looks(rows, focusedLyrics, reference)
         val textSizePx = if (ids.lyricsLineTextSizeId != 0) {
             try { rv.resources.getDimension(ids.lyricsLineTextSizeId) }

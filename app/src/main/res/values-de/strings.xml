@@ -185,19 +185,6 @@
     <string name="btn_cancel">Abbrechen</string>
     <string name="btn_save">Speichern</string>
 
-    <!-- Debug Flags Screen -->
-    <string name="title_flags">Debug-Flags</string>
-    <string name="flag_section">Flags</string>
-    <string name="flag_force_no_qnn_soc_title">Zustand „kein Snapdragon/HTP“ erzwingen</string>
-    <string name="flag_force_no_qnn_soc_desc">Zwingt die Hardwarterkennung, den SoC nicht als Snapdragon mit Hexagon-HTP-Unterstützung zu erkennen.</string>
-    <string name="flag_force_unknown_qcom_soc_title">Zustand „unbekannter Qualcomm-SoC“ erzwingen</string>
-    <string name="flag_force_unknown_qcom_soc_desc">Zwingt die Hardwarterkennung, den SoC nicht als bekanntes Snapdragon-Modell zu erkennen (bevorzugt QDQ16, sofern nicht auch „HTP FP16 unterstützt erzwingen“ aktiv ist).</string>
-    <string name="flag_force_htp_fp16_supported_title">HTP FP16 unterstützt erzwingen</string>
-    <string name="flag_force_htp_fp16_supported_desc">Zwingt die Hardwarterkennung, Hexagon-HTP-FP16 als unterstützt zu behandeln, und überschreibt die Erkennung „unbekannt/nur QDQ16“.</string>
-    <string name="flag_debug_model_fetching_title">Modell- und Update-Abruf auf localhost umleiten</string>
-    <string name="flag_debug_model_fetching_desc">Leitet Anfragen für models.json, latest.json und Gewichte an http://localhost:18200 um.</string>
-    <string name="flag_pitch_single_row_title">Tonhöhenregler in einer Zeile</string>
-    <string name="flag_pitch_single_row_desc">Erweitert die Tonhöhenregler im Player zu einer einzigen horizontalen Zeile statt eines 2×2-Rasters.</string>
 
     <!-- Lyrics source card -->
     <string name="lyrics_source_row">Liedtext von: %1$s</string>

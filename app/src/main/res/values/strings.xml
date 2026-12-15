@@ -197,18 +197,18 @@
     <string name="btn_save">Save</string>
 
     <!-- Debug Flags Screen -->
-    <string name="title_flags">Debug flags</string>
-    <string name="flag_section">Flags</string>
-    <string name="flag_force_no_qnn_soc_title">Force non-Snapdragon/HTP state</string>
-    <string name="flag_force_no_qnn_soc_desc">Forces hardware detection to not recognize the SoC as a Snapdragon with Hexagon HTP support.</string>
-    <string name="flag_force_unknown_qcom_soc_title">Force unknown Qualcomm SoC state</string>
-    <string name="flag_force_unknown_qcom_soc_desc">Forces hardware detection to not recognize the SoC as a known Snapdragon model (and prefers QDQ16 unless Force HTP FP16 Supported is also enabled).</string>
-    <string name="flag_force_htp_fp16_supported_title">Force HTP FP16 supported</string>
-    <string name="flag_force_htp_fp16_supported_desc">Forces hardware detection to treat Hexagon HTP FP16 as supported, overriding unknown/QDQ16-only detection.</string>
-    <string name="flag_debug_model_fetching_title">Route model and update fetching to localhost</string>
-    <string name="flag_debug_model_fetching_desc">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>
-    <string name="flag_pitch_single_row_title">Single-row pitch controls</string>
-    <string name="flag_pitch_single_row_desc">Expands the in-player pitch shift controls into a single horizontal row instead of a 2x2 grid.</string>
+    <string name="title_flags" translatable="false">Debug flags</string>
+    <string name="flag_section" translatable="false">Flags</string>
+    <string name="flag_force_no_qnn_soc_title" translatable="false">Force non-Snapdragon/HTP state</string>
+    <string name="flag_force_no_qnn_soc_desc" translatable="false">Forces hardware detection to not recognize the SoC as a Snapdragon with Hexagon HTP support.</string>
+    <string name="flag_force_unknown_qcom_soc_title" translatable="false">Force unknown Qualcomm SoC state</string>
+    <string name="flag_force_unknown_qcom_soc_desc" translatable="false">Forces hardware detection to not recognize the SoC as a known Snapdragon model (and prefers QDQ16 unless Force HTP FP16 Supported is also enabled).</string>
+    <string name="flag_force_htp_fp16_supported_title" translatable="false">Force HTP FP16 supported</string>
+    <string name="flag_force_htp_fp16_supported_desc" translatable="false">Forces hardware detection to treat Hexagon HTP FP16 as supported, overriding unknown/QDQ16-only detection.</string>
+    <string name="flag_debug_model_fetching_title" translatable="false">Route model and update fetching to localhost</string>
+    <string name="flag_debug_model_fetching_desc" translatable="false">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>
+    <string name="flag_pitch_single_row_title" translatable="false">Single-row pitch controls</string>
+    <string name="flag_pitch_single_row_desc" translatable="false">Expands the in-player pitch shift controls into a single horizontal row instead of a 2x2 grid.</string>
     <!-- Lyrics source card -->
     <string name="lyrics_source_row">Lyrics from: %1$s</string>
     <string name="lyrics_source_title">Lyrics source</string>
