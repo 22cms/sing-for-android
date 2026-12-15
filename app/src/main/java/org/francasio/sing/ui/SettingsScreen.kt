@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -33,6 +34,7 @@ import org.francasio.sing.R
 import org.francasio.sing.ui.icons.SingIcons
 import org.francasio.sing.ui.components.CollapsingTopBarContentSpacer
 import org.francasio.sing.ui.components.GroupedSection
+import org.francasio.sing.ui.components.LocalSettingsHighlightKey
 import org.francasio.sing.ui.components.NavigationIcon
 import org.francasio.sing.ui.components.SettingActionRow
 import org.francasio.sing.ui.components.rememberCollapsingProgress
@@ -119,7 +121,7 @@ fun SettingsScreen(
                     }
                     item(key = "pipeline") {
                         SettingActionRow(
-                            icon = SingIcons.waveform,
+                            icon = SingIcons.waveformStopwatch,
                             title = stringResource(id = R.string.title_engine_details),
                             description = stringResource(id = R.string.desc_settings_pipeline),
                             trailingIcon = chevron,
@@ -166,6 +168,12 @@ fun SettingsCategoryScreen(
     blurUnfocusedLyrics: Boolean,
     centerGroupLyrics: Boolean,
     englishTranslationFallback: Boolean,
+    thirdPartyLyrics: Boolean,
+    spicyLyricsKey: String,
+    lyricsTranslation: Boolean,
+    geminiTranslation: Boolean,
+    geminiApiKey: String,
+    geminiModel: String,
     ecoMode: Boolean,
     mnnLowPrecision: Boolean,
     hardwareTarget: String,
@@ -189,13 +197,21 @@ fun SettingsCategoryScreen(
     onBlurUnfocusedLyricsChange: (Boolean) -> Unit,
     onCenterGroupLyricsChange: (Boolean) -> Unit,
     onEnglishTranslationFallbackChange: (Boolean) -> Unit,
+    onThirdPartyLyricsChange: (Boolean) -> Unit,
+    onSpicyLyricsKeyChange: (String) -> Unit,
+    onLyricsTranslationChange: (Boolean) -> Unit,
+    onGeminiTranslationChange: (Boolean) -> Unit,
+    onGeminiApiKeyChange: (String) -> Unit,
+    onGeminiModelChange: (String) -> Unit,
     onEcoModeChange: (Boolean) -> Unit,
     onMnnLowPrecisionChange: (Boolean) -> Unit,
     onHardwareTargetChange: (String) -> Unit,
     onThreadCountChange: (Int) -> Unit,
     onRunBenchmark: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Row to pulse, picked by the "Random tweak" shortcut on the home tab. */
+    highlightKey: String? = null
 ) {
     val title = stringResource(
         id = when (subPage) {
@@ -228,67 +244,80 @@ fun SettingsCategoryScreen(
             ) {
                 CollapsingTopBarContentSpacer(headerLayout)
 
-                when (subPage) {
-                    AppSubPage.SING_SETTINGS -> SingSettingsCard(
-                        preserveSide = preserveSide,
-                        canPreserveSide = canPreserveSide,
-                        twoWaySlider = twoWaySlider,
-                        allowZeroFloor = allowZeroFloor,
-                        smoothVocalRamp = smoothVocalRamp,
-                        forceSongEligibility = forceSongEligibility,
-                        onPreserveSideChange = onPreserveSideChange,
-                        onTwoWaySliderChange = onTwoWaySliderChange,
-                        onAllowZeroFloorChange = onAllowZeroFloorChange,
-                        onSmoothVocalRampChange = onSmoothVocalRampChange,
-                        onForceSongEligibilityChange = onForceSongEligibilityChange
-                    )
-                    AppSubPage.PITCH_SHIFTING -> PitchShiftingSettingsCard(
-                        enablePitchShifting = enablePitchShifting,
-                        preserveVocalFormants = preserveVocalFormants,
-                        useLatinNotation = useLatinNotation,
-                        pitchSingleRowMode = pitchSingleRowMode,
-                        canPreserveSide = canPreserveSide,
-                        onEnablePitchShiftingChange = onEnablePitchShiftingChange,
-                        onPreserveVocalFormantsChange = onPreserveVocalFormantsChange,
-                        onUseLatinNotationChange = onUseLatinNotationChange,
-                        onPitchSingleRowModeChange = onPitchSingleRowModeChange
-                    )
-                    AppSubPage.LYRICS -> LyricsSettingsCard(
-                        blurUnfocusedLyrics = blurUnfocusedLyrics,
-                        centerGroupLyrics = centerGroupLyrics,
-                        englishTranslationFallback = englishTranslationFallback,
-                        onBlurUnfocusedLyricsChange = onBlurUnfocusedLyricsChange,
-                        onCenterGroupLyricsChange = onCenterGroupLyricsChange,
-                        onEnglishTranslationFallbackChange = onEnglishTranslationFallbackChange,
-                        showHeader = false
-                    )
-                    AppSubPage.PERFORMANCE -> PerformanceSettingsCard(
-                        ecoMode = ecoMode,
-                        mnnLowPrecision = mnnLowPrecision,
-                        hardwareTarget = hardwareTarget,
-                        isOnnxModel = isOnnxModel,
-                        isViNNetModel = isViNNetModel,
-                        threadCount = threadCount,
-                        enablePitchShifting = enablePitchShifting,
-                        pitchShiftEcoMode = pitchShiftEcoMode,
-                        onEcoModeChange = onEcoModeChange,
-                        onMnnLowPrecisionChange = onMnnLowPrecisionChange,
-                        onHardwareTargetChange = onHardwareTargetChange,
-                        onThreadCountChange = onThreadCountChange,
-                        onPitchShiftEcoModeChange = onPitchShiftEcoModeChange
-                    )
-                    else -> PipelineDetailsCard(
-                        benchmarkState = benchmarkState,
-                        isBenchmarkEnabled = isBenchmarkEnabled,
-                        isOnnxModel = isOnnxModel,
-                        currentModel = currentModel,
-                        hardwareTarget = hardwareTarget,
-                        mnnLowPrecision = mnnLowPrecision,
-                        isViNNetModel = isViNNetModel,
-                        activeProvider = activeProvider,
-                        onRunBenchmark = onRunBenchmark,
-                        showHeader = false
-                    )
+                CompositionLocalProvider(LocalSettingsHighlightKey provides highlightKey) {
+                    when (subPage) {
+                        AppSubPage.SING_SETTINGS -> SingSettingsCard(
+                            preserveSide = preserveSide,
+                            canPreserveSide = canPreserveSide,
+                            twoWaySlider = twoWaySlider,
+                            allowZeroFloor = allowZeroFloor,
+                            smoothVocalRamp = smoothVocalRamp,
+                            forceSongEligibility = forceSongEligibility,
+                            onPreserveSideChange = onPreserveSideChange,
+                            onTwoWaySliderChange = onTwoWaySliderChange,
+                            onAllowZeroFloorChange = onAllowZeroFloorChange,
+                            onSmoothVocalRampChange = onSmoothVocalRampChange,
+                            onForceSongEligibilityChange = onForceSongEligibilityChange
+                        )
+                        AppSubPage.PITCH_SHIFTING -> PitchShiftingSettingsCard(
+                            enablePitchShifting = enablePitchShifting,
+                            preserveVocalFormants = preserveVocalFormants,
+                            useLatinNotation = useLatinNotation,
+                            pitchSingleRowMode = pitchSingleRowMode,
+                            canPreserveSide = canPreserveSide,
+                            onEnablePitchShiftingChange = onEnablePitchShiftingChange,
+                            onPreserveVocalFormantsChange = onPreserveVocalFormantsChange,
+                            onUseLatinNotationChange = onUseLatinNotationChange,
+                            onPitchSingleRowModeChange = onPitchSingleRowModeChange
+                        )
+                        AppSubPage.LYRICS -> LyricsSettingsCard(
+                            blurUnfocusedLyrics = blurUnfocusedLyrics,
+                            centerGroupLyrics = centerGroupLyrics,
+                            englishTranslationFallback = englishTranslationFallback,
+                            thirdPartyLyrics = thirdPartyLyrics,
+                            spicyLyricsKey = spicyLyricsKey,
+                            lyricsTranslation = lyricsTranslation,
+                            geminiTranslation = geminiTranslation,
+                            geminiApiKey = geminiApiKey,
+                            geminiModel = geminiModel,
+                            onBlurUnfocusedLyricsChange = onBlurUnfocusedLyricsChange,
+                            onCenterGroupLyricsChange = onCenterGroupLyricsChange,
+                            onEnglishTranslationFallbackChange = onEnglishTranslationFallbackChange,
+                            onThirdPartyLyricsChange = onThirdPartyLyricsChange,
+                            onSpicyLyricsKeyChange = onSpicyLyricsKeyChange,
+                            onLyricsTranslationChange = onLyricsTranslationChange,
+                            onGeminiTranslationChange = onGeminiTranslationChange,
+                            onGeminiApiKeyChange = onGeminiApiKeyChange,
+                            onGeminiModelChange = onGeminiModelChange
+                        )
+                        AppSubPage.PERFORMANCE -> PerformanceSettingsCard(
+                            ecoMode = ecoMode,
+                            mnnLowPrecision = mnnLowPrecision,
+                            hardwareTarget = hardwareTarget,
+                            isOnnxModel = isOnnxModel,
+                            isViNNetModel = isViNNetModel,
+                            threadCount = threadCount,
+                            enablePitchShifting = enablePitchShifting,
+                            pitchShiftEcoMode = pitchShiftEcoMode,
+                            onEcoModeChange = onEcoModeChange,
+                            onMnnLowPrecisionChange = onMnnLowPrecisionChange,
+                            onHardwareTargetChange = onHardwareTargetChange,
+                            onThreadCountChange = onThreadCountChange,
+                            onPitchShiftEcoModeChange = onPitchShiftEcoModeChange
+                        )
+                        else -> PipelineDetailsCard(
+                            benchmarkState = benchmarkState,
+                            isBenchmarkEnabled = isBenchmarkEnabled,
+                            isOnnxModel = isOnnxModel,
+                            currentModel = currentModel,
+                            hardwareTarget = hardwareTarget,
+                            mnnLowPrecision = mnnLowPrecision,
+                            isViNNetModel = isViNNetModel,
+                            activeProvider = activeProvider,
+                            onRunBenchmark = onRunBenchmark,
+                            showHeader = false
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
