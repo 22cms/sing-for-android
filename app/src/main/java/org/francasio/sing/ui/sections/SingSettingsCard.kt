@@ -32,7 +32,7 @@ fun SingSettingsCard(
         key = "backing_vocals",
         modifier = modifier
     ) {
-        item {
+        item(key = "preserve_side") {
             SettingSwitchRow(
                 icon = SingIcons.preserveSides,
                 title = stringResource(id = R.string.setting_preserve_side_title),
@@ -85,7 +85,7 @@ fun SingSettingsCard(
         title = stringResource(id = R.string.title_advanced),
         key = "advanced"
     ) {
-        item {
+        item(key = "force_song") {
             SettingSwitchRow(
                 icon = SingIcons.quarternotes,
                 title = stringResource(id = R.string.setting_force_song_eligibility_title),
