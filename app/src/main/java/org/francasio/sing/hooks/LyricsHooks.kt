@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.TextView
 import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.provider.SingSettings
@@ -29,6 +30,12 @@ class LyricsHooks(
     private val installVocalControlHooks: (Class<*>, ClassLoader) -> Unit,
     private val onSingModeChanged: (Boolean) -> Unit,
     private val losslessBadgeSuppressed: () -> Boolean,
+    /** True when the words on screen can be translated into the system language. */
+    private val canOfferTranslation: () -> Boolean,
+    /** Uploader and maker of the Spicy Lyrics sync on screen, for its lyrics footer. */
+    private val currentSpicyCredit: () -> org.francasio.sing.lyrics.SpicyCredit?,
+    /** Starts the translation of the words on screen. */
+    private val onGenerateTranslation: () -> Unit,
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
@@ -49,7 +56,13 @@ class LyricsHooks(
 
     private val audioProcessor: SingAudioProcessor? get() = audioProcessorProvider()
     private val pitchController by lazy {
-        LyricsPitchController(mainHandler, audioProcessorProvider, logInfo)
+        LyricsPitchController(
+            mainHandler = mainHandler,
+            audioProcessorProvider = audioProcessorProvider,
+            logInfo = logInfo,
+            canOfferTranslation = canOfferTranslation,
+            onGenerateTranslation = onGenerateTranslation
+        )
     }
     private val translationFallback by lazy {
         LyricsTranslationFallback(mainHandler, registerHook, logInfo, logError)
@@ -92,6 +105,44 @@ class LyricsHooks(
     /** Seek/skip happened: re-assert the pitch badge after the host repaints the player UI. */
     fun onPlaybackSeekOrSkip() {
         pitchController.onPlaybackSeekOrSkip()
+    }
+
+    /** Re-checks the in-player translate button after a translation attempt finished. */
+    fun refreshTranslationButton() {
+        pitchController.refreshTranslateButton()
+    }
+
+    /**
+     * Rebuilds the lyrics page from [songInfo], a parsed SongInfo pointer.
+     *
+     * The methods called here are the same `void(SongInfoPtr)` refreshes the pitch UI hooks:
+     * they repaint the current song's lyrics. Apple Music never parses lyrics of a track it
+     * marks as without lyrics, so the saved third-party TTML is parsed by the caller and
+     * pushed through this refresh instead.
+     */
+    fun refreshLyricsPage(songInfo: Any): Boolean {
+        val fragment = currentLyricsFragment?.get() ?: return false
+        var refreshed = false
+        var cls: Class<*>? = fragment.javaClass
+        while (cls != null && cls != Any::class.java) {
+            for (method in cls.declaredMethods) {
+                if (method.returnType != Void.TYPE || method.parameterTypes.size != 1) continue
+                if (method.parameterTypes[0] != songInfo.javaClass) continue
+                if (java.lang.reflect.Modifier.isAbstract(method.modifiers)) continue
+                try {
+                    method.isAccessible = true
+                    method.invoke(fragment, songInfo)
+                    refreshed = true
+                } catch (t: Throwable) {
+                    logInfo("Lyrics page refresh ${method.name} failed: ${t.message}")
+                }
+            }
+            cls = cls.superclass
+        }
+        if (!refreshed) {
+            logInfo("Lyrics page refresh: no void(SongInfoPtr) method found on the lyrics fragment")
+        }
+        return refreshed
     }
 
     fun install(cl: ClassLoader) {
@@ -802,6 +853,18 @@ class LyricsHooks(
                         BlurRenderer.resetViewBlur(itemView)
                     }
                     lyricsRecyclerView?.get()?.let { scheduleBlurUpdate(it) }
+
+                    // Apple's "Written by:" footer row carries the Spicy Lyrics credit below it.
+                    LyricsRowClassifier.resolveKaraokeResourceIds(lyricsIds, itemView.resources)
+                    val writersLineId = lyricsIds.writersCreditsLineId
+                    val writersLine = if (writersLineId != 0) {
+                        itemView.findViewById<TextView>(writersLineId)
+                    } else {
+                        null
+                    }
+                    if (writersLine != null) {
+                        SpicyLyricsFooter.apply(writersLine, currentSpicyCredit())
+                    }
 
                     // --- Group lyrics centering (word-by-word only) ---
                     if (org.francasio.sing.provider.SingSettings.centerGroupLyrics && itemView is ViewGroup) {
