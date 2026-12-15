@@ -72,50 +72,7 @@ object LyricsTranslator {
         "HARM_CATEGORY_DANGEROUS_CONTENT"
     )
 
-    private val paragraph = Regex("""<p\b[^>]*>[\s\S]*?</p>""")
-    private val openTag = Regex("""<p\b[^>]*>""")
-    private val ttOpenTag = Regex("""<tt\b[^>]*>""")
-    private val keyAttribute = Regex("""\bitunes:key\s*=\s*"([^"]*)"""")
-    private val anyTag = Regex("""<[^>]+>""")
     private val whitespace = Regex("""\s+""")
-    private val roleAttribute = Regex("""\bttm:role\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
-    private val itunesMetadataOpen = Regex("""<iTunesMetadata\b[^>]*>""", RegexOption.IGNORE_CASE)
-
-    private const val CLOSE_PARAGRAPH = "</p>"
-
-    private val translationsBlock = Regex(
-        """<translations\b[^>]*>[\s\S]*?</translations>""",
-        RegexOption.IGNORE_CASE
-    )
-    private val translationBlock = Regex(
-        """<translation\b[^>]*>[\s\S]*?</translation>""",
-        RegexOption.IGNORE_CASE
-    )
-    private val translationLanguage = Regex(
-        """<translation\b[^>]*\bxml:lang\s*=\s*"([^"]*)"[^>]*>""",
-        RegexOption.IGNORE_CASE
-    )
-    private val translationText = Regex(
-        """<text\b[^>]*>([\s\S]*?)</text>""",
-        RegexOption.IGNORE_CASE
-    )
-    private val inlineTranslationSpan = Regex(
-        """<span\b[^>]*\bttm:role\s*=\s*"x-translation"[^>]*>[\s\S]*?</span>""",
-        RegexOption.IGNORE_CASE
-    )
-    private val xmlLanguageAttribute = Regex(
-        """\bxml:lang\s*=\s*"([^"]*)"""",
-        RegexOption.IGNORE_CASE
-    )
-    private val timingAttribute = Regex(
-        """\bitunes:timing\s*=\s*"([^"]*)"""",
-        RegexOption.IGNORE_CASE
-    )
-    private val paragraphBegin = Regex("""<p\b[^>]*\bbegin\s*=""", RegexOption.IGNORE_CASE)
-    private val ttLanguage = Regex(
-        """<tt\b[^>]*\bxml:lang\s*=\s*"([^"]*)"""",
-        RegexOption.IGNORE_CASE
-    )
 
     /** Which service produced a translation. */
     enum class Provider { GEMINI, GOOGLE }
@@ -239,26 +196,43 @@ object LyricsTranslator {
      * Romanization is not a translation: the `transliterations` block of the iTunes metadata
      * and the inline `x-roman` spans stay, because Apple shows them next to the words.
      */
-    internal fun stripTranslations(ttml: String): String =
-        removeRoleSpans(ttml.replace(translationsBlock, ""), "x-translation")
+    internal fun stripTranslations(ttml: String): String {
+        val withoutSidecar = removeElements(ttml) { tag ->
+            !tag.closing && tag.name.equals("translations", ignoreCase = true)
+        }
+        return removeRoleSpans(withoutSidecar, "x-translation")
+    }
 
     /** Plain text of the lead words of every paragraph of [ttml], in document order. */
     internal fun lineTexts(ttml: String): List<String> =
         paragraphs(ttml).map { it.text }.filter { it.isNotEmpty() }
 
     /** The `xml:lang` of the document, or null when it does not say one. */
-    internal fun lyricsLanguage(ttml: String): String? =
-        ttLanguage.find(ttml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+    internal fun lyricsLanguage(ttml: String): String? {
+        val tag = XmlScan.tags(ttml)
+            .firstOrNull { !it.closing && it.name.equals("tt", ignoreCase = true) }
+            ?: return null
+        return tag.attribute("xml:lang")?.value?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     /**
      * True when [ttml] has timed lines. Apple Music shows translations only on the timed page,
      * so the un-synced page must not get a translation button.
      */
     internal fun hasSync(ttml: String): Boolean {
-        val timing = timingAttribute.find(ttml)?.groupValues?.get(1)?.trim()?.lowercase()
-        if (timing == "none") return false
-        if (timing == "line" || timing == "word") return true
-        return paragraphBegin.containsMatchIn(ttml)
+        val tags = XmlScan.tags(ttml)
+        val tt = tags.firstOrNull { !it.closing && it.name.equals("tt", ignoreCase = true) }
+        if (tt != null) {
+            val timing = (tt.attribute("itunes:timing") ?: tt.attributeByLocalName("timing"))
+                ?.value?.trim()?.lowercase()
+            if (timing == "none") return false
+            if (timing == "line" || timing == "word") return true
+        }
+        return tags.any { tag ->
+            !tag.closing &&
+                tag.name.equals("p", ignoreCase = true) &&
+                tag.attribute("begin") != null
+        }
     }
 
     /**
@@ -269,23 +243,107 @@ object LyricsTranslator {
     internal fun hasTranslation(ttml: String, language: String): Boolean {
         val target = baseLanguage(language)
         if (target.isEmpty()) return false
-        for (block in translationBlock.findAll(ttml)) {
-            val tag = translationLanguage.find(block.value)?.groupValues?.get(1) ?: continue
-            if (baseLanguage(tag) != target) continue
-            if (translationText.findAll(block.value).any { it.groupValues[1].isNotBlank() }) {
-                return true
+        val tags = XmlScan.tags(ttml)
+        var index = 0
+        while (index < tags.size) {
+            val tag = tags[index]
+            if (!tag.closing && !tag.selfClosing &&
+                tag.name.equals("translation", ignoreCase = true)
+            ) {
+                val close = matchingClose(tags, index)
+                if (close > index) {
+                    val lang = tag.attribute("xml:lang")?.value
+                    if (lang != null && baseLanguage(lang) == target &&
+                        hasNonBlankTextChild(ttml, tags, index + 1, close)
+                    ) {
+                        return true
+                    }
+                    index = close + 1
+                    continue
+                }
             }
+            index++
         }
-        for (span in inlineTranslationSpan.findAll(ttml)) {
-            val openTag = span.value.substringBefore('>')
-            val tag = xmlLanguageAttribute.find(openTag)?.groupValues?.get(1)
-            if (tag != null && baseLanguage(tag) == target) {
-                val body = span.value.substringAfter('>', "").trimEnd()
-                    .removeSuffix("</span>").trim()
-                if (body.isNotEmpty()) return true
+        for (index in tags.indices) {
+            val tag = tags[index]
+            if (tag.closing || tag.selfClosing || !tag.name.equals("span", ignoreCase = true)) {
+                continue
+            }
+            val role = tag.attribute("ttm:role")?.value?.trim()
+            if (role == null || !role.equals("x-translation", ignoreCase = true)) continue
+            val lang = tag.attribute("xml:lang")?.value ?: continue
+            if (baseLanguage(lang) != target) continue
+            val close = matchingClose(tags, index)
+            if (close <= index) continue
+            if (contentText(ttml.substring(tag.end, tags[close].start)).isNotBlank()) return true
+        }
+        return false
+    }
+
+    private fun hasNonBlankTextChild(
+        xml: String,
+        tags: List<XmlTag>,
+        start: Int,
+        endExclusive: Int
+    ): Boolean {
+        var index = start
+        while (index < endExclusive) {
+            val tag = tags[index]
+            if (tag.closing || tag.selfClosing || !tag.name.equals("text", ignoreCase = true)) {
+                index++
+                continue
+            }
+            val close = matchingClose(tags, index, endExclusive)
+            if (close > index) {
+                if (contentText(xml.substring(tag.end, tags[close].start)).isNotBlank()) return true
+                index = close + 1
+            } else {
+                index++
             }
         }
         return false
+    }
+
+    private fun matchingClose(
+        tags: List<XmlTag>,
+        openIndex: Int,
+        endExclusive: Int = tags.size
+    ): Int {
+        val open = tags[openIndex]
+        var depth = 1
+        var index = openIndex + 1
+        while (index < endExclusive) {
+            val tag = tags[index]
+            if (tag.name.equals(open.name, ignoreCase = true)) {
+                if (tag.closing) {
+                    depth--
+                    if (depth == 0) return index
+                } else if (!tag.selfClosing) {
+                    depth++
+                }
+            }
+            index++
+        }
+        return -1
+    }
+
+    /** Text content of a fragment, with tags, comments and processing instructions dropped. */
+    private fun contentText(markup: String): String {
+        val out = StringBuilder(markup.length)
+        var cursor = 0
+        for (token in XmlScan.tokens(markup)) {
+            if (token.start > cursor) out.append(markup, cursor, token.start)
+            if (token.kind == XmlMarkupKind.CDATA) {
+                val contentStart = token.start + 9
+                val hasClose = token.end - token.start >= 12 &&
+                    markup.regionMatches(token.end - 3, "]]>", 0, 3)
+                val contentEnd = if (hasClose) token.end - 3 else token.end
+                if (contentEnd > contentStart) out.append(markup, contentStart, contentEnd)
+            }
+            cursor = token.end
+        }
+        if (cursor < markup.length) out.append(markup, cursor, markup.length)
+        return decode(out.toString())
     }
 
     private fun baseLanguage(language: String): String =
@@ -342,30 +400,61 @@ object LyricsTranslator {
             "</iTunesMetadata>"
 
         // Romanization and other metadata share the iTunes block: keep the block, add to it.
-        val existing = itunesMetadataOpen.find(builder)
+        val document = builder.toString()
+        val tags = XmlScan.tags(document)
+        val existing = tags.firstOrNull {
+            !it.closing && it.name.equals("iTunesMetadata", ignoreCase = true)
+        }
         if (existing != null) {
-            if (existing.value.endsWith("/>")) {
-                builder.replace(existing.range.first, existing.range.last + 1, sidecar)
+            return if (existing.selfClosing) {
+                document.substring(0, existing.start) + sidecar + document.substring(existing.end)
             } else {
-                builder.insert(existing.range.last + 1, block)
+                document.substring(0, existing.end) + block + document.substring(existing.end)
             }
-            return builder.toString()
         }
 
         // Apple keeps the sidecar in the head metadata; add it where Apple puts it.
-        val metadataEnd = builder.indexOf("</metadata>", ignoreCase = true)
-        if (metadataEnd >= 0) {
-            builder.insert(metadataEnd, sidecar)
-            return builder.toString()
+        val metadataSelfClosing = tags.firstOrNull {
+            it.selfClosing && !it.closing && it.name.equals("metadata", ignoreCase = true)
         }
-        val headEnd = builder.indexOf("</head>", ignoreCase = true)
-        if (headEnd >= 0) {
-            builder.insert(headEnd, "<metadata>" + sidecar + "</metadata>")
-            return builder.toString()
+        if (metadataSelfClosing != null) {
+            return document.substring(0, metadataSelfClosing.start) +
+                "<metadata>" + sidecar + "</metadata>" +
+                document.substring(metadataSelfClosing.end)
         }
-        val root = ttOpenTag.find(builder) ?: return null
-        builder.insert(root.range.last + 1, "<head><metadata>" + sidecar + "</metadata></head>")
-        return builder.toString()
+        val metadataClose = tags.firstOrNull {
+            it.closing && it.name.equals("metadata", ignoreCase = true)
+        }
+        if (metadataClose != null) {
+            return document.substring(0, metadataClose.start) + sidecar +
+                document.substring(metadataClose.start)
+        }
+        val headSelfClosing = tags.firstOrNull {
+            it.selfClosing && !it.closing && it.name.equals("head", ignoreCase = true)
+        }
+        if (headSelfClosing != null) {
+            return document.substring(0, headSelfClosing.start) +
+                "<head><metadata>" + sidecar + "</metadata></head>" +
+                document.substring(headSelfClosing.end)
+        }
+        val headClose = tags.firstOrNull {
+            it.closing && it.name.equals("head", ignoreCase = true)
+        }
+        if (headClose != null) {
+            return document.substring(0, headClose.start) +
+                "<metadata>" + sidecar + "</metadata>" + document.substring(headClose.start)
+        }
+        val root = tags.firstOrNull {
+            !it.closing && it.name.equals("tt", ignoreCase = true)
+        } ?: return null
+        val head = "<head><metadata>" + sidecar + "</metadata></head>"
+        return if (root.selfClosing) {
+            val open = document.substring(root.start, root.end).removeSuffix("/>") + ">"
+            document.substring(0, root.start) + open + head + "</tt>" +
+                document.substring(root.end)
+        } else {
+            document.substring(0, root.end) + head + document.substring(root.end)
+        }
     }
 
     /** The `text` content of one translated line: the lead words, then the backing vocals. */
@@ -382,23 +471,21 @@ object LyricsTranslator {
         }
     }
 
+    private data class ParagraphRange(val open: XmlTag, val close: XmlTag)
+
     /** Every paragraph with its opening tag, its lead words, its backing vocals and its key. */
     private fun paragraphs(ttml: String): List<Paragraph> {
-        val matches = paragraph.findAll(ttml).toList()
+        val tags = XmlScan.tags(ttml)
+        val matches = paragraphRanges(tags)
         val usedKeys = HashSet<String>()
         for (match in matches) {
-            val open = openTag.find(match.value)?.value ?: continue
-            val key = keyAttribute.find(open)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            val key = match.open.attribute("itunes:key")?.value?.takeIf { it.isNotBlank() }
             if (key != null) usedKeys.add(key)
         }
         val found = ArrayList<Paragraph>(matches.size)
         var nextKey = 1
         for (match in matches) {
-            val block = match.value
-            val open = openTag.find(block) ?: continue
-            val inner = block.substring(open.value.length, block.length - CLOSE_PARAGRAPH.length)
-            val existing = keyAttribute.find(open.value)?.groupValues?.get(1)
-                ?.takeIf { it.isNotBlank() }
+            val existing = match.open.attribute("itunes:key")?.value?.takeIf { it.isNotBlank() }
             val key = existing ?: run {
                 while ("L$nextKey" in usedKeys) nextKey++
                 val generated = "L$nextKey"
@@ -406,17 +493,55 @@ object LyricsTranslator {
                 nextKey++
                 generated
             }
+            val inner = ttml.substring(match.open.end, match.close.start)
             val words = lineWords(inner)
             found.add(
                 Paragraph(
-                    match.range.first,
-                    open.value,
+                    match.open.start,
+                    ttml.substring(match.open.start, match.open.end),
                     words.text,
                     words.backing,
                     words.backingFirst,
                     key
                 )
             )
+        }
+        return found
+    }
+
+    private fun paragraphRanges(tags: List<XmlTag>): List<ParagraphRange> {
+        val found = ArrayList<ParagraphRange>()
+        var index = 0
+        while (index < tags.size) {
+            val open = tags[index]
+            if (open.closing || open.selfClosing || !open.name.equals("p", ignoreCase = true)) {
+                index++
+                continue
+            }
+            var depth = 1
+            var closeIndex = -1
+            var cursor = index + 1
+            while (cursor < tags.size) {
+                val candidate = tags[cursor]
+                if (candidate.name.equals("p", ignoreCase = true)) {
+                    if (candidate.closing) {
+                        depth--
+                        if (depth == 0) {
+                            closeIndex = cursor
+                            break
+                        }
+                    } else if (!candidate.selfClosing) {
+                        depth++
+                    }
+                }
+                cursor++
+            }
+            if (closeIndex < 0) {
+                index++
+                continue
+            }
+            found.add(ParagraphRange(open, tags[closeIndex]))
+            index = closeIndex + 1
         }
         return found
     }
@@ -471,73 +596,120 @@ object LyricsTranslator {
         )
     }
 
+    private data class OpenSpan(val name: String, val role: String?)
+
+    private fun roleOf(tag: XmlTag): String? =
+        tag.attribute("ttm:role")?.value?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+
     /**
      * Every piece of text of a line, with the part of the line it belongs to. Tags are dropped;
      * the role of the span that holds a piece tells where the piece belongs.
      */
     private fun parts(markup: String): List<Pair<Part, String>> {
         val pieces = ArrayList<Pair<Part, String>>()
-        val roles = ArrayList<String?>()
+        val open = ArrayList<OpenSpan>()
         var position = 0
-        for (match in anyTag.findAll(markup)) {
-            if (match.range.first > position) {
-                pieces.add(partOf(roles) to markup.substring(position, match.range.first))
-            }
-            val tag = match.value
-            if (tag.startsWith("</")) {
-                if (roles.isNotEmpty()) roles.removeAt(roles.lastIndex)
-            } else if (tag.startsWith("<?") || tag.startsWith("<!")) {
-                // Processing instructions, comments and doctypes do not open spans.
-            } else if (!tag.endsWith("/>")) {
-                roles.add(roleAttribute.find(tag)?.groupValues?.get(1)?.lowercase())
-            }
-            position = match.range.last + 1
+
+        fun addText(from: Int, to: Int) {
+            if (to > from) pieces.add(partOf(open) to markup.substring(from, to))
         }
-        if (position < markup.length) pieces.add(partOf(roles) to markup.substring(position))
+
+        for (token in XmlScan.tokens(markup)) {
+            addText(position, token.start)
+            when (token.kind) {
+                XmlMarkupKind.CDATA -> {
+                    val contentStart = token.start + 9
+                    val hasClose = token.end - token.start >= 12 &&
+                        markup.regionMatches(token.end - 3, "]]>", 0, 3)
+                    val contentEnd = if (hasClose) token.end - 3 else token.end
+                    if (contentEnd > contentStart) {
+                        pieces.add(partOf(open) to markup.substring(contentStart, contentEnd))
+                    }
+                }
+                XmlMarkupKind.TAG -> {
+                    val tag = token.tag
+                    if (tag != null) {
+                        if (tag.closing) {
+                            val match = open.indexOfLast {
+                                it.name.equals(tag.name, ignoreCase = true)
+                            }
+                            if (match >= 0) {
+                                while (open.size > match) open.removeAt(open.lastIndex)
+                            }
+                        } else if (!tag.selfClosing) {
+                            open.add(OpenSpan(tag.name, roleOf(tag)))
+                        }
+                    }
+                }
+                else -> {
+                    // Comments, processing instructions and declarations do not open spans.
+                }
+            }
+            position = token.end
+        }
+        addText(position, markup.length)
         return pieces
     }
 
     /** The part of the line a piece of text belongs to, from the open spans around it. */
-    private fun partOf(roles: List<String?>): Part = when {
-        roles.any { it == "x-translation" || it == "x-roman" } -> Part.AUXILIARY
-        roles.any { it == "x-bg" } -> Part.BACKING
+    private fun partOf(open: List<OpenSpan>): Part = when {
+        open.any { it.role == "x-translation" || it.role == "x-roman" } -> Part.AUXILIARY
+        open.any { it.role == "x-bg" } -> Part.BACKING
         else -> Part.LEAD
     }
 
-    /** The document without the spans of [role], nested spans included. */
-    private fun removeRoleSpans(ttml: String, role: String): String {
-        val kept = StringBuilder(ttml.length)
-        val stack = ArrayList<Boolean>()
+    private data class OpenElement(val name: String, val removed: Boolean)
+
+    /** Removes matching elements, including nested matching elements and self-closing ones. */
+    private fun removeElements(xml: String, shouldRemove: (XmlTag) -> Boolean): String {
+        val kept = StringBuilder(xml.length)
+        val stack = ArrayList<OpenElement>()
         var cutStart = -1
         var cutDepth = 0
         var position = 0
-        for (match in anyTag.findAll(ttml)) {
-            val tag = match.value
-            if (tag.startsWith("<?") || tag.startsWith("<!")) {
-                continue
-            }
-            if (tag.startsWith("</")) {
-                val wasRole = if (stack.isEmpty()) false else stack.removeAt(stack.lastIndex)
-                if (wasRole) {
-                    cutDepth--
-                    if (cutDepth == 0) {
-                        kept.append(ttml, position, cutStart)
-                        position = match.range.last + 1
+        for (token in XmlScan.tokens(xml)) {
+            val tag = token.tag ?: continue
+            if (tag.closing) {
+                val match = stack.indexOfLast { it.name.equals(tag.name, ignoreCase = true) }
+                if (match < 0) continue
+                val wasCutting = cutDepth > 0
+                for (slot in stack.lastIndex downTo match) {
+                    val element = stack.removeAt(slot)
+                    if (element.removed) cutDepth--
+                }
+                if (wasCutting && cutDepth == 0 && cutStart >= 0) {
+                    kept.append(xml, position, cutStart)
+                    position = tag.end
+                }
+            } else {
+                val remove = shouldRemove(tag)
+                if (tag.selfClosing) {
+                    if (remove && cutDepth == 0) {
+                        kept.append(xml, position, tag.start)
+                        position = tag.end
                     }
+                } else {
+                    if (remove) {
+                        if (cutDepth == 0) cutStart = tag.start
+                        cutDepth++
+                    }
+                    stack.add(OpenElement(tag.name, remove))
                 }
-            } else if (!tag.endsWith("/>")) {
-                val isRole = roleAttribute.find(tag)?.groupValues?.get(1)
-                    ?.equals(role, ignoreCase = true) == true
-                if (isRole) {
-                    if (cutDepth == 0) cutStart = match.range.first
-                    cutDepth++
-                }
-                stack.add(isRole)
             }
         }
-        kept.append(ttml, position, ttml.length)
+        if (cutDepth > 0 && cutStart >= 0) {
+            kept.append(xml, position, cutStart)
+            return kept.toString()
+        }
+        kept.append(xml, position, xml.length)
         return kept.toString()
     }
+
+    /** The document without the spans of [role], nested spans included. */
+    private fun removeRoleSpans(ttml: String, role: String): String =
+        removeElements(ttml) { tag ->
+            !tag.closing && roleOf(tag)?.equals(role, ignoreCase = true) == true
+        }
 
     /** Backing vocals are bracketed by convention; the brackets are added back on the way out. */
     private fun unbracket(text: String): String =
@@ -549,14 +721,21 @@ object LyricsTranslator {
 
     /** The opening tag with the key of the line, added when the file has none. */
     private fun withKey(openTagText: String, key: String): String {
-        val match = keyAttribute.find(openTagText)
-        if (match != null) {
-            if (match.groupValues[1].isNotBlank()) return openTagText
-            return openTagText.substring(0, match.range.first) +
+        val tag = XmlScan.tags(openTagText).firstOrNull()
+            ?: return openTagText.dropLast(1) + " itunes:key=\"" + escape(key) + "\">"
+        val existing = tag.attribute("itunes:key")
+        if (existing != null) {
+            if (existing.value.isNotBlank()) return openTagText
+            return openTagText.substring(0, existing.start) +
                 "itunes:key=\"" + escape(key) + "\"" +
-                openTagText.substring(match.range.last + 1)
+                openTagText.substring(existing.end)
         }
-        return openTagText.dropLast(1) + " itunes:key=\"" + escape(key) + "\">"
+        val closingStart = if (tag.selfClosing) tag.end - 2 else tag.end - 1
+        if (closingStart < 0) return openTagText
+        val before = openTagText.substring(0, closingStart)
+        val separator = if (before.isNotEmpty() && before.last().isWhitespace()) "" else " "
+        return before + separator + "itunes:key=\"" + escape(key) + "\"" +
+            openTagText.substring(closingStart)
     }
 
     private fun decode(value: String): String = XmlText.decode(value)

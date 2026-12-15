@@ -249,9 +249,11 @@ internal class SquircleButtonDrawable(
  * Reads a module vector drawable as flat paths, in the 96px space of the vectors, so it can be
  * drawn inside a squircle at any size.
  */
-internal fun parseVectorGlyphs(context: Context, resId: Int): List<GlyphPathSpec> {
+internal fun parseVectorGlyphs(context: Context, name: String): List<GlyphPathSpec> {
     val result = mutableListOf<GlyphPathSpec>()
     val res = ModuleResources.get(context) ?: return emptyList()
+    val resId = ModuleResources.getIdentifier(res, name, "drawable")
+    if (resId == 0) return emptyList()
     val parser = res.getXml(resId)
     fun attr(name: String): String? {
         for (i in 0 until parser.attributeCount) {

@@ -1,10 +1,6 @@
 package org.francasio.sing.ui
 
 import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.res.AssetManager
-import android.content.res.Resources
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.Composable
@@ -20,7 +16,8 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import java.io.File
+import org.francasio.sing.util.ModuleResourceContext
+import org.francasio.sing.util.ModuleResources
 import java.lang.ref.WeakReference
 
 /**
@@ -49,7 +46,11 @@ class HostComposeHost(
             logError("Host window has no decor view; card not shown", null)
             return false
         }
-        val moduleResources = loadModuleResources(activity) ?: return false
+        val preferredPath = runCatching { moduleApkPath() }.getOrNull()
+        val moduleResources = ModuleResources.get(activity, preferredPath) ?: run {
+            logError("Module resources not found; card not shown", null)
+            return false
+        }
         val moduleContext = ModuleResourceContext(activity, moduleResources)
 
         return try {
@@ -106,78 +107,24 @@ class HostComposeHost(
         view.setViewTreeSavedStateRegistryOwner(fresh)
     }
 
-    private fun loadModuleResources(context: Context): Resources? {
-        val marker = "title_model_selection"
+}
 
-        try {
-            val resources = context
-                .createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
-                .resources
-            if (hasModuleStrings(resources, marker)) return resources
-        } catch (t: Throwable) {
-            logError("Could not create module package context: ${t.message}", t)
-        }
+/** Owner for hosts that expose no live lifecycle owner on the decor view. */
+internal class HostLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
+    private val registry = LifecycleRegistry(this)
+    private val controller = SavedStateRegistryController.create(this)
+    override val lifecycle: Lifecycle get() = registry
+    override val savedStateRegistry: SavedStateRegistry get() = controller.savedStateRegistry
 
-        val candidates = buildList {
-            moduleApkPath()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            runCatching {
-                context.packageManager.getApplicationInfo(MODULE_PACKAGE, 0).sourceDir
-            }.getOrNull()?.let { if (it !in this) add(it) }
-        }
-
-        for (path in candidates) {
-            if (!File(path).exists()) continue
-            try {
-                val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
-                val cookie = assets.javaClass
-                    .getMethod("addAssetPath", String::class.java)
-                    .invoke(assets, path) as? Int ?: 0
-                if (cookie == 0) continue
-                val base = context.resources
-                val resources = Resources(assets, base.displayMetrics, base.configuration)
-                if (hasModuleStrings(resources, marker)) return resources
-            } catch (t: Throwable) {
-                logError("Could not load module resources from APK: ${t.message}", t)
-            }
-        }
-
-        logError("Module resources not found; card not shown", null)
-        return null
+    init {
+        controller.performAttach()
+        controller.performRestore(null)
+        registry.currentState = Lifecycle.State.RESUMED
     }
 
-    private fun hasModuleStrings(resources: Resources, marker: String): Boolean =
-        runCatching {
-            resources.getIdentifier(marker, "string", MODULE_PACKAGE) != 0
-        }.getOrDefault(false)
-
-    private class ModuleResourceContext(
-        base: Context,
-        private val moduleResources: Resources
-    ) : ContextWrapper(base) {
-        override fun getResources(): Resources = moduleResources
-    }
-
-    /** Owner for hosts that expose no live lifecycle owner on the decor view. */
-    private class HostLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
-        private val registry = LifecycleRegistry(this)
-        private val controller = SavedStateRegistryController.create(this)
-        override val lifecycle: Lifecycle get() = registry
-        override val savedStateRegistry: SavedStateRegistry get() = controller.savedStateRegistry
-
-        init {
-            controller.performAttach()
-            controller.performRestore(null)
-            registry.currentState = Lifecycle.State.RESUMED
+    fun destroy() {
+        if (registry.currentState != Lifecycle.State.DESTROYED) {
+            registry.currentState = Lifecycle.State.DESTROYED
         }
-
-        fun destroy() {
-            if (registry.currentState != Lifecycle.State.DESTROYED) {
-                registry.currentState = Lifecycle.State.DESTROYED
-            }
-        }
-    }
-
-    private companion object {
-        const val MODULE_PACKAGE = "org.francasio.sing"
     }
 }

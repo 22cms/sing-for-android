@@ -23,9 +23,13 @@ class NativeInferenceBackend(
         private const val TAG = "AppleSing_Native"
         private const val CHANNELS = 2
 
+        @Volatile
+        private var nativeLibraryLoaded = false
+
         init {
             try {
                 System.loadLibrary("sing_dsp")
+                nativeLibraryLoaded = true
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to load libsing_dsp.so: ${t.message}")
             }
@@ -44,6 +48,9 @@ class NativeInferenceBackend(
                 "${modelFile.length() / 1024 / 1024} MB, threads=$threads)...")
         if (modelInfo.blockSize != 4096) {
             throw IllegalStateException("Native Vi-NNet requires blockSize 4096, got ${modelInfo.blockSize}")
+        }
+        if (!nativeLibraryLoaded) {
+            throw IllegalStateException("Native Vi-NNet native library libsing_dsp.so is unavailable")
         }
         handle = nativeCreate(modelFile.absolutePath, threads)
         if (handle == 0L) {

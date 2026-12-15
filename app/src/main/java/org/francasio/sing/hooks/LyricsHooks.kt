@@ -64,8 +64,8 @@ class LyricsHooks(
             onGenerateTranslation = onGenerateTranslation
         )
     }
-    private val translationFallback by lazy {
-        LyricsTranslationFallback(mainHandler, registerHook, logInfo, logError)
+    private val lyricsPipeline by lazy {
+        LyricsHostPipeline.shared(mainHandler, registerHook, logInfo, logError)
     }
     private val isLosslessBadgeSuppressed: Boolean get() = losslessBadgeSuppressed()
     private var currentVocalCtrl: WeakReference<View>?
@@ -91,7 +91,7 @@ class LyricsHooks(
     }
 
     fun onSettingsChanged() {
-        translationFallback.onSettingsChanged()
+        lyricsPipeline.onSettingsChanged()
         pitchController.onSettingsChanged()
         val recyclerView = lyricsRecyclerView?.get() ?: return
         if (!SingSettings.centerGroupLyrics) {
@@ -118,7 +118,7 @@ class LyricsHooks(
 
     /** Clears any pending English fallback state when another hook replaces a lyrics load. */
     fun onExternalLyricsLoadReplaced() {
-        translationFallback.cancelPendingLoad("third-party lyrics pushed directly")
+        lyricsPipeline.cancelPendingLoad("third-party lyrics pushed directly")
     }
 
     /**
@@ -155,7 +155,9 @@ class LyricsHooks(
     }
 
     fun install(cl: ClassLoader) {
-        translationFallback.install(cl)
+        // One owner for the load/parse/publisher hooks; LyricsSourceHub.install() is idempotent
+        // and only attaches the source callbacks to this same pipeline.
+        lyricsPipeline.install(cl)
 
         try {
             val y0Class = ReflectionUtils.findClass("com.apple.android.music.player.Y0", cl)

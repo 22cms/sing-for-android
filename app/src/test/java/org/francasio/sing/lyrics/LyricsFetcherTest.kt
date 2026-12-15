@@ -8,6 +8,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class LyricsFetcherTest {
 
@@ -89,12 +93,30 @@ class LyricsFetcherTest {
     }
 
     @Test
+    fun artistSeparatorsHandleWhitespaceAndSymbols() {
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A\tFEAT.\tArtist B"), "artist b"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A & Artist B"), "Artist B"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A, Artist B"), "artist b"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A / Artist B"), "Artist B"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A × Artist B"), "Artist B"))
+    }
+
+    @Test
     fun titleSuffixStrippingKeepsParenthesizedTitlesAndStripsVersions() {
         assertTrue(LyricsFetcher.sameTitle("(Ghost)", "(Ghost)"))
         assertTrue(LyricsFetcher.sameTitle("(Ghost)", "Ghost"))
         assertFalse(LyricsFetcher.sameTitle("(Ghost)", "Other"))
         assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush (Album Version) [Remastered]", "Crushcrushcrush"))
         assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush - Live", "Crushcrushcrush"))
+    }
+
+    @Test
+    fun titleSuffixesStripInAnyStackedOrder() {
+        assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush (Remastered) - Live", "Crushcrushcrush"))
+        assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush - Live (Remastered)", "Crushcrushcrush"))
+        assertTrue(LyricsFetcher.sameTitle("(Ghost) - Live", "(Ghost)"))
+        assertFalse(LyricsFetcher.sameTitle("", "Crushcrushcrush"))
+        assertFalse(LyricsFetcher.sameTitle("Underwater", "Under"))
     }
 
     @Test
@@ -110,6 +132,287 @@ class LyricsFetcherTest {
         // Without a known duration, the old closest-match behavior is unchanged.
         assertEquals("FAR", LyricsFetcher.pickLrcRedIsrc(lrcRedBody(far), query.copy(durationMs = 0L)))
     }
+
+    @Test
+    fun lrcRedRejectsHitsWithMissingOrInvalidDurationWhenKnown() {
+        val query = LyricsQuery("key", "Song", "Artist", null, 200_000L, null)
+        val missing = JSONObject()
+            .put("title", "Song")
+            .put("artist", "Artist")
+            .put("isrc", "MISSING")
+        val zero = lrcRedHit("Song", 0.0, "ZERO")
+        val negative = lrcRedHit("Song", -5.0, "NEGATIVE")
+
+        assertNull(LyricsFetcher.pickLrcRedIsrc(lrcRedBody(missing, zero, negative), query))
+        assertEquals("MISSING", LyricsFetcher.pickLrcRedIsrc(lrcRedBody(missing, zero), query.copy(durationMs = 0L)))
+    }
+
+    @Test
+    fun lrcLibPicksClosestSyncedHitWithinDurationWindow() {
+        val query = LyricsQuery("key", "Song", "Artist", null, 200_000L, null)
+        val results = JSONArray()
+            .put(lrcLibHit("far", 230.0))
+            .put(JSONObject().put("syncedLyrics", "[00:01.00]blank").put("duration", 201.0))
+            .put(lrcLibHit("close", 202.0))
+            .put(lrcLibHit("edge", 205.0))
+            .put(lrcLibHit("zero", 0.0))
+            .put(JSONObject().put("syncedLyrics", "[00:01.00]missing-duration"))
+        // Blank lyrics are skipped even when their duration is closest.
+        results.getJSONObject(1).put("syncedLyrics", " ")
+        assertEquals(
+            "[00:01.00]close",
+            LyricsFetcher.pickLrcLibLyrics(JSONObject().put("results", results), query)
+        )
+        val edgeAndFar = JSONObject().put(
+            "results",
+            JSONArray().put(lrcLibHit("far", 230.0)).put(lrcLibHit("edge", 205.0))
+        )
+        assertEquals(
+            "[00:01.00]edge",
+            LyricsFetcher.pickLrcLibLyrics(edgeAndFar, query)
+        )
+        val invalidDurations = JSONObject().put(
+            "results",
+            JSONArray()
+                .put(lrcLibHit("zero", 0.0))
+                .put(JSONObject().put("syncedLyrics", "[00:01.00]missing-duration"))
+        )
+        assertNull(LyricsFetcher.pickLrcLibLyrics(invalidDurations, query))
+        val farOnly = JSONObject().put("results", JSONArray().put(lrcLibHit("far", 230.0)))
+        assertEquals(
+            "[00:01.00]far",
+            LyricsFetcher.pickLrcLibLyrics(farOnly, query.copy(durationMs = 0L))
+        )
+    }
+
+    @Test
+    fun lyricsPlusAnswerSourceAndAppleDetectionTrimAndNormalize() {
+        val communityInsideApplePipeline = JSONObject().put(
+            "processingTime",
+            JSONObject()
+                .put("selectedSongMetadata", JSONObject().put("source", " lrc.red "))
+                .put("winnerSource", "apple")
+        )
+        assertEquals("lrc.red", LyricsFetcher.lyricsPlusAnswerSource(communityInsideApplePipeline))
+        assertFalse(LyricsFetcher.isAppleCatalogAnswer(communityInsideApplePipeline))
+
+        val appleSelected = JSONObject().put(
+            "processingTime",
+            JSONObject().put("selectedSongMetadata", JSONObject().put("source", "apple_music"))
+        )
+        assertTrue(LyricsFetcher.isAppleCatalogAnswer(appleSelected))
+
+        val appleWinner = JSONObject().put(
+            "processingTime",
+            JSONObject().put("winnerSource", " Apple Music ")
+        )
+        assertTrue(LyricsFetcher.isAppleCatalogAnswer(appleWinner))
+
+        val communityWinner = JSONObject().put(
+            "processingTime",
+            JSONObject()
+                .put("selectedSongMetadata", JSONObject().put("source", "qq"))
+                .put("winnerSource", "apple")
+        )
+        assertFalse(LyricsFetcher.isAppleCatalogAnswer(communityWinner))
+    }
+
+    @Test
+    fun lyricsPlusRetriesOnlyTransientStatuses() {
+        assertTrue(LyricsFetcher.isRetryableLyricsPlusStatus(null))
+        assertTrue(LyricsFetcher.isRetryableLyricsPlusStatus(408))
+        assertTrue(LyricsFetcher.isRetryableLyricsPlusStatus(425))
+        assertTrue(LyricsFetcher.isRetryableLyricsPlusStatus(429))
+        assertTrue(LyricsFetcher.isRetryableLyricsPlusStatus(503))
+        assertFalse(LyricsFetcher.isRetryableLyricsPlusStatus(200))
+        assertFalse(LyricsFetcher.isRetryableLyricsPlusStatus(404))
+    }
+
+    @Test
+    fun spicyCandidateIdsUseSpotifyFallbackAndMatchArtists() {
+        val query = LyricsQuery("key", "Song", "Artist A feat. Artist B", null, 200_000L, null)
+        fun result(
+            id: String,
+            artist: String,
+            duration: Double?,
+            tier: String = "exact",
+            variants: JSONArray? = null
+        ): JSONObject = JSONObject()
+            .put("tier", tier)
+            .put("id", id)
+            .put("artists", JSONArray().put(artist))
+            .apply {
+                duration?.let { put("duration", it) }
+                variants?.let { put("variants", it) }
+            }
+
+        val body = JSONObject().put(
+            "Body",
+            JSONObject().put(
+                "results",
+                JSONArray()
+                    .put(
+                        result("", "Artist B", 202.0).put(
+                            "ids",
+                            JSONObject().put("spotify", "spotify-1")
+                        ).put(
+                            "variants",
+                            JSONArray().put(JSONObject().put("id", "variant-1"))
+                        )
+                    )
+                    .put(result("far", "Artist A", 230.0))
+                    .put(result("wrong-artist", "Artist C", 200.0))
+                    .put(result("wrong-tier", "Artist A", 200.0, tier = "near"))
+                    .put(result("missing-duration", "Artist A", null))
+            )
+        )
+        assertEquals(
+            listOf("spotify-1", "variant-1"),
+            LyricsFetcher.spicyCandidateIdsFrom(body, query)
+        )
+
+        val shortName = LyricsQuery("key", "Song", "Artist A", null, 200_000L, null)
+        val falsePositive = JSONObject().put(
+            "Body",
+            JSONObject().put(
+                "results",
+                JSONArray().put(result("adele", "Artist Adele", 200.0))
+            )
+        )
+        assertEquals(emptyList<String>(), LyricsFetcher.spicyCandidateIdsFrom(falsePositive, shortName))
+    }
+
+    @Test
+    fun spicyAppleSourceIsRecognizedCaseInsensitively() {
+        assertTrue(
+            LyricsFetcher.isSpicyAppleSource(
+                JSONObject().put("Body", JSONObject().put("source", " APPLE_MUSIC "))
+            )
+        )
+        assertFalse(
+            LyricsFetcher.isSpicyAppleSource(
+                JSONObject().put("Body", JSONObject().put("source", "spicy_lyrics"))
+            )
+        )
+        assertFalse(LyricsFetcher.isSpicyAppleSource(JSONObject()))
+    }
+
+    @Test
+    fun queryValuesEncodeSpacesAsPercent20AndUtf8() {
+        assertEquals(
+            "Paramore%20%E2%80%94%20Song%2B1",
+            LyricsFetcher.encodeQueryValue("Paramore — Song+1")
+        )
+    }
+
+    @Test
+    fun getTextDecodesUtf8WithoutForcingJsonAccept() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        try {
+            val request = StringBuilder()
+            val worker = Thread {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val input = socket.getInputStream()
+                        val line = StringBuilder()
+                        while (true) {
+                            val byte = input.read()
+                            if (byte == -1) break
+                            request.append(byte.toChar())
+                            if (byte == '\n'.code) {
+                                if (line.isEmpty() || line.toString() == "\r") break
+                                line.setLength(0)
+                            } else {
+                                line.append(byte.toChar())
+                            }
+                        }
+                        val body = "héllo %20".toByteArray(Charsets.UTF_8)
+                        val head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" +
+                            "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                        val out = socket.getOutputStream()
+                        out.write(head.toByteArray(Charsets.US_ASCII))
+                        out.write(body)
+                        out.flush()
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val text = LyricsFetcher.getText(
+                "http://127.0.0.1:${server.localPort}/text",
+                timeoutMs = 2_000
+            )
+            worker.join(2_000)
+            assertEquals("héllo %20", text)
+            assertFalse(request.toString().lowercase().contains("accept: application/json"))
+        } finally {
+            try {
+                server.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @Test
+    fun getBytesHonorsReadTimeout() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val release = CountDownLatch(1)
+        try {
+            val worker = Thread {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val input = socket.getInputStream()
+                        val ending = byteArrayOf(
+                            '\r'.code.toByte(),
+                            '\n'.code.toByte(),
+                            '\r'.code.toByte(),
+                            '\n'.code.toByte()
+                        )
+                        var matched = 0
+                        while (matched < ending.size) {
+                            val byte = input.read()
+                            if (byte == -1) break
+                            matched = if (byte.toByte() == ending[matched]) {
+                                matched + 1
+                            } else if (byte == '\r'.code) {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                        // Keep the connection open far longer than the requested timeout.
+                        release.await(8, TimeUnit.SECONDS)
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val started = System.nanoTime()
+            val bytes = LyricsFetcher.getBytes(
+                "http://127.0.0.1:${server.localPort}/slow",
+                timeoutMs = 200
+            )
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertNull(bytes)
+            assertTrue("elapsed=$elapsedMs", elapsedMs < 3_000L)
+        } finally {
+            release.countDown()
+            try {
+                server.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun lrcLibHit(name: String, duration: Double): JSONObject = JSONObject()
+        .put("syncedLyrics", "[00:01.00]$name")
+        .put("duration", duration)
 
     private fun lrcRedBody(vararg hits: JSONObject): JSONObject {
         val array = JSONArray()

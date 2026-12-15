@@ -10,7 +10,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.TextView
-import androidx.core.content.res.ResourcesCompat
 import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.util.ModuleResources
@@ -623,22 +622,12 @@ class NowPlayingMenuHooks(
     }
 
     /** Reads a translated string straight from the module APK so it follows the module locale. */
-    private fun moduleString(context: Context, name: String): String? {
-        val res = moduleResources(context) ?: return null
-        return try {
-            val id = res.getIdentifier(name, "string", MODULE_PACKAGE)
-            if (id == 0) null else res.getString(id)
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    private fun moduleString(context: Context, name: String): String? =
+        ModuleResources.getString(context, name)
 
     private fun moduleDrawable(context: Context, name: String, tint: Int?): Drawable? {
-        val res = moduleResources(context) ?: return null
         return try {
-            val id = res.getIdentifier(name, "drawable", MODULE_PACKAGE)
-            if (id == 0) return null
-            ResourcesCompat.getDrawable(res, id, context.theme)?.mutate()?.apply {
+            ModuleResources.getDrawable(context, name)?.mutate()?.apply {
                 if (tint != null) setTint(tint)
             }
         } catch (t: Throwable) {
@@ -646,8 +635,6 @@ class NowPlayingMenuHooks(
             null
         }
     }
-
-    private fun moduleResources(context: Context) = ModuleResources.get(context)
 
     private fun launchSingSettings(context: Context) {
         try {

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Keeps the TTML that was fetched for each track.
@@ -23,17 +22,32 @@ object LyricsSourceStore {
     private const val PREFS = "sing_lyrics_source"
     private const val TRACK_PREFIX = "track:"
 
-    @Volatile
-    private var prefs: SharedPreferences? = null
-
     /** TTML per track, written once and read many times. The prefs file holds the same data. */
     private const val TRACK_CACHE_LIMIT = 64
     private const val FAILURE_TRACK_LIMIT = 256
+    private const val REVISION_LIMIT = 256
+
+    private val lock = Any()
+
+    private var prefs: SharedPreferences? = null
+    private var loaded = false
+
     private val trackCache = object : LinkedHashMap<String, SavedLyrics>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SavedLyrics>?): Boolean =
             size > TRACK_CACHE_LIMIT
     }
-    private val failures = ConcurrentHashMap<String, ConcurrentHashMap<LyricsSource, Failure>>()
+    private val failures = object : LinkedHashMap<String, MutableMap<LyricsSource, Failure>>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, MutableMap<LyricsSource, Failure>>?
+        ): Boolean = size > FAILURE_TRACK_LIMIT
+    }
+
+    /** Per-track change counter: any put/clear invalidates async work started before it. */
+    private val revisions = object : LinkedHashMap<String, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > REVISION_LIMIT
+    }
+    private var revisionCounter = 0L
 
     /** Why a source gave no lyrics for a track. */
     enum class Failure {
@@ -61,15 +75,16 @@ object LyricsSourceStore {
         val writers: List<String> = emptyList()
     )
 
-    @Volatile
-    private var loaded = false
-
     fun load(context: Context?) {
-        if (context == null || loaded) return
-        try {
-            prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            loaded = true
-        } catch (_: Throwable) {
+        if (context == null) return
+        if (loaded) return
+        synchronized(lock) {
+            if (loaded) return
+            try {
+                prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                loaded = true
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -80,8 +95,13 @@ object LyricsSourceStore {
     /** True when the lyrics saved for this track carry a translation. */
     fun isTranslated(trackKey: String): Boolean = saved(trackKey)?.translated == true
 
+    /** Current revision of a track's saved lyrics; changes on every put or clear. */
+    fun revision(trackKey: String): Long = synchronized(lock) {
+        revisions[trackKey] ?: 0L
+    }
+
     /** Lyrics saved for this track on an earlier play, from any third-party source. */
-    fun saved(trackKey: String): SavedLyrics? = synchronized(trackCache) {
+    fun saved(trackKey: String): SavedLyrics? = synchronized(lock) {
         trackCache[trackKey]?.let { return it }
         val store = prefs ?: return null
         val raw = try {
@@ -150,7 +170,7 @@ object LyricsSourceStore {
         } else {
             ttml
         }
-        synchronized(trackCache) {
+        synchronized(lock) {
             trackCache[trackKey] = SavedLyrics(
                 source,
                 savedTtml,
@@ -160,19 +180,24 @@ object LyricsSourceStore {
                 credit,
                 savedWriters
             )
+            failures.remove(trackKey)
+            bumpRevisionLocked(trackKey)
+            val store = prefs ?: return
+            try {
+                val json = JSONObject().put("source", source.key).put("ttml", savedTtml)
+                if (!detail.isNullOrEmpty()) json.put("detail", detail)
+                if (translated) json.put("translated", true)
+                if (!originalTtml.isNullOrEmpty()) json.put("original", originalTtml)
+                if (credit != null) json.put("credit", writeCredit(credit))
+                if (savedWriters.isNotEmpty()) json.put("writers", JSONArray(savedWriters))
+                store.edit().putString(TRACK_PREFIX + trackKey, json.toString()).apply()
+            } catch (_: Throwable) {
+            }
         }
-        failures[trackKey]?.remove(source)
-        val store = prefs ?: return
-        try {
-            val json = JSONObject().put("source", source.key).put("ttml", savedTtml)
-            if (!detail.isNullOrEmpty()) json.put("detail", detail)
-            if (translated) json.put("translated", true)
-            if (!originalTtml.isNullOrEmpty()) json.put("original", originalTtml)
-            if (credit != null) json.put("credit", writeCredit(credit))
-            if (savedWriters.isNotEmpty()) json.put("writers", JSONArray(savedWriters))
-            store.edit().putString(TRACK_PREFIX + trackKey, json.toString()).apply()
-        } catch (_: Throwable) {
-        }
+    }
+
+    private fun bumpRevisionLocked(trackKey: String) {
+        revisions[trackKey] = ++revisionCounter
     }
 
     private fun writeCredit(credit: SpicyCredit): JSONObject = JSONObject()
@@ -205,14 +230,15 @@ object LyricsSourceStore {
 
     /** Forgets the lyrics of one track, so the next load uses Apple's own again. */
     fun clearTrack(trackKey: String) {
-        synchronized(trackCache) {
+        synchronized(lock) {
             trackCache.remove(trackKey)
-        }
-        failures.remove(trackKey)
-        val store = prefs ?: return
-        try {
-            store.edit().remove(TRACK_PREFIX + trackKey).apply()
-        } catch (_: Throwable) {
+            failures.remove(trackKey)
+            bumpRevisionLocked(trackKey)
+            val store = prefs ?: return
+            try {
+                store.edit().remove(TRACK_PREFIX + trackKey).apply()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -221,14 +247,28 @@ object LyricsSourceStore {
         source: LyricsSource,
         failure: Failure = Failure.NOT_FOUND
     ) {
-        failures.computeIfAbsent(trackKey) { ConcurrentHashMap() }[source] = failure
-        while (failures.size > FAILURE_TRACK_LIMIT) {
-            val eldest = failures.keys.firstOrNull { it != trackKey } ?: break
-            failures.remove(eldest)
+        synchronized(lock) {
+            val bySource = failures[trackKey] ?: mutableMapOf<LyricsSource, Failure>().also {
+                failures[trackKey] = it
+            }
+            bySource[source] = failure
         }
     }
 
     /** Sources that gave nothing for this track, with the reason. */
-    fun failuresFor(trackKey: String): Map<LyricsSource, Failure> =
+    fun failuresFor(trackKey: String): Map<LyricsSource, Failure> = synchronized(lock) {
         failures[trackKey]?.toMap() ?: emptyMap()
+    }
+
+    /** Clears in-memory state; callers in tests use it to isolate runs. */
+    internal fun resetForTests() {
+        synchronized(lock) {
+            prefs = null
+            loaded = false
+            trackCache.clear()
+            failures.clear()
+            revisions.clear()
+            revisionCounter = 0L
+        }
+    }
 }

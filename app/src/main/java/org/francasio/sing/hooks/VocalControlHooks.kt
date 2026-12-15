@@ -582,9 +582,7 @@ class VocalControlHooks(
         mainHandler.post {
             try {
                 val text = try {
-                    val resources = ModuleResources.get(context)
-                    val id = resources?.getIdentifier(resIdName, "string", "org.francasio.sing") ?: 0
-                    if (resources != null && id != 0) resources.getString(id) else fallbackEn
+                    ModuleResources.getString(context, resIdName)?.takeIf { it.isNotBlank() } ?: fallbackEn
                 } catch (_: Throwable) {
                     fallbackEn
                 }

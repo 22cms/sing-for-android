@@ -130,6 +130,18 @@ object LyricsFetcher {
     /** Largest gap, in seconds, between the playing track and a search hit. */
     private const val MAX_DURATION_DELTA_SECONDS = 5.0
 
+    /**
+     * Difference in seconds between a search hit's length and the playing track, or null when the
+     * hit has no usable length while the track's is known, or is outside the allowed window.
+     * Without a known track duration any hit is allowed and compares as an exact match.
+     */
+    private fun durationDeltaSeconds(hitSeconds: Double, query: LyricsQuery): Double? {
+        if (query.durationSeconds <= 0) return 0.0
+        if (!hitSeconds.isFinite() || hitSeconds <= 0.0) return null
+        val delta = kotlin.math.abs(hitSeconds - query.durationSeconds)
+        return delta.takeIf { it <= MAX_DURATION_DELTA_SECONDS }
+    }
+
     /** Most search hits tried for a Spicy Lyrics community sync. */
     private const val SPICY_MAX_CANDIDATES = 6
 
@@ -215,7 +227,7 @@ object LyricsFetcher {
         val data = body.optJSONObject("data") ?: return null
         val text = data.optString("lyrics", "")
         if (text.isBlank()) return null
-        return when (data.optString("format", "").lowercase()) {
+        return when (data.optString("format", "").trim().lowercase()) {
             "ttml" -> text.takeIf { TtmlBuilder.looksLikeTtml(it) }?.let { FetchedLyrics(it) }
             "lrc" -> TtmlBuilder.fromLrc(text, query.durationMs)?.let { FetchedLyrics(it) }
             // Plain text has no timing, and the player needs timing to show lyrics.
@@ -252,16 +264,7 @@ object LyricsFetcher {
             if (!sameTitle(hit.optString("title", ""), query.title)) continue
             if (!sameArtist(listOf(hit.optString("artist", "")), query.artist)) continue
             val duration = hit.optDouble("duration", 0.0)
-            val delta = if (query.durationSeconds > 0) {
-                kotlin.math.abs(duration - query.durationSeconds)
-            } else {
-                0.0
-            }
-            if (query.durationSeconds > 0 && duration > 0.0 &&
-                delta > MAX_DURATION_DELTA_SECONDS
-            ) {
-                continue
-            }
+            val delta = durationDeltaSeconds(duration, query) ?: continue
             if (delta < bestDelta) {
                 bestDelta = delta
                 best = isrc
@@ -561,7 +564,7 @@ object LyricsFetcher {
         .replace("&nbsp;", " ").replace("&amp;", "&").trim()
 
     private fun kuwoXor(raw: ByteArray): ByteArray {
-        val key = KUWO_KEY.toByteArray()
+        val key = KUWO_KEY.toByteArray(Charsets.UTF_8)
         return ByteArray(raw.size) { index -> (raw[index].toInt() xor key[index % key.size].toInt()).toByte() }
     }
 
@@ -577,9 +580,10 @@ object LyricsFetcher {
 
     /**
      * Version suffixes a title can carry: `(Album Version)`, `[Remastered]`, ` - Live`, including
-     * several trailing suffixes such as `(Album Version) [Remastered]`.
+     * several trailing suffixes such as `(Album Version) [Remastered]` or `(Remastered) - Live`.
      */
-    private val titleSuffix = Regex("""(?:\s*(?:\(.*?\)|\[.*?]))+$|\s+[-–—]\s+.*$""")
+    private val trailingBracketSuffix = Regex("""\s*(?:\(.*?\)|\[.*?])\s*$""")
+    private val trailingDashSuffix = Regex("""\s+[-–—]\s+.*$""")
 
     /**
      * True when both names say the same thing. Services write the same title and artist with
@@ -597,8 +601,18 @@ object LyricsFetcher {
         return held && short.toDouble() / maxOf(a.length, b.length) >= 0.75
     }
 
-    private fun stripTitleSuffix(value: String): String =
-        value.replace(titleSuffix, "").trim().ifEmpty { value.trim() }
+    private fun stripTitleSuffix(value: String): String {
+        var result = value.trim()
+        while (true) {
+            var next = trailingBracketSuffix.replace(result, "").trim()
+            if (next == result) {
+                next = trailingDashSuffix.replace(result, "").trim()
+            }
+            if (next == result || next.isEmpty()) break
+            result = next
+        }
+        return result
+    }
 
     internal fun sameArtist(candidates: List<String>, wanted: String): Boolean {
         if (wanted.isBlank()) return true
@@ -615,7 +629,7 @@ object LyricsFetcher {
 
     /** The separators services put between the names of a track's artists. */
     private val artistSeparator = Regex(
-        """,|;|&|/| feat\.? | ft\.? | featuring | and """,
+        """\s*[,;/&×]\s*|\s+(?:featuring|feat\.?|ft\.?|and)\s+""",
         RegexOption.IGNORE_CASE
     )
 
@@ -653,7 +667,7 @@ object LyricsFetcher {
             if (body != null) {
                 val direct = spicyResult(body)
                 if (direct != null) return direct
-                appleOnly = true
+                if (isSpicyAppleSource(body)) appleOnly = true
             }
         }
 
@@ -664,7 +678,7 @@ object LyricsFetcher {
             val result = spicyResult(body)
             if (result != null) return result
             // Apple's own sync under another id is still Apple's own sync.
-            appleOnly = true
+            if (isSpicyAppleSource(body)) appleOnly = true
         }
 
         // Nothing better than Apple's own sync: say so, so the card can explain it.
@@ -677,10 +691,15 @@ object LyricsFetcher {
         mapOf("Authorization" to "Bearer $key")
     )
 
+    /** True when the Spicy response itself identifies Apple Music as its source. */
+    internal fun isSpicyAppleSource(body: JSONObject): Boolean =
+        body.optJSONObject("Body")?.optString("source", "").orEmpty()
+            .trim().equals("apple_music", ignoreCase = true)
+
     /** The usable answer, or null when Spicy gave Apple's own sync or no timing. */
     private fun spicyResult(body: JSONObject): FetchedLyrics? {
         val source = body.optJSONObject("Body")?.optString("source", "").orEmpty()
-        if (source.trim().equals("apple_music", ignoreCase = true)) return null
+        if (isSpicyAppleSource(body)) return null
         val ttml = spicyTtml(body) ?: return null
         return FetchedLyrics(
             ttml,
@@ -738,29 +757,39 @@ object LyricsFetcher {
         val url = "$SPICY_BASE/v1/tracks/search?title=" + enc(query.title) +
             "&artist=" + enc(query.artist)
         val body = getJson(UA, url, mapOf("Authorization" to "Bearer $key")) ?: return emptyList()
+        return spicyCandidateIdsFrom(body, query)
+    }
+
+    internal fun spicyCandidateIdsFrom(body: JSONObject, query: LyricsQuery): List<String> {
         val results = body.optJSONObject("Body")?.optJSONArray("results") ?: return emptyList()
-        val wanted = query.artist.trim().lowercase()
+        val checkArtist = query.artist.isNotBlank()
 
         val hits = ArrayList<Pair<String, Double>>()
         for (index in 0 until results.length()) {
             val item = results.optJSONObject(index) ?: continue
-            if (item.optString("tier", "") != "exact") continue
-            val id = item.optString("id", "").ifEmpty {
+            if (item.optString("tier", "").trim().lowercase() != "exact") continue
+            val id = item.optString("id", "").ifBlank {
                 item.optJSONObject("ids")?.optString("spotify", "").orEmpty()
-            }
-            if (id.isBlank()) continue
+            }.trim()
+            if (id.isEmpty()) continue
             val artists = item.optJSONArray("artists")
-            if (artists != null && wanted.isNotEmpty()) {
-                var sameArtist = false
+            if (artists != null && checkArtist) {
+                val names = ArrayList<String>(artists.length())
                 for (artistIndex in 0 until artists.length()) {
-                    val name = artists.optString(artistIndex, "").trim().lowercase()
-                    if (name.isEmpty()) continue
-                    if (name.contains(wanted) || wanted.contains(name)) sameArtist = true
+                    val raw = artists.opt(artistIndex)
+                    val name = when (raw) {
+                        is String -> raw
+                        is JSONObject -> raw.optString("name", "")
+                        else -> artists.optString(artistIndex, "")
+                    }
+                    if (name.isNotBlank()) names.add(name.trim())
                 }
-                if (!sameArtist) continue
+                if (!sameArtist(names, query.artist)) continue
             }
+            val duration = item.optDouble("duration", 0.0)
             val delta = if (query.durationSeconds > 0) {
-                kotlin.math.abs(item.optDouble("duration", 0.0) - query.durationSeconds)
+                if (!duration.isFinite()) Double.MAX_VALUE
+                else kotlin.math.abs(duration - query.durationSeconds)
             } else {
                 0.0
             }
@@ -773,8 +802,8 @@ object LyricsFetcher {
             if (variants != null) {
                 for (variantIndex in 0 until variants.length()) {
                     val variantId = variants.optJSONObject(variantIndex)
-                        ?.optString("id", "").orEmpty()
-                    if (variantId.isNotBlank() && variantId != id) {
+                        ?.optString("id", "").orEmpty().trim()
+                    if (variantId.isNotEmpty() && variantId != id) {
                         hits.add(variantId to delta + 0.001)
                     }
                 }
@@ -861,7 +890,7 @@ object LyricsFetcher {
     }
 
     private fun millisOfSeconds(value: Double): Long =
-        if (value < 0.0) -1L else Math.round(value * 1000.0)
+        if (!value.isFinite() || value < 0.0) -1L else Math.round(value * 1000.0)
 
     private fun spicySourceLabel(raw: String): String? = when (raw.trim().lowercase()) {
         "spicy_lyrics" -> "Community"
@@ -878,8 +907,9 @@ object LyricsFetcher {
             if (query.durationSeconds > 0) append("&duration=").append(query.durationSeconds)
         }
         getJson("$LRCLIB_BASE/api/get?$params")?.let { body ->
-            if (body.has("syncedLyrics")) {
-                TtmlBuilder.fromLrc(body.optString("syncedLyrics", ""), query.durationMs)
+            val synced = body.optString("syncedLyrics", "")
+            if (synced.isNotBlank()) {
+                TtmlBuilder.fromLrc(synced, query.durationMs)
                     ?.let { return FetchedLyrics(it) }
             }
         }
@@ -887,31 +917,28 @@ object LyricsFetcher {
         val search = getJson(
             "$LRCLIB_BASE/api/search?track_name=${enc(query.title)}&artist_name=${enc(query.artist)}"
         ) ?: return null
+        val synced = pickLrcLibLyrics(search, query) ?: return null
+        return TtmlBuilder.fromLrc(synced, query.durationMs)
+            ?.let { FetchedLyrics(it) }
+    }
+
+    /** The synced lyrics of the search hit closest to the playing track's length. */
+    internal fun pickLrcLibLyrics(search: JSONObject, query: LyricsQuery): String? {
         val results = search.optJSONArray("results") ?: return null
-        var best: JSONObject? = null
+        var best: String? = null
         var bestDelta = Double.MAX_VALUE
         for (index in 0 until results.length()) {
             val item = results.optJSONObject(index) ?: continue
-            if (item.optString("syncedLyrics", "").isNullOrBlank()) continue
+            val synced = item.optString("syncedLyrics", "")
+            if (synced.isBlank()) continue
             val duration = item.optDouble("duration", 0.0)
-            val delta = if (query.durationSeconds > 0) {
-                kotlin.math.abs(duration - query.durationSeconds)
-            } else {
-                0.0
-            }
-            if (query.durationSeconds > 0 && duration > 0.0 &&
-                delta > MAX_DURATION_DELTA_SECONDS
-            ) {
-                continue
-            }
+            val delta = durationDeltaSeconds(duration, query) ?: continue
             if (delta < bestDelta) {
                 bestDelta = delta
-                best = item
+                best = synced
             }
         }
-        val chosen = best ?: return null
-        return TtmlBuilder.fromLrc(chosen.optString("syncedLyrics", ""), query.durationMs)
-            ?.let { FetchedLyrics(it) }
+        return best
     }
 
     /**
@@ -975,7 +1002,8 @@ object LyricsFetcher {
             if (sources != null) append("&source=").append(sources)
         }
         val url = "$host/v1/ttml/get?$params"
-        val first = fetchText(url, UA, emptyMap(), LYRICS_PLUS_TIMEOUT_MS)
+        val headers = mapOf("Accept" to "application/json")
+        val first = fetchText(url, UA, headers, LYRICS_PLUS_TIMEOUT_MS)
         first.body?.let { return parseJson(it) }
         // Only a busy or temporarily failing server is worth one short pause and a retry;
         // a 404 or another permanent refusal will not change.
@@ -983,12 +1011,14 @@ object LyricsFetcher {
         try {
             Thread.sleep(700)
         } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
         }
-        val second = fetchText(url, UA, emptyMap(), LYRICS_PLUS_TIMEOUT_MS)
+        val second = fetchText(url, UA, headers, LYRICS_PLUS_TIMEOUT_MS)
         return second.body?.let { parseJson(it) }
     }
 
-    private fun isRetryableLyricsPlusStatus(status: Int?): Boolean =
+    internal fun isRetryableLyricsPlusStatus(status: Int?): Boolean =
         status == null || status == 408 || status == 425 || status == 429 || status in 500..599
 
     /**
@@ -996,24 +1026,25 @@ object LyricsFetcher {
      * says that the Apple pipeline won the race: when community data won inside it, the name is
      * in `selectedSongMetadata.source` (for one, `lrc.red`).
      */
-    private fun lyricsPlusAnswerSource(body: JSONObject): String {
+    internal fun lyricsPlusAnswerSource(body: JSONObject): String {
         val timing = body.optJSONObject("processingTime") ?: return ""
         val selected = timing.optJSONObject("selectedSongMetadata")
-        val fromSelected = selected?.optString("source", "").orEmpty()
-        return fromSelected.ifEmpty { timing.optString("winnerSource", "") }
+        val fromSelected = selected?.optString("source", "").orEmpty().trim()
+        return fromSelected.ifEmpty { timing.optString("winnerSource", "").trim() }
     }
 
     /** True when the answer is Apple Music's own catalog lyrics and nothing else. */
-    private fun isAppleCatalogAnswer(body: JSONObject): Boolean {
+    internal fun isAppleCatalogAnswer(body: JSONObject): Boolean {
         val timing = body.optJSONObject("processingTime") ?: return false
         val selected = timing.optJSONObject("selectedSongMetadata")
         val source = selected?.optString("source", "").orEmpty().trim()
-        if (source.isNotEmpty() && !source.equals("apple", true) &&
-            !source.equals("applemusic", true) && !source.equals("apple music", true)
-        ) {
-            return false
-        }
-        return timing.optString("winnerSource", "").startsWith("apple", ignoreCase = true)
+        if (source.isNotEmpty()) return isAppleSourceName(source)
+        return timing.optString("winnerSource", "").trim().startsWith("apple", ignoreCase = true)
+    }
+
+    private fun isAppleSourceName(raw: String): Boolean {
+        val normalized = raw.filter { it.isLetterOrDigit() }.lowercase()
+        return normalized == "apple" || normalized == "applemusic"
     }
 
     /** Turns a LyricsPlus source id into the name shown in the menu row. */
@@ -1041,34 +1072,67 @@ object LyricsFetcher {
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = DEFAULT_TIMEOUT_MS
     ): JSONObject? {
-        val text = getText(url, userAgent, headers, timeoutMs) ?: return null
+        val requestHeaders = if (headers.keys.any { it.equals("Accept", ignoreCase = true) }) {
+            headers
+        } else {
+            headers + ("Accept" to "application/json")
+        }
+        val text = fetchText(url, userAgent, requestHeaders, timeoutMs).body ?: return null
         return parseJson(text)
     }
 
     private fun parseJson(text: String): JSONObject? = try {
-        JSONObject(text)
+        JSONObject(text.trim().removePrefix("\uFEFF").trim())
     } catch (_: Throwable) {
         null
     }
 
     /** Raw bytes of a URL, for a provider that answers with a compressed or binary file. */
-    private fun getBytes(url: String, headers: Map<String, String> = emptyMap()): ByteArray? {
+    internal fun getBytes(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS
+    ): ByteArray? = requestBytes(url, UA, headers, timeoutMs).body
+
+    private data class HttpBytes(val body: ByteArray?, val status: Int?)
+
+    /**
+     * One GET request with the same timeouts for connecting and reading. The body is closed on
+     * every path; error responses are drained so their connection is fully consumed.
+     */
+    private fun requestBytes(
+        url: String,
+        userAgent: String,
+        headers: Map<String, String>,
+        timeoutMs: Int
+    ): HttpBytes {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 12_000
-                setRequestProperty("User-Agent", UA)
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                setRequestProperty("User-Agent", userAgent)
                 headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }
-            if (connection.responseCode !in 200..299) {
-                null
-            } else {
+            val status = connection.responseCode
+            val body = if (status in 200..299) {
                 connection.inputStream.use { it.readBytes() }
+            } else {
+                try {
+                    connection.errorStream?.use { stream ->
+                        val buffer = ByteArray(4096)
+                        while (stream.read(buffer) != -1) {
+                            // Drain the error body so the connection is fully consumed.
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                null
             }
+            HttpBytes(body, status)
         } catch (_: Throwable) {
-            null
+            HttpBytes(null, null)
         } finally {
             try {
                 connection?.disconnect()
@@ -1092,36 +1156,18 @@ object LyricsFetcher {
         headers: Map<String, String>,
         timeoutMs: Int
     ): HttpText {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", userAgent)
-                setRequestProperty("Accept", "application/json")
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
-            }
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                HttpText(null, status)
-            } else {
-                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                HttpText(body, status)
-            }
-        } catch (_: Throwable) {
-            HttpText(null, null)
-        } finally {
-            try {
-                connection?.disconnect()
-            } catch (_: Throwable) {
-            }
-        }
+        val response = requestBytes(url, userAgent, headers, timeoutMs)
+        return HttpText(response.body?.let { String(it, Charsets.UTF_8) }, response.status)
     }
 
-    /** A space is `%20`, never `+`, which some servers read as a plus sign. */
-    private fun enc(value: String): String =
-        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    /**
+     * A space is `%20`, never `+`, which some servers read as a plus sign. Kept internal so the
+     * encoding rule can be covered by unit tests.
+     */
+    internal fun encodeQueryValue(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+    private fun enc(value: String): String = encodeQueryValue(value)
 
     private fun encSpace(value: String): String = enc(value)
 }

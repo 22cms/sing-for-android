@@ -42,20 +42,59 @@ static bool positiveShapeCount(const std::vector<int>& dims, int expected, int* 
     return true;
 }
 
-static bool testSession(MNN::Interpreter* interp, MNN::Session* sess) {
+// Resolve a 4D model input shape when any dimension is dynamic. Batch resolves to 1;
+// channel/frequency/time come from the selected catalog model geometry passed by Kotlin
+// (never hardcoded, since MDX/VR/Band-SCNet / FP32/FP16 variants differ). If expected
+// geometry is unavailable, reject instead of guessing and risking wrong buffers.
+static bool resolveDynamicShape4D(
+    const std::vector<int>& shape,
+    int expectedChannels,
+    int expectedBins,
+    int expectedFrames,
+    std::vector<int>* resolved
+) {
+    if (shape.size() != 4) return false;
+    std::vector<int> out = shape;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i] > 0) continue;
+        if (i == 0) {
+            out[i] = 1;
+        } else if (i == 1 && expectedChannels > 0) {
+            out[i] = expectedChannels;
+        } else if (i == 2 && expectedBins > 0) {
+            out[i] = expectedBins;
+        } else if (i == 3 && expectedFrames > 0) {
+            out[i] = expectedFrames;
+        } else {
+            return false;
+        }
+    }
+    if (resolved) *resolved = std::move(out);
+    return true;
+}
+
+static bool testSession(
+    MNN::Interpreter* interp,
+    MNN::Session* sess,
+    int expectedChannels,
+    int expectedBins,
+    int expectedFrames
+) {
     if (!interp || !sess) return false;
     try {
         auto* in = interp->getSessionInput(sess, nullptr);
         if (!in) return false;
         auto dims = in->shape();
         auto allInputs = interp->getSessionInputAll(sess);
-        if (hasDynamicDims(dims) && dims.size() == 4 && allInputs.size() == 1) {
-            int b = dims[0] > 0 ? dims[0] : 1;
-            int c = dims[1] > 0 ? dims[1] : 2;
-            int f = dims[2] > 0 ? dims[2] : 769;
-            int t = dims[3] > 0 ? dims[3] : 512;
-            dims = {b, c, f, t};
-            interp->resizeTensor(in, dims);
+        if (hasDynamicDims(dims)) {
+            std::vector<int> targetDims;
+            if (allInputs.size() != 1 || !resolveDynamicShape4D(
+                    dims, expectedChannels, expectedBins, expectedFrames, &targetDims)) {
+                MLOG("MNN session test run rejected unsupported dynamic input shape (rank=%zu, inputs=%zu)",
+                     dims.size(), allInputs.size());
+                return false;
+            }
+            interp->resizeTensor(in, targetDims);
             interp->resizeSession(sess);
         }
         auto* inAfter = interp->getSessionInput(sess, nullptr);
@@ -109,6 +148,18 @@ struct MnnHandle {
     // skipped while the device copy succeeds.
     bool scDeviceStates = false;
 
+    // Preallocated host input/output tensors for the single-tensor path, reused
+    // across nativeRun calls. MnnInferenceBackend synchronizes run/close/reset
+    // on the Java object, so the handle is only used by one call at a time.
+    std::vector<float> inHostBuf;
+    std::vector<float> outHostBuf;
+    MNN::Tensor* inHost = nullptr;
+    MNN::Tensor* outHost = nullptr;
+    std::vector<int> inHostDims;
+    std::vector<int> outHostDims;
+    int inHostDimType = -1;
+    int outHostDimType = -1;
+
     // Keep preloaded shared-library handles alive for as long as the session that
     // needs them and release the dlopen references when the engine is destroyed.
     void* qnnPreload = nullptr;
@@ -128,6 +179,10 @@ struct MnnHandle {
 
 static void destroyMnnHandle(MnnHandle* h) {
     if (!h) return;
+    delete h->inHost;
+    h->inHost = nullptr;
+    delete h->outHost;
+    h->outHost = nullptr;
     delete h->scMainHost;
     h->scMainHost = nullptr;
     delete h->scMainOutHost;
@@ -150,6 +205,60 @@ static void destroyMnnHandle(MnnHandle* h) {
 static halide_type_t float32Type() {
     halide_type_t ht; ht.code = halide_type_float; ht.bits = 32; ht.lanes = 1;
     return ht;
+}
+
+// Allocate or rebuild the reusable host input/output tensors when the session
+// shapes or dimension type change (e.g. after a dynamic-shape resize).
+static bool ensureSingleHostTensors(MnnHandle* h) {
+    if (!h || !h->input || !h->output) return false;
+    int inCount = 0;
+    int outCount = 0;
+    if (!positiveShapeCount(h->inDims, 0, &inCount) ||
+        !positiveShapeCount(h->outDims, 0, &outCount)) {
+        return false;
+    }
+    const halide_type_t ht = float32Type();
+    const auto inDimType = (MNN::Tensor::DimensionType)h->input->getDimensionType();
+    const auto outDimType = (MNN::Tensor::DimensionType)h->output->getDimensionType();
+
+    const bool rebuildIn = !h->inHost || h->inHostDims != h->inDims ||
+                           h->inHostDimType != (int)inDimType ||
+                           h->inHostBuf.size() != (size_t)inCount;
+    if (rebuildIn) {
+        delete h->inHost;
+        h->inHost = nullptr;
+        h->inHostBuf.assign((size_t)inCount, 0.0f);
+        h->inHost = MNN::Tensor::create(h->inDims, ht, h->inHostBuf.data(), inDimType);
+        if (!h->inHost) {
+            h->inHostBuf.clear();
+            h->inHostDims.clear();
+            h->inHostDimType = -1;
+            MLOG("MNN host input tensor creation failed");
+            return false;
+        }
+        h->inHostDims = h->inDims;
+        h->inHostDimType = (int)inDimType;
+    }
+
+    const bool rebuildOut = !h->outHost || h->outHostDims != h->outDims ||
+                            h->outHostDimType != (int)outDimType ||
+                            h->outHostBuf.size() != (size_t)outCount;
+    if (rebuildOut) {
+        delete h->outHost;
+        h->outHost = nullptr;
+        h->outHostBuf.assign((size_t)outCount, 0.0f);
+        h->outHost = MNN::Tensor::create(h->outDims, ht, h->outHostBuf.data(), outDimType);
+        if (!h->outHost) {
+            h->outHostBuf.clear();
+            h->outHostDims.clear();
+            h->outHostDimType = -1;
+            MLOG("MNN host output tensor creation failed");
+            return false;
+        }
+        h->outHostDims = h->outDims;
+        h->outHostDimType = (int)outDimType;
+    }
+    return true;
 }
 
 // Bind the Band-SCNet tensors by name. I/O position, not alphabetical order, pairs
@@ -271,7 +380,10 @@ static MNN::Session* tryCreateAndVerifyBackend(
     const char* label,
     const std::string& cachePrefix,
     const char* cacheSuffix,
-    bool* outCacheConfigured
+    bool* outCacheConfigured,
+    int expectedChannels,
+    int expectedBins,
+    int expectedFrames
 ) {
     if (!interp) return nullptr;
     std::string cacheFile;
@@ -290,7 +402,7 @@ static MNN::Session* tryCreateAndVerifyBackend(
             if (sess) {
                 int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
                 if (interp->getSessionInfo(sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == expectedBackend) {
-                    if (testSession(interp, sess)) {
+                    if (testSession(interp, sess, expectedChannels, expectedBins, expectedFrames)) {
                         if (!cacheFile.empty()) {
                             auto rc = interp->updateCacheFile(sess);
                             MLOG("MNN %s verified (cache=%s, updateRc=%d)", label, cacheFile.c_str(), (int)rc);
@@ -324,7 +436,8 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
-    JNIEnv* env, jobject thiz, jstring jpath, jstring jcachePrefix, jint threads, jint backendPref, jboolean lowPrecision) {
+    JNIEnv* env, jobject thiz, jstring jpath, jstring jcachePrefix, jint threads, jint backendPref,
+    jboolean lowPrecision, jint expectedChannels, jint expectedBins, jint expectedFrames) {
     (void)thiz;
     MnnHandle* h = nullptr;
     try {
@@ -490,7 +603,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
             // Upstream MNN 3.6.x QnnRuntime::onSetCache/onGetCache are stubbed out with
             // "TODO: Fix bug and complete" (returning false/nullptr), so skip caching for QNN.
             h->sess = tryCreateAndVerifyBackend(
-                h->interp, qcfg, MNN_FORWARD_QNN, "QNN", "", nullptr, nullptr);
+                h->interp, qcfg, MNN_FORWARD_QNN, "QNN", "", nullptr, nullptr,
+                expectedChannels, expectedBins, expectedFrames);
             if (h->sess) {
                 h->backendTag = "QNN (Hexagon HTP NPU)";
             }
@@ -507,7 +621,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
             bcfg.power = MNN::BackendConfig::Power_High;
             clcfg.backendConfig = &bcfg;
             h->sess = tryCreateAndVerifyBackend(
-                h->interp, clcfg, MNN_FORWARD_OPENCL, "OpenCL GPU", cachePrefix, "opencl", &cacheConfigured);
+                h->interp, clcfg, MNN_FORWARD_OPENCL, "OpenCL GPU", cachePrefix, "opencl", &cacheConfigured,
+                expectedChannels, expectedBins, expectedFrames);
             if (h->sess) {
                 h->backendTag = "OpenCL GPU";
             }
@@ -524,7 +639,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
             bcfg.power = MNN::BackendConfig::Power_High;
             vkcfg.backendConfig = &bcfg;
             h->sess = tryCreateAndVerifyBackend(
-                h->interp, vkcfg, MNN_FORWARD_VULKAN, "Vulkan GPU", cachePrefix, "vulkan", &cacheConfigured);
+                h->interp, vkcfg, MNN_FORWARD_VULKAN, "Vulkan GPU", cachePrefix, "vulkan", &cacheConfigured,
+                expectedChannels, expectedBins, expectedFrames);
             if (h->sess) {
                 h->backendTag = "Vulkan GPU";
             }
@@ -554,7 +670,7 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
                 if (h->sess) {
                     int backends[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
                     if (h->interp->getSessionInfo(h->sess, MNN::Interpreter::BACKENDS, backends) && backends[0] == MNN_FORWARD_NN) {
-                        if (testSession(h->interp, h->sess)) {
+                        if (testSession(h->interp, h->sess, expectedChannels, expectedBins, expectedFrames)) {
                             h->backendTag = "NNAPI";
                             MLOG("MNN session verified with NNAPI backend");
                         } else {
@@ -673,17 +789,15 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
         h->inDims = h->input->shape();
 
         if (hasDynamicDims(h->inDims)) {
-            if (h->inDims.size() != 4) {
-                MLOG("MNN unsupported dynamic input rank=%zu", h->inDims.size());
+            std::vector<int> targetDims;
+            if (!resolveDynamicShape4D(
+                    h->inDims, expectedChannels, expectedBins, expectedFrames, &targetDims)) {
+                MLOG("MNN rejected unsupported dynamic input shape (rank=%zu); refusing to guess model geometry",
+                     h->inDims.size());
                 destroyMnnHandle(h);
                 h = nullptr;
                 return 0;
             }
-            int b = h->inDims[0] > 0 ? h->inDims[0] : 1;
-            int c = h->inDims[1] > 0 ? h->inDims[1] : 2;
-            int f = h->inDims[2] > 0 ? h->inDims[2] : 769;
-            int t = h->inDims[3] > 0 ? h->inDims[3] : 512;
-            std::vector<int> targetDims = {b, c, f, t};
             h->interp->resizeTensor(h->input, targetDims);
             h->interp->resizeSession(h->sess);
             h->input = h->interp->getSessionInput(h->sess, nullptr);
@@ -695,7 +809,8 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
                 return 0;
             }
             h->inDims = h->input->shape();
-            MLOG("MNN resized dynamic input to {%d, %d, %d, %d}", b, c, f, t);
+            MLOG("MNN resolved dynamic input batch to {%d, %d, %d, %d}",
+                 targetDims[0], targetDims[1], targetDims[2], targetDims[3]);
         }
         h->outDims = h->output->shape();
 
@@ -704,6 +819,12 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeCreate(
         if (!positiveShapeCount(h->inDims, 0, &inCount) ||
             !positiveShapeCount(h->outDims, 0, &outCount)) {
             MLOG("MNN unsupported dynamic/wrong input or output shape after resize");
+            destroyMnnHandle(h);
+            h = nullptr;
+            return 0;
+        }
+        if (!ensureSingleHostTensors(h)) {
+            MLOG("MNN failed to preallocate host tensors");
             destroyMnnHandle(h);
             h = nullptr;
             return 0;
@@ -731,10 +852,6 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeRun(
     auto* h = (MnnHandle*)(intptr_t)handle;
     if (!env || !h || !h->interp || !h->sess || !h->input || !h->output ||
         !jin || !jout) return JNI_FALSE;
-    jfloat* src = nullptr;
-    jfloat* dst = nullptr;
-    MNN::Tensor* hostIn = nullptr;
-    MNN::Tensor* hostOut = nullptr;
     try {
         int inCount = 0;
         int outCount = 0;
@@ -745,86 +862,42 @@ Java_org_francasio_sing_audio_backend_MnnInferenceBackend_nativeRun(
         }
         const jsize inLen = env->GetArrayLength(jin);
         const jsize outLen = env->GetArrayLength(jout);
+        if (env->ExceptionCheck()) return JNI_FALSE;
         if ((size_t)inLen < (size_t)inCount || (size_t)outLen < (size_t)outCount) {
             MLOG("MNN nativeRun buffer size mismatch: inLen=%d (expected %d), outLen=%d (expected %d)",
                  (int)inLen, inCount, (int)outLen, outCount);
             return JNI_FALSE;
         }
 
-        src = env->GetFloatArrayElements(jin, nullptr);
-        if (!src) return JNI_FALSE;
-        if (env->ExceptionCheck()) {
-            env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-            src = nullptr;
+        // Reuse preallocated host tensors/scratch buffers; rebuild only if the
+        // session tensor shapes or dimension type changed.
+        if (!ensureSingleHostTensors(h)) {
+            MLOG("MNN nativeRun host tensor allocation failed");
             return JNI_FALSE;
         }
-        halide_type_t ht; ht.code = halide_type_float; ht.bits = 32; ht.lanes = 1;
-        const auto inDimType = (MNN::Tensor::DimensionType)h->input->getDimensionType();
-        const auto outDimType = (MNN::Tensor::DimensionType)h->output->getDimensionType();
-        hostIn = MNN::Tensor::create(h->inDims, ht, src, inDimType);
-        if (!hostIn) {
-            env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-            src = nullptr;
-            MLOG("MNN nativeRun input host tensor creation failed");
-            return JNI_FALSE;
-        }
-        if (!h->input->copyFromHostTensor(hostIn)) {
-            delete hostIn;
-            hostIn = nullptr;
-            env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-            src = nullptr;
+        env->GetFloatArrayRegion(jin, 0, (jsize)inCount, h->inHostBuf.data());
+        if (env->ExceptionCheck()) return JNI_FALSE;
+        if (!h->input->copyFromHostTensor(h->inHost)) {
             MLOG("MNN nativeRun copyFromHostTensor failed");
             return JNI_FALSE;
         }
-        delete hostIn;
-        hostIn = nullptr;
-        env->ReleaseFloatArrayElements(jin, src, JNI_ABORT);
-        src = nullptr;
-        if (env->ExceptionCheck()) return JNI_FALSE;
 
         int rc = h->interp->runSession(h->sess);
-        if (rc != 0) return JNI_FALSE;
-
-        dst = env->GetFloatArrayElements(jout, nullptr);
-        if (!dst) return JNI_FALSE;
-        if (env->ExceptionCheck()) {
-            env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
-            dst = nullptr;
+        if (rc != 0) {
+            MLOG("MNN nativeRun runSession failed with rc=%d", rc);
             return JNI_FALSE;
         }
-        hostOut = MNN::Tensor::create(h->outDims, ht, dst, outDimType);
-        if (!hostOut) {
-            env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
-            dst = nullptr;
-            MLOG("MNN nativeRun output host tensor creation failed");
-            return JNI_FALSE;
-        }
-        if (!h->output->copyToHostTensor(hostOut)) {
-            delete hostOut;
-            hostOut = nullptr;
-            env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT);
-            dst = nullptr;
+        if (!h->output->copyToHostTensor(h->outHost)) {
             MLOG("MNN nativeRun copyToHostTensor failed");
             return JNI_FALSE;
         }
-        delete hostOut;
-        hostOut = nullptr;
-        env->ReleaseFloatArrayElements(jout, dst, 0);
-        dst = nullptr;
+        env->SetFloatArrayRegion(jout, 0, (jsize)outCount, h->outHostBuf.data());
         if (env->ExceptionCheck()) return JNI_FALSE;
         return JNI_TRUE;
     } catch (const std::exception& e) {
-        if (hostIn) { delete hostIn; hostIn = nullptr; }
-        if (hostOut) { delete hostOut; hostOut = nullptr; }
-        if (src) { env->ReleaseFloatArrayElements(jin, src, JNI_ABORT); src = nullptr; }
-        if (dst) { env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT); dst = nullptr; }
         MLOG("MNN nativeRun exception: %s", e.what());
         return JNI_FALSE;
     } catch (...) {
-        if (hostIn) { delete hostIn; hostIn = nullptr; }
-        if (hostOut) { delete hostOut; hostOut = nullptr; }
-        if (src) { env->ReleaseFloatArrayElements(jin, src, JNI_ABORT); src = nullptr; }
-        if (dst) { env->ReleaseFloatArrayElements(jout, dst, JNI_ABORT); dst = nullptr; }
         MLOG("MNN nativeRun exception: unknown");
         return JNI_FALSE;
     }

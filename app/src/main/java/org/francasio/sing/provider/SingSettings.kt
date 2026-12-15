@@ -117,63 +117,136 @@ object SingSettings {
         @Volatile
         var value: T = default
 
-        override fun getValue(thisRef: Any?, property: KProperty<*>): T = value
+        open fun currentValue(): T = value
+        open fun setCurrentValue(newValue: T) { value = newValue }
+
+        override fun getValue(thisRef: Any?, property: KProperty<*>): T = currentValue()
         override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
-            this.value = value
+            setCurrentValue(value)
         }
 
-        abstract fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean)
-        abstract fun writePrefs(editor: SharedPreferences.Editor)
-        abstract fun writeBundle(bundle: Bundle)
-        abstract fun readBundle(bundle: Bundle)
+        abstract fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        )
+
+        abstract fun write(sink: SettingsSink)
     }
 
-    private class BoolSpec(
+    private open class BoolSpec(
         key: String,
         default: Boolean,
         val cacheDefault: Boolean = default,
         val dynamicDefault: ((Context) -> Boolean)? = null,
         synced: Boolean = true
     ) : SettingSpec<Boolean>(key, default, synced) {
-        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
-            value = if (dynamicDefault != null && context != null && !prefs.contains(key)) {
+        override fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        ) {
+            val fallback = when {
+                keepMissing -> value
+                fromCache -> cacheDefault
+                else -> default
+            }
+            value = if (dynamicDefault != null && context != null && !keepMissing && !source.contains(key)) {
                 dynamicDefault.invoke(context)
             } else {
-                prefs.getBoolean(key, if (fromCache) cacheDefault else default)
+                source.getBoolean(key, fallback)
             }
         }
 
-        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putBoolean(key, value) }
-        override fun writeBundle(bundle: Bundle) { bundle.putBoolean(key, value) }
-        override fun readBundle(bundle: Bundle) { value = bundle.getBoolean(key, value) }
+        override fun write(sink: SettingsSink) { sink.putBoolean(key, value) }
     }
 
-    private class IntSpec(
+    private open class IntSpec(
         key: String,
         default: Int,
         synced: Boolean = true
     ) : SettingSpec<Int>(key, default, synced) {
-        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
-            value = prefs.getInt(key, default)
+        override fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        ) {
+            value = source.getInt(key, if (keepMissing) value else default)
         }
 
-        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putInt(key, value) }
-        override fun writeBundle(bundle: Bundle) { bundle.putInt(key, value) }
-        override fun readBundle(bundle: Bundle) { value = bundle.getInt(key, value) }
+        override fun write(sink: SettingsSink) { sink.putInt(key, value) }
     }
 
-    private class StringSpec(
+    private open class StringSpec(
         key: String,
         default: String,
         val sanitize: (String?) -> String = { it ?: "" }
     ) : SettingSpec<String>(key, default) {
-        override fun readPrefs(prefs: SharedPreferences, context: Context?, fromCache: Boolean) {
-            value = sanitize(prefs.getString(key, default))
+        override fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        ) {
+            value = sanitize(source.getString(key, if (keepMissing) value else default))
         }
 
-        override fun writePrefs(editor: SharedPreferences.Editor) { editor.putString(key, value) }
-        override fun writeBundle(bundle: Bundle) { bundle.putString(key, value) }
-        override fun readBundle(bundle: Bundle) { value = sanitize(bundle.getString(key, value)) }
+        override fun write(sink: SettingsSink) { sink.putString(key, value) }
+    }
+
+    private class HardwareTargetSpec : StringSpec(KEY_HARDWARE_TARGET, TARGET_NPU) {
+        override fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        ) {
+            val fallback = if (keepMissing) {
+                if (SingSettings.hardwareTarget == TARGET_CPU) TARGET_CPU else TARGET_NPU
+            } else {
+                TARGET_NPU
+            }
+            value = source.resolveHardwareTarget(fallback)
+        }
+
+        override fun write(sink: SettingsSink) {
+            val target = value
+            sink.putString(KEY_HARDWARE_TARGET, target)
+                .putBoolean(KEY_FORCE_CPU, target == TARGET_CPU)
+        }
+    }
+
+    private class ForceCpuSpec : BoolSpec(KEY_FORCE_CPU, false) {
+        override fun currentValue(): Boolean = SingSettings.hardwareTarget == TARGET_CPU
+
+        override fun setCurrentValue(newValue: Boolean) {
+            SingSettings.hardwareTarget = if (newValue) TARGET_CPU else TARGET_NPU
+        }
+
+        override fun read(
+            source: SettingsSource,
+            context: Context?,
+            fromCache: Boolean,
+            keepMissing: Boolean
+        ) {
+            val fallback = if (keepMissing) {
+                if (SingSettings.hardwareTarget == TARGET_CPU) TARGET_CPU else TARGET_NPU
+            } else {
+                TARGET_NPU
+            }
+            val target = source.resolveHardwareTarget(fallback)
+            if (SingSettings.hardwareTarget != target) SingSettings.hardwareTarget = target
+            value = target == TARGET_CPU
+        }
+
+        override fun write(sink: SettingsSink) {
+            val target = SingSettings.hardwareTarget
+            sink.putString(KEY_HARDWARE_TARGET, target)
+                .putBoolean(KEY_FORCE_CPU, target == TARGET_CPU)
+        }
     }
 
     private val specs = mutableListOf<SettingSpec<*>>()
@@ -230,7 +303,8 @@ object SingSettings {
     var threadCount: Int by intSetting(KEY_THREAD_COUNT, 4)
     var ecoMode: Boolean by boolSetting(KEY_ECO_MODE, true)
     var mnnLowPrecision: Boolean by boolSetting(KEY_MNN_LOW_PRECISION, true)
-    var hardwareTarget: String by stringSetting(KEY_HARDWARE_TARGET, TARGET_NPU)
+    var hardwareTarget: String by register(HardwareTargetSpec())
+    var forceCpu: Boolean by register(ForceCpuSpec())
     var selectedModelId: String by stringSetting(KEY_SELECTED_MODEL, DEFAULT_MODEL_ID, ::sanitizeModelId)
     var hasDownloadedModels: Boolean by boolSetting(KEY_HAS_DOWNLOADED_MODELS, false)
     var allowZeroFloor: Boolean by boolSetting(KEY_ALLOW_ZERO_FLOOR, false)
@@ -256,14 +330,8 @@ object SingSettings {
     )
 
     val booleanKeys: Set<String> by lazy {
-        specs.filterIsInstance<BoolSpec>().mapTo(linkedSetOf(KEY_FORCE_CPU)) { it.key }
+        specs.filterIsInstance<BoolSpec>().mapTo(linkedSetOf()) { it.key }
     }
-
-    var forceCpu: Boolean
-        get() = hardwareTarget == TARGET_CPU
-        set(value) {
-            hardwareTarget = if (value) TARGET_CPU else TARGET_NPU
-        }
 
     // --- Non-synced / runtime & heartbeat state ---
 
@@ -286,20 +354,32 @@ object SingSettings {
     private fun prefsNameFor(context: Context): String =
         if (context.packageName == MODULE_PACKAGE) PREFS_MODULE else PREFS_CACHE
 
-    private fun resolveTarget(prefs: SharedPreferences, fallbackCpu: Boolean): String =
-        prefs.getString(KEY_HARDWARE_TARGET, null) ?: if (fallbackCpu) TARGET_CPU else TARGET_NPU
+    internal fun loadSettingsFrom(
+        source: SettingsSource,
+        context: Context? = null,
+        fromCache: Boolean = false,
+        syncedOnly: Boolean = false,
+        keepMissing: Boolean = false
+    ) {
+        for (spec in specs) {
+            if (!syncedOnly || spec.synced) {
+                spec.read(source, context, fromCache, keepMissing)
+            }
+        }
+    }
 
-    /** Keeps the legacy force_cpu boolean in sync whenever hardware_target is persisted. */
-    private fun SharedPreferences.Editor.putHardwareTarget(target: String): SharedPreferences.Editor =
-        putString(KEY_HARDWARE_TARGET, target).putBoolean(KEY_FORCE_CPU, target == TARGET_CPU)
+    internal fun writeSettingsTo(sink: SettingsSink, syncedOnly: Boolean = true) {
+        for (spec in specs) {
+            if (!syncedOnly || spec.synced) {
+                spec.write(sink)
+            }
+        }
+    }
 
     // Called by MainActivity (module app) & SingSettingsProvider
     fun loadLocal(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        for (spec in specs) {
-            spec.readPrefs(prefs, context, fromCache = false)
-        }
-        hardwareTarget = resolveTarget(prefs, prefs.getBoolean(KEY_FORCE_CPU, false))
+        loadSettingsFrom(PrefsSource(prefs), context, fromCache = false, syncedOnly = false)
         if (selectedModelId.isNotEmpty()) {
             org.francasio.sing.util.ModelLoader.loadSelectedModel(context)
         }
@@ -311,25 +391,31 @@ object SingSettings {
 
     fun loadCached(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
-        for (spec in specs) {
-            if (spec.synced) {
-                spec.readPrefs(prefs, context = null, fromCache = true)
-            }
-        }
-        hardwareTarget = resolveTarget(prefs, prefs.getBoolean(KEY_FORCE_CPU, false))
+        loadSettingsFrom(
+            PrefsSource(prefs),
+            context = null,
+            fromCache = true,
+            syncedOnly = true
+        )
     }
 
     private fun readBoolFlag(context: Context?, spec: BoolSpec): Boolean {
-        if (context == null) return spec.value
+        if (context == null) return spec.currentValue()
         val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
-        spec.readPrefs(prefs, context, fromCache = prefsNameFor(context) == PREFS_CACHE)
-        return spec.value
+        spec.read(
+            PrefsSource(prefs),
+            context,
+            fromCache = prefsNameFor(context) == PREFS_CACHE,
+            keepMissing = false
+        )
+        return spec.currentValue()
     }
 
     private fun writeBoolFlag(context: Context, spec: BoolSpec, enabled: Boolean) {
-        spec.value = enabled
-        context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
-            .edit().putBoolean(spec.key, enabled).apply()
+        spec.setCurrentValue(enabled)
+        val editor = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE).edit()
+        spec.write(PrefsSink(editor))
+        editor.apply()
         broadcastSettings(context)
         onLocalSettingsChanged?.invoke()
     }
@@ -460,15 +546,34 @@ object SingSettings {
         return if ((System.currentTimeMillis() - ts) < 120_000) "$manager (Active)" else manager
     }
 
+    internal fun writeBooleanSetting(sink: SettingsSink, key: String, value: Boolean): Boolean {
+        val spec = specsByKey[key] as? BoolSpec ?: return false
+        spec.setCurrentValue(value)
+        spec.write(sink)
+        return true
+    }
+
+    internal fun writeStringSetting(sink: SettingsSink, key: String, value: String): Boolean {
+        val spec = specsByKey[key] as? StringSpec ?: return false
+        spec.setCurrentValue(spec.sanitize(value))
+        spec.write(sink)
+        return true
+    }
+
+    internal fun writeIntSetting(sink: SettingsSink, key: String, value: Int): Boolean {
+        val spec = specsByKey[key] as? IntSpec ?: return false
+        spec.setCurrentValue(value)
+        spec.write(sink)
+        return true
+    }
+
     fun saveLocal(context: Context, key: String, value: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        if (key == KEY_FORCE_CPU) {
-            hardwareTarget = if (value) TARGET_CPU else TARGET_NPU
-            prefs.edit().putHardwareTarget(hardwareTarget).apply()
-        } else {
-            prefs.edit().putBoolean(key, value).apply()
-            (specsByKey[key] as? BoolSpec)?.value = value
+        val editor = prefs.edit()
+        if (!writeBooleanSetting(PrefsSink(editor), key, value)) {
+            editor.putBoolean(key, value)
         }
+        editor.apply()
         onLocalSettingsChanged?.invoke()
     }
 
@@ -480,20 +585,18 @@ object SingSettings {
 
     fun saveLocalString(context: Context, key: String, value: String) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        prefs.edit().putString(key, value).apply()
-        (specsByKey[key] as? StringSpec)?.let { it.value = it.sanitize(value) }
-        when (key) {
-            KEY_SELECTED_MODEL -> {
-                if (value.isNotEmpty()) {
-                    org.francasio.sing.util.ModelLoader.findCatalogModel(value)?.let {
-                        org.francasio.sing.util.ModelLoader.saveSelectedModel(context, it)
-                    }
-                } else {
-                    org.francasio.sing.util.ModelLoader.clearSelectedModel(context)
+        val editor = prefs.edit()
+        if (!writeStringSetting(PrefsSink(editor), key, value)) {
+            editor.putString(key, value)
+        }
+        editor.apply()
+        if (key == KEY_SELECTED_MODEL) {
+            if (value.isNotEmpty()) {
+                org.francasio.sing.util.ModelLoader.findCatalogModel(value)?.let {
+                    org.francasio.sing.util.ModelLoader.saveSelectedModel(context, it)
                 }
-            }
-            KEY_HARDWARE_TARGET -> {
-                prefs.edit().putHardwareTarget(value).apply()
+            } else {
+                org.francasio.sing.util.ModelLoader.clearSelectedModel(context)
             }
         }
         onLocalSettingsChanged?.invoke()
@@ -501,8 +604,11 @@ object SingSettings {
 
     fun saveLocalInt(context: Context, key: String, value: Int) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        prefs.edit().putInt(key, value).apply()
-        (specsByKey[key] as? IntSpec)?.value = value
+        val editor = prefs.edit()
+        if (!writeIntSetting(PrefsSink(editor), key, value)) {
+            editor.putInt(key, value)
+        }
+        editor.apply()
         onLocalSettingsChanged?.invoke()
     }
 
@@ -605,7 +711,7 @@ object SingSettings {
 
     /** Persists a boolean setting from inside the Apple Music process via the module provider. */
     fun saveRemoteBooleanSetting(context: Context, key: String, value: Boolean) {
-        (specsByKey[key] as? BoolSpec)?.value = value
+        (specsByKey[key] as? BoolSpec)?.setCurrentValue(value)
         pushRemoteSetting(context, key, value)
         onChangeCallback?.invoke()
     }
@@ -650,11 +756,8 @@ object SingSettings {
     }
 
     fun writeToBundle(bundle: Bundle, hasModels: Boolean = hasDownloadedModels) {
-        for (spec in specs) {
-            if (spec.synced) spec.writeBundle(bundle)
-        }
+        writeSettingsTo(BundleSink(bundle), syncedOnly = true)
         bundle.putBoolean(KEY_HAS_DOWNLOADED_MODELS, hasModels)
-        bundle.putBoolean(KEY_FORCE_CPU, forceCpu)
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -694,11 +797,13 @@ object SingSettings {
             val uri = Uri.parse("content://org.francasio.sing.provider")
             val bundle = context.contentResolver.call(uri, METHOD_GET_SETTINGS, null, null)
             if (bundle != null) {
-                for (spec in specs) {
-                    if (spec.synced) spec.readBundle(bundle)
-                }
-                hardwareTarget = bundle.getString(KEY_HARDWARE_TARGET)
-                    ?: if (bundle.getBoolean(KEY_FORCE_CPU, forceCpu)) TARGET_CPU else TARGET_NPU
+                loadSettingsFrom(
+                    BundleSource(bundle),
+                    context = null,
+                    fromCache = false,
+                    syncedOnly = true,
+                    keepMissing = true
+                )
 
                 bundle.getString("selected_model_json")?.let { json ->
                     org.francasio.sing.util.ModelLoader.registerSelectedModelJson(json)?.let { info ->
@@ -715,10 +820,7 @@ object SingSettings {
 
                 try {
                     val editor = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE).edit()
-                    for (spec in specs) {
-                        if (spec.synced) spec.writePrefs(editor)
-                    }
-                    editor.putBoolean(KEY_FORCE_CPU, forceCpu)
+                    writeSettingsTo(PrefsSink(editor), syncedOnly = true)
                     editor.apply()
                 } catch (_: Throwable) {}
 
@@ -850,4 +952,58 @@ object SingSettings {
             Log.w(TAG, "Failed to send REQUEST_SETTINGS: ${t.message}")
         }
     }
+}
+
+internal interface SettingsSource {
+    fun contains(key: String): Boolean
+    fun getBoolean(key: String, default: Boolean): Boolean
+    fun getInt(key: String, default: Int): Int
+    fun getString(key: String, default: String?): String?
+}
+
+internal interface SettingsSink {
+    fun putBoolean(key: String, value: Boolean): SettingsSink
+    fun putInt(key: String, value: Int): SettingsSink
+    fun putString(key: String, value: String): SettingsSink
+}
+
+private class PrefsSource(private val prefs: SharedPreferences) : SettingsSource {
+    override fun contains(key: String): Boolean = prefs.contains(key)
+    override fun getBoolean(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
+    override fun getInt(key: String, default: Int): Int = prefs.getInt(key, default)
+    override fun getString(key: String, default: String?): String? = prefs.getString(key, default)
+}
+
+private class PrefsSink(private val editor: SharedPreferences.Editor) : SettingsSink {
+    override fun putBoolean(key: String, value: Boolean): SettingsSink = apply { editor.putBoolean(key, value) }
+    override fun putInt(key: String, value: Int): SettingsSink = apply { editor.putInt(key, value) }
+    override fun putString(key: String, value: String): SettingsSink = apply { editor.putString(key, value) }
+}
+
+private class BundleSource(private val bundle: Bundle) : SettingsSource {
+    override fun contains(key: String): Boolean = bundle.containsKey(key)
+    override fun getBoolean(key: String, default: Boolean): Boolean = bundle.getBoolean(key, default)
+    override fun getInt(key: String, default: Int): Int = bundle.getInt(key, default)
+    override fun getString(key: String, default: String?): String? =
+        if (bundle.containsKey(key)) bundle.getString(key) ?: default else default
+}
+
+private class BundleSink(private val bundle: Bundle) : SettingsSink {
+    override fun putBoolean(key: String, value: Boolean): SettingsSink = apply { bundle.putBoolean(key, value) }
+    override fun putInt(key: String, value: Int): SettingsSink = apply { bundle.putInt(key, value) }
+    override fun putString(key: String, value: String): SettingsSink = apply { bundle.putString(key, value) }
+}
+
+private fun SettingsSource.resolveHardwareTarget(fallback: String): String {
+    if (contains(SingSettings.KEY_HARDWARE_TARGET)) {
+        getString(SingSettings.KEY_HARDWARE_TARGET, null)?.let { return it }
+    }
+    if (contains(SingSettings.KEY_FORCE_CPU)) {
+        return if (getBoolean(SingSettings.KEY_FORCE_CPU, false)) {
+            SingSettings.TARGET_CPU
+        } else {
+            SingSettings.TARGET_NPU
+        }
+    }
+    return fallback
 }

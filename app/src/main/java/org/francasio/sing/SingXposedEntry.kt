@@ -25,6 +25,7 @@ import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
 import org.francasio.sing.hooks.VocalControlState
 import org.francasio.sing.update.UpdatePopupInjector
+import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
 import org.francasio.sing.util.SizedDrawable
 import java.io.File
@@ -69,7 +70,7 @@ class SingXposedEntry : XposedModule() {
             onVocalControlSeen = { currentVocalCtrl = WeakReference(it) },
             currentVocalControl = { currentVocalCtrl?.get() },
             attachScrollWheelHandler = ::attachScrollWheelHandler,
-            getSliderFraction = ::getVocalSliderFraction,
+            getSliderFraction = { getVocalSliderFraction(it) },
             setSliderFraction = ::setVocalSliderFractionField,
             updateSliderIcon = ::updateSliderIcon,
             defaultVocalFloor = { defaultM0 },
@@ -377,8 +378,10 @@ class SingXposedEntry : XposedModule() {
             instance?.lyricsHooks?.onSettingsChanged()
         }
 
-        fun getVocalSliderFraction(vocalCtrl: View): Float =
-            VocalControlState.readSliderFraction(vocalCtrl, audioProcessor?.vocalLevel ?: 0f)
+        fun getVocalSliderFraction(
+            vocalCtrl: View,
+            fallback: Float = audioProcessor?.vocalLevel ?: 0f
+        ): Float = VocalControlState.readSliderFraction(vocalCtrl, fallback)
 
         fun setVocalSliderFractionField(vocalCtrl: View, value: Float) {
             val safeValue = if (value.isNaN() || value.isInfinite()) 0.0f else value.coerceIn(0.0f, 1.0f)
@@ -595,34 +598,15 @@ class SingXposedEntry : XposedModule() {
 
             // Load instrumental icon from module drawable resource
             try {
-                val path = resolvedModulePath
-                val moduleRes = if (!path.isNullOrEmpty()) {
-                    try {
-                        val assetManager = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance() as android.content.res.AssetManager
-                        val addAssetPath = assetManager.javaClass.getMethod("addAssetPath", String::class.java)
-                        val cookie = addAssetPath.invoke(assetManager, path) as? Int ?: 0
-                        if (cookie == 0) throw IllegalStateException("addAssetPath failed")
-                        android.content.res.Resources(assetManager, context.resources.displayMetrics, context.resources.configuration)
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "AssetManager load failed for slider icon", t)
-                        context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)?.resources
-                    }
-                } else {
-                    context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)?.resources
-                }
-                val res = moduleRes
-                val resId = res?.getIdentifier("ic_slider_instrumental", "drawable", "org.francasio.sing") ?: 0
-                if (res != null && resId != 0) {
-                    val rawDrawable = androidx.core.content.res.ResourcesCompat.getDrawable(res, resId, context.theme)
-                    if (rawDrawable != null) {
-                        val targetW = defaultMicDrawable?.intrinsicWidth?.takeIf { it > 0 }
-                            ?: (36 * context.resources.displayMetrics.density).toInt()
-                        val targetH = defaultMicDrawable?.intrinsicHeight?.takeIf { it > 0 }
-                            ?: (36 * context.resources.displayMetrics.density).toInt()
-                        cachedInstrumentalDrawable = SizedDrawable(rawDrawable, targetW, targetH)
-                        Log.i(TAG, "Loaded ic_slider_instrumental from module drawable (${targetW}x${targetH})")
-                        return cachedInstrumentalDrawable
-                    }
+                val rawDrawable = ModuleResources.getDrawable(context, "ic_slider_instrumental")
+                if (rawDrawable != null) {
+                    val targetW = defaultMicDrawable?.intrinsicWidth?.takeIf { it > 0 }
+                        ?: (36 * context.resources.displayMetrics.density).toInt()
+                    val targetH = defaultMicDrawable?.intrinsicHeight?.takeIf { it > 0 }
+                        ?: (36 * context.resources.displayMetrics.density).toInt()
+                    cachedInstrumentalDrawable = SizedDrawable(rawDrawable, targetW, targetH)
+                    Log.i(TAG, "Loaded ic_slider_instrumental from module drawable (${targetW}x${targetH})")
+                    return cachedInstrumentalDrawable
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed to load ic_slider_instrumental: ${t.message}")
@@ -631,16 +615,16 @@ class SingXposedEntry : XposedModule() {
             return cachedInstrumentalDrawable
         }
 
-        fun readSliderFraction(ctrl: View): Float =
-            VocalControlState.readSliderFraction(ctrl, audioProcessor?.vocalLevel ?: 1.0f)
-
         fun updateSliderIcon(vocalCtrl: View, sliderFraction: Float? = null) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 mainHandler.post { updateSliderIcon(vocalCtrl, sliderFraction) }
                 return
             }
             try {
-                val fraction = sliderFraction ?: readSliderFraction(vocalCtrl)
+                val fraction = sliderFraction ?: getVocalSliderFraction(
+                    vocalCtrl,
+                    audioProcessor?.vocalLevel ?: 1.0f
+                )
 
                 val binding = try {
                     ReflectionUtils.getObjectField(vocalCtrl, "e")
@@ -666,7 +650,7 @@ class SingXposedEntry : XposedModule() {
                                 val ctrl = currentVocalCtrl?.get()
                                 val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
-                                    readSliderFraction(ctrl)
+                                    getVocalSliderFraction(ctrl, audioProcessor?.vocalLevel ?: 1.0f)
                                 } catch (_: Throwable) { 0f } else 0f
                                 if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
                                     isSingOnNow && frac >= 0.5f &&
@@ -721,7 +705,7 @@ class SingXposedEntry : XposedModule() {
                                 val ctrl = currentVocalCtrl?.get()
                                 val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
-                                    readSliderFraction(ctrl)
+                                    getVocalSliderFraction(ctrl, audioProcessor?.vocalLevel ?: 1.0f)
                                 } catch (_: Throwable) { 0f } else 0f
                                 if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
                                     isSingOnNow && frac >= 0.5f &&
@@ -741,7 +725,7 @@ class SingXposedEntry : XposedModule() {
                                 val ctrl = currentVocalCtrl?.get()
                                 val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
-                                    readSliderFraction(ctrl)
+                                    getVocalSliderFraction(ctrl, audioProcessor?.vocalLevel ?: 1.0f)
                                 } catch (_: Throwable) { 0f } else 0f
                                 if (org.francasio.sing.provider.SingSettings.twoWaySlider &&
                                     isSingOnNow && frac >= 0.5f

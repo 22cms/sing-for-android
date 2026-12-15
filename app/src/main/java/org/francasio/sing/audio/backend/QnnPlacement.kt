@@ -19,9 +19,10 @@ internal object QnnPlacement {
         }.associate { it.name to it.op }
 
     private val synthesizedOutputDqRegex = Regex("DequantizeLinear_token_\\d+")
+    private val supportedProviders = setOf("QNNExecutionProvider", "CPUExecutionProvider")
 
     fun classify(kernels: List<Kernel>, boundaries: Map<String, String>): Kind {
-        if (kernels.isEmpty() || kernels.any { it.provider !in setOf("QNNExecutionProvider", "CPUExecutionProvider") }) {
+        if (kernels.isEmpty() || kernels.any { it.provider !in supportedProviders }) {
             return Kind.UNVERIFIED
         }
         val qnnCount = kernels.count { it.provider == "QNNExecutionProvider" }
@@ -68,18 +69,20 @@ internal object QnnPlacement {
             error("Invalid protobuf varint")
         }
         fun fields(end: Long, consume: (Int, Long) -> Unit) {
+            require(end >= input.filePointer) { "Invalid protobuf field boundary" }
             while (input.filePointer < end) {
                 val key = varint()
-                require(key ushr 3 > 0)
+                val fieldNumber = key ushr 3
+                require(fieldNumber in 1L..0x1FFF_FFFFL) { "Invalid protobuf field number" }
                 when ((key and 7).toInt()) {
                     0 -> varint()
                     1 -> { require(end - input.filePointer >= 8); input.seek(input.filePointer + 8) }
                     5 -> { require(end - input.filePointer >= 4); input.seek(input.filePointer + 4) }
                     2 -> {
                         val size = varint()
-                        require(size >= 0 && size <= end - input.filePointer)
+                        require(size >= 0 && size <= end - input.filePointer) { "Invalid protobuf length" }
                         val next = input.filePointer + size
-                        consume((key ushr 3).toInt(), next)
+                        consume(fieldNumber.toInt(), next)
                         require(input.filePointer <= next)
                         input.seek(next)
                     }
@@ -117,7 +120,10 @@ internal object QnnPlacement {
                         }
                         11, 12 -> fields(graphEnd) { infoField, infoEnd ->
                             if (infoField == 1) {
-                                (if (graphField == 11) inputs else outputs).add(text(infoEnd))
+                                val name = text(infoEnd)
+                                if (name.isNotEmpty()) {
+                                    (if (graphField == 11) inputs else outputs).add(name)
+                                }
                             }
                         }
                     }

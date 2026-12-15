@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import org.francasio.sing.LyricsBlurCascade
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 object BlurRenderer {
@@ -15,11 +17,15 @@ object BlurRenderer {
     /** ...with cubic-bezier(0.61, 1, 0.88, 1). */
     private val transitionInterpolator = android.view.animation.PathInterpolator(0.61f, 1f, 0.88f, 1f)
 
-    private val currentBlurRadii = java.util.WeakHashMap<View, Float>()
-    private val targetBlurRadii = java.util.WeakHashMap<View, Float>()
-    private val blurAnimators = java.util.WeakHashMap<View, android.animation.ValueAnimator>()
+    private val currentBlurRadii: MutableMap<View, Float> =
+        Collections.synchronizedMap(WeakHashMap<View, Float>())
+    private val targetBlurRadii: MutableMap<View, Float> =
+        Collections.synchronizedMap(WeakHashMap<View, Float>())
+    private val blurAnimators: MutableMap<View, android.animation.ValueAnimator> =
+        Collections.synchronizedMap(WeakHashMap<View, android.animation.ValueAnimator>())
     private val blurEffects = android.util.LruCache<Int, RenderEffect>(64)
 
+    @Synchronized
     private fun renderBlur(view: View, radius: Float) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
         // Quarter-pixel steps: RenderEffect is bilinear, so finer steps only cost GPU work.
@@ -39,6 +45,7 @@ object BlurRenderer {
         }
     }
 
+    @Synchronized
     fun setBlur(view: View, targetRadius: Float) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
         if (targetBlurRadii[view] == targetRadius) return
@@ -57,9 +64,7 @@ object BlurRenderer {
             addUpdateListener { renderBlur(view, it.animatedValue as Float) }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (blurAnimators[view] !== animation) return
-                    blurAnimators.remove(view)
-                    renderBlur(view, targetRadius)
+                    onBlurAnimationEnd(view, animation, targetRadius)
                 }
             })
         }
@@ -67,7 +72,19 @@ object BlurRenderer {
         animator.start()
     }
 
+    @Synchronized
+    private fun onBlurAnimationEnd(
+        view: View,
+        animation: android.animation.Animator,
+        targetRadius: Float
+    ) {
+        if (blurAnimators[view] !== animation) return
+        blurAnimators.remove(view)
+        renderBlur(view, targetRadius)
+    }
+
     /** Drops the blur (the reference does this while the user scrolls). */
+    @Synchronized
     fun zeroBlur(view: View) {
         blurAnimators.remove(view)?.cancel()
         targetBlurRadii[view] = 0f
@@ -76,6 +93,7 @@ object BlurRenderer {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) view.setRenderEffect(null)
     }
 
+    @Synchronized
     fun resetViewBlur(view: View) {
         blurAnimators.remove(view)?.cancel()
         targetBlurRadii.remove(view)
@@ -103,6 +121,54 @@ class LyricsResourceIds {
 }
 
 object LyricsRowClassifier {
+    private data class IdsSnapshot(
+        val karaokeFlexId: Int,
+        val karaokeBgFlexId: Int,
+        val karaokeTranslationId: Int,
+        val karaokeBgTranslationId: Int,
+        val songLyricsLineId: Int,
+        val lyricsLineTextSizeId: Int,
+        val songLyricsLineContainerId: Int,
+        val writersCreditsLineId: Int,
+        val instrumentalRootId: Int,
+        val creditsBtnContainerId: Int,
+        val lyricsMainContentId: Int,
+        val staticLyricsLineId: Int
+    )
+
+    private class RowCache(
+        val ids: IdsSnapshot,
+        var staticRow: Boolean? = null,
+        var instrumental: Boolean? = null,
+        var eligible: Boolean? = null
+    )
+
+    // Weak keys avoid retaining host item views; values only contain ids/flags, not the view.
+    private val rowCache: MutableMap<View, RowCache> =
+        Collections.synchronizedMap(WeakHashMap<View, RowCache>())
+
+    private fun snapshot(ids: LyricsResourceIds) = IdsSnapshot(
+        ids.karaokeFlexId,
+        ids.karaokeBgFlexId,
+        ids.karaokeTranslationId,
+        ids.karaokeBgTranslationId,
+        ids.songLyricsLineId,
+        ids.lyricsLineTextSizeId,
+        ids.songLyricsLineContainerId,
+        ids.writersCreditsLineId,
+        ids.instrumentalRootId,
+        ids.creditsBtnContainerId,
+        ids.lyricsMainContentId,
+        ids.staticLyricsLineId
+    )
+
+    private fun cacheFor(view: View, ids: LyricsResourceIds): RowCache {
+        val snap = snapshot(ids)
+        val existing = rowCache[view]
+        if (existing != null && existing.ids == snap) return existing
+        return RowCache(snap).also { rowCache[view] = it }
+    }
+
     fun resolveKaraokeResourceIds(ids: LyricsResourceIds, res: android.content.res.Resources) {
         if (ids.karaokeFlexId == 0) ids.karaokeFlexId = res.getIdentifier("karaoke_line_flexbox", "id", "com.apple.android.music")
         if (ids.karaokeBgFlexId == 0) ids.karaokeBgFlexId = res.getIdentifier("bg_line_flexbox", "id", "com.apple.android.music")
@@ -131,7 +197,15 @@ object LyricsRowClassifier {
         return false
     }
 
-    fun isStaticRow(ids: LyricsResourceIds, view: View): Boolean {
+    fun isStaticRow(ids: LyricsResourceIds, view: View): Boolean = synchronized(rowCache) {
+        val entry = cacheFor(view, ids)
+        entry.staticRow?.let { return it }
+        val result = computeStaticRow(ids, view)
+        entry.staticRow = result
+        result
+    }
+
+    private fun computeStaticRow(ids: LyricsResourceIds, view: View): Boolean {
         val tag = view.tag?.toString()
         if (view is TextView && view.id == ids.songLyricsLineId && view.text?.contains('\n') == true) return true
         if (tag?.contains("lyrics_line_static", ignoreCase = true) == true ||
@@ -139,7 +213,8 @@ object LyricsRowClassifier {
             (ids.staticLyricsLineId != 0 && view.id == ids.staticLyricsLineId)) return true
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                if (isStaticRow(ids, view.getChildAt(i))) return true
+                val child = view.getChildAt(i) ?: continue
+                if (isStaticRow(ids, child)) return true
             }
         }
         return false
@@ -147,6 +222,16 @@ object LyricsRowClassifier {
 
     fun isInstrumentalRow(ids: LyricsResourceIds, view: View): Boolean {
         try { resolveKaraokeResourceIds(ids, view.resources) } catch (_: Throwable) {}
+        return synchronized(rowCache) {
+            val entry = cacheFor(view, ids)
+            entry.instrumental?.let { return it }
+            val result = computeInstrumentalRow(ids, view)
+            entry.instrumental = result
+            result
+        }
+    }
+
+    private fun computeInstrumentalRow(ids: LyricsResourceIds, view: View): Boolean {
         val tagStr = view.tag?.toString() ?: ""
         if (tagStr.contains("instrumental", ignoreCase = true)) return true
         if (ids.instrumentalRootId != 0 && (view.id == ids.instrumentalRootId || view.findViewById<View>(ids.instrumentalRootId) != null)) return true
@@ -163,6 +248,16 @@ object LyricsRowClassifier {
     fun isEligibleLyricsRow(ids: LyricsResourceIds, view: View): Boolean {
         if (isInstrumentalRow(ids, view)) return false
         try { resolveKaraokeResourceIds(ids, view.resources) } catch (_: Throwable) {}
+        return synchronized(rowCache) {
+            val entry = cacheFor(view, ids)
+            entry.eligible?.let { return it }
+            val result = computeEligibleLyricsRow(ids, view)
+            entry.eligible = result
+            result
+        }
+    }
+
+    private fun computeEligibleLyricsRow(ids: LyricsResourceIds, view: View): Boolean {
         val tagStr = view.tag?.toString() ?: ""
         if (isStaticRow(ids, view) || tagStr.contains("static", ignoreCase = true) ||
             tagStr.contains("credit", ignoreCase = true) ||
@@ -286,9 +381,12 @@ object LyricsBlurHelper {
 }
 
 class LyricsBlurController(val ids: LyricsResourceIds) {
-    private val states = java.util.WeakHashMap<ViewGroup, LyricsBlurState>()
+    private val states: MutableMap<ViewGroup, LyricsBlurState> =
+        Collections.synchronizedMap(WeakHashMap<ViewGroup, LyricsBlurState>())
 
-    fun blurState(rv: ViewGroup): LyricsBlurState = states.getOrPut(rv) { LyricsBlurState() }
+    fun blurState(rv: ViewGroup): LyricsBlurState = synchronized(states) {
+        states.getOrPut(rv) { LyricsBlurState() }
+    }
 
     fun scheduleBlurUpdate(rv: ViewGroup) {
         val state = blurState(rv)

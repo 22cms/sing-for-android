@@ -1,6 +1,11 @@
 package org.francasio.sing.util
 
-/** Shared strict stable-version comparison for model requirements and app updates. */
+/**
+ * Shared strict stable-version comparison for model requirements and app updates.
+ *
+ * Pre-release/build suffixes are deliberately rejected rather than stripped: a pre-release such
+ * as `1.3-rc1` is not treated as equal to (or newer than) the stable `1.3`.
+ */
 internal object VersionUtils {
     private val stablePattern = Regex("^v?(\\d+(?:\\.\\d+)*)$", RegexOption.IGNORE_CASE)
 
@@ -27,5 +32,11 @@ internal object VersionUtils {
         val req = parseStable(required) ?: return false
         val cur = parseStable(current) ?: return false
         return compareParts(cur, req) >= 0
+    }
+
+    fun sameStable(left: String, right: String): Boolean {
+        val a = parseStable(left) ?: return false
+        val b = parseStable(right) ?: return false
+        return compareParts(a, b) == 0
     }
 }

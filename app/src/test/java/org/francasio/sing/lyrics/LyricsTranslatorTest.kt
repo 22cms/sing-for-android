@@ -447,4 +447,142 @@ class LyricsTranslatorTest {
         assertFalse(LyricsTranslator.hasTranslation(translated, "en"))
         assertFalse(LyricsTranslator.hasTranslation(ttml, "it"))
     }
+
+    @Test
+    fun xmlTagsInsideCommentsAndProcessingInstructionsAreIgnored() {
+        val source = "<tt xml:lang='it-IT'>" +
+            "<!-- <tt xml:lang=\"en\"><p>fake</p></tt> -->" +
+            "<?xml-stylesheet href=\"x\"?>" +
+            "<head><metadata/></head><body><div>" +
+            "<p begin='00:00:01.000' end='00:00:02.000'>Real &amp; line</p>" +
+            "</div></body></tt>"
+
+        assertEquals("it-IT", LyricsTranslator.lyricsLanguage(source))
+        assertEquals(listOf("Real & line"), LyricsTranslator.lineTexts(source))
+        assertTrue(LyricsTranslator.hasSync(source))
+    }
+
+    @Test
+    fun uppercaseParagraphsAndSingleQuotedKeysAreTranslated() {
+        val source = "<tt><head><metadata/></head><body><div>" +
+            "<P begin='00:00:01.000' itunes:key=''>One &amp; two</P>" +
+            "<p begin='00:00:02.000' end='00:00:03.000'>Two</p>" +
+            "</div></body></tt>"
+
+        val out = requireNotNull(
+            LyricsTranslator.embedTranslations(
+                source,
+                listOf(
+                    LyricsTranslator.TranslationLine("Uno"),
+                    LyricsTranslator.TranslationLine("Due")
+                ),
+                "it"
+            )
+        )
+
+        assertTrue(out.contains("<P begin='00:00:01.000' itunes:key=\"L1\">One &amp; two</P>"))
+        assertTrue(out.contains("<p begin='00:00:02.000' end='00:00:03.000' itunes:key=\"L2\">Two</p>"))
+        assertTrue(out.contains("<text for=\"L1\">Uno</text>"))
+        assertTrue(out.contains("<text for=\"L2\">Due</text>"))
+    }
+
+    @Test
+    fun sidecarInsertionSkipsCommentsAndExpandsSelfClosingMetadata() {
+        val source = "<tt><head><metadata>" +
+            "<!-- <iTunesMetadata>fake</iTunesMetadata> -->" +
+            "<iTunesMetadata/></metadata></head><body><div>" +
+            "<p begin='00:00:01.000' end='00:00:02.000'>One</p>" +
+            "</div></body></tt>"
+
+        val out = requireNotNull(
+            LyricsTranslator.embedTranslations(
+                source,
+                listOf(LyricsTranslator.TranslationLine("Uno & due")),
+                "it"
+            )
+        )
+
+        assertTrue(out.contains("<!-- <iTunesMetadata>fake</iTunesMetadata> -->"))
+        assertEquals(1, Regex("<translations\\b").findAll(out).count())
+        assertTrue(out.contains("<text for=\"L1\">Uno &amp; due</text>"))
+    }
+
+    @Test
+    fun stripTranslationsRemovesNestedAndSelfClosingRoleSpans() {
+        val source = "<tt><body><div><p>" +
+            "Hi <span ttm:role='x-translation' xml:lang='it'>Ciao " +
+            "<span ttm:role='x-bg'>bg</span></span>" +
+            "<span ttm:role=\"x-translation\"/>" +
+            " end<!-- <span ttm:role=\"x-translation\">comment</span> --></p></div></body></tt>"
+
+        val stripped = LyricsTranslator.stripTranslations(source)
+
+        assertFalse(stripped.contains("Ciao"))
+        assertFalse(stripped.contains("x-translation/"))
+        assertTrue(stripped.contains("Hi  end"))
+        assertTrue(stripped.contains("<!-- <span ttm:role=\"x-translation\">comment</span> -->"))
+    }
+
+    @Test
+    fun commentedTranslationsDoNotCount() {
+        val source = "<tt><body><div><p>" +
+            "<!-- <span ttm:role=\"x-translation\" xml:lang=\"it\">Ciao</span> -->" +
+            "<!-- <translations><translation xml:lang='it'><text>Ciao</text></translation></translations> -->" +
+            "Hello</p></div></body></tt>"
+
+        assertFalse(LyricsTranslator.hasTranslation(source, "it"))
+    }
+
+    @Test
+    fun sidecarTranslationIsFoundWithSingleQuotesAndAttributeOrder() {
+        val source = "<tt><head><metadata><iTunesMetadata>" +
+            "<translations><translation automaticallyCreated=\"true\" xml:lang='it-IT'>" +
+            "<text for='L1'>Ciao</text></translation></translations>" +
+            "</iTunesMetadata></metadata></head><body><div><p>Hello</p></div></body></tt>"
+
+        assertTrue(LyricsTranslator.hasTranslation(source, "it"))
+        assertFalse(LyricsTranslator.hasTranslation(source, "en"))
+    }
+
+    @Test
+    fun inlineTranslationCanContainNestedSpans() {
+        val source = "<tt><body><div><p>Hello" +
+            "<span ttm:role=\"x-translation\" xml:lang='it'>Ciao <span>mondo</span></span>" +
+            "</p></div></body></tt>"
+
+        assertTrue(LyricsTranslator.hasTranslation(source, "it"))
+        assertFalse(LyricsTranslator.hasTranslation(source, "en"))
+    }
+
+    @Test
+    fun anExistingEscapedKeyIsDecodedAndReEscapedInTheSidecar() {
+        val source = "<tt><head><metadata/></head><body><div>" +
+            "<p begin='00:00:01.000' end='00:00:02.000' itunes:key='L&amp;1'>One</p>" +
+            "</div></body></tt>"
+
+        val out = requireNotNull(
+            LyricsTranslator.embedTranslations(
+                source,
+                listOf(LyricsTranslator.TranslationLine("Uno")),
+                "it"
+            )
+        )
+
+        assertTrue(out.contains("itunes:key='L&amp;1'"))
+        assertTrue(out.contains("<text for=\"L&amp;1\">Uno</text>"))
+    }
+
+    @Test
+    fun syncDetectionIgnoresCommentsAndAcceptsSingleQuotedBegin() {
+        val untimed = "<tt><body><div>" +
+            "<!-- <p begin='00:00:01.000'>x</p> --><p>one</p>" +
+            "</div></body></tt>"
+        assertFalse(LyricsTranslator.hasSync(untimed))
+
+        val timed = "<tt><body><div><p begin='00:00:01.000'>one</p></div></body></tt>"
+        assertTrue(LyricsTranslator.hasSync(timed))
+
+        val none = "<tt lrc:timing='None'><body><div><p begin='00:00:01.000'>x</p></div></body></tt>"
+        assertFalse(LyricsTranslator.hasSync(none))
+    }
 }

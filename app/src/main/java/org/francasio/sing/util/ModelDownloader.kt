@@ -6,9 +6,6 @@ import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -35,7 +32,22 @@ object ModelDownloader {
     private val jobGenerations = ConcurrentHashMap<String, Long>()
     private val nextJobGeneration = AtomicLong(0L)
     private val probeScheduled = ConcurrentHashMap.newKeySet<String>()
-    private const val MIN_MODEL_BYTES = 1024L * 1024L
+
+    /**
+     * Compose snapshot state must only be written from the main thread. State
+     * transitions also carry the job generation so cancelled/deleted workers
+     * cannot overwrite a newer state.
+     */
+    private fun publishState(modelId: String, state: DownloadState, expectedGeneration: Long? = null) {
+        val apply = Runnable {
+            if (expectedGeneration != null && jobGenerations[modelId] != expectedGeneration) {
+                return@Runnable
+            }
+            downloadStates[modelId] = state
+        }
+        val mainLooper = Looper.getMainLooper()
+        if (Looper.myLooper() == mainLooper) apply.run() else mainHandler.post(apply)
+    }
 
     fun getModelsDir(context: Context): File {
         val dir = File(context.filesDir, "models")
@@ -49,7 +61,7 @@ object ModelDownloader {
         // Only copies this process can actually READ count as "downloaded".
         val candidates = ModelLoader.getCandidateModelFiles(context, fileName)
         for (candidate in candidates) {
-            if (candidate.exists() && candidate.canRead() && candidate.length() > 1024 * 1024) {
+            if (candidate.exists() && candidate.canRead() && candidate.length() > ModelLoader.MIN_MODEL_BYTES) {
                 return candidate
             }
         }
@@ -66,34 +78,15 @@ object ModelDownloader {
             }
         } catch (_: Throwable) {}
 
-        val modelsDir = getModelsDir(appContext)
-        val dirs = mutableListOf(
-            modelsDir,
-            File(appContext.filesDir, "models"),
-            File("/data/user/0/org.francasio.sing/files/models"),
-            File("/data/data/org.francasio.sing/files/models")
-        )
-        val hasStoragePerm = try {
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                appContext.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) { false }
-        if (hasStoragePerm) {
-            dirs.add(File("/sdcard/Download/sing_models"))
-            dirs.add(File("/storage/emulated/0/Download/sing_models"))
-        }
-
-        for (dir in dirs) {
+        getModelsDir(appContext)
+        for (dir in ModelLoader.getModelDirectories(appContext)) {
             try {
                 if (dir.exists() && dir.isDirectory) {
                     val files = dir.listFiles()
                     if (files != null) {
                         for (f in files) {
-                            if (f.isFile && f.canRead() && f.length() > 1024 * 1024) {
-                                val name = f.name.lowercase()
-                                if (name.endsWith(".onnx") || name.endsWith(".mnn") || name.endsWith(".bin") || name.endsWith(".vinet")) {
-                                    return true
-                                }
+                            if (ModelStoragePaths.isSupportedModelArtifact(f, ModelLoader.MIN_MODEL_BYTES)) {
+                                return true
                             }
                         }
                     }
@@ -140,56 +133,52 @@ object ModelDownloader {
 
     fun prewarmDownloadStates(context: Context, models: List<ModelLoader.ModelInfo>) {
         val appContext = context.applicationContext ?: context
+        val pending = models.filter { probeScheduled.add(it.id) }
+        if (pending.isEmpty()) return
         executor.execute {
-            for (m in models) {
-                val isDown = isModelDownloaded(appContext, m)
-                mainHandler.post {
-                    probeScheduled.remove(m.id)
-                    if (!downloadStates.containsKey(m.id)) {
-                        downloadStates[m.id] = if (isDown) DownloadState.Completed else DownloadState.Idle
+            try {
+                for (m in pending) {
+                    val isDown = runCatching { isModelDownloaded(appContext, m) }.getOrDefault(false)
+                    mainHandler.post {
+                        probeScheduled.remove(m.id)
+                        if (!downloadStates.containsKey(m.id)) {
+                            downloadStates[m.id] = if (isDown) DownloadState.Completed else DownloadState.Idle
+                        }
                     }
                 }
+            } catch (_: Throwable) {
+                pending.forEach { probeScheduled.remove(it.id) }
             }
         }
     }
 
     fun deleteModel(context: Context, model: ModelLoader.ModelInfo): Boolean {
+        val deleteGeneration: Long
         synchronized(downloadLock) {
             activeJobs.remove(model.id)?.set(true)
             // A newer generation invalidates any queued state posts from the
             // cancelled worker so they cannot resurrect the deleted model.
-            jobGenerations[model.id] = nextJobGeneration.incrementAndGet()
+            deleteGeneration = nextJobGeneration.incrementAndGet()
+            jobGenerations[model.id] = deleteGeneration
         }
         val modelsDir = getModelsDir(context)
-        val candidates = mutableListOf(
-            File(modelsDir, model.fileName),
-            File(modelsDir, "${model.fileName}.tmp"),
-            File(context.cacheDir, model.fileName),
-            File(context.cacheDir, "${model.fileName}.tmp")
-        )
+        val candidates = ModelLoader.getCandidateModelFiles(context, model.fileName).toMutableList()
         for (dir in listOf(modelsDir, context.cacheDir)) {
-            dir.listFiles()?.forEach { f ->
-                if (f.isFile &&
-                    (f.name.startsWith("${model.fileName}-") || f.name == "${model.fileName}.tmp") &&
-                    f.name.endsWith(".tmp")
-                ) {
-                    candidates.add(f)
+            try {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile &&
+                        (f.name.startsWith("${model.fileName}-") || f.name == "${model.fileName}.tmp") &&
+                        f.name.endsWith(".tmp")
+                    ) {
+                        candidates.add(f)
+                    }
                 }
-            }
-        }
-        val hasStoragePerm = try {
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) { false }
-        if (hasStoragePerm) {
-            candidates.add(File("/sdcard/Download/sing_models", model.fileName))
-            candidates.add(File("/storage/emulated/0/Download/sing_models", model.fileName))
+            } catch (_: Throwable) {}
         }
         var deletedAny = false
-        for (f in candidates) {
+        for (f in candidates.distinctBy { it.absolutePath }) {
             if (!f.exists()) continue
-            val ok = f.delete()
+            val ok = try { f.delete() } catch (_: Throwable) { false }
             if (ok) deletedAny = true
             Log.i(TAG, "Delete ${f.absolutePath}: $ok")
         }
@@ -200,7 +189,11 @@ object ModelDownloader {
         // If a copy is still readable somewhere, keep reporting it as installed
         // instead of lying until the next process restart.
         val stillAvailable = getDownloadedModelFile(context, model.fileName) != null
-        downloadStates[model.id] = if (stillAvailable) DownloadState.Completed else DownloadState.Idle
+        publishState(
+            model.id,
+            if (stillAvailable) DownloadState.Completed else DownloadState.Idle,
+            deleteGeneration
+        )
         Log.i(TAG, "Deleted model ${model.fileName}: deleted=$deletedAny, stillAvailable=$stillAvailable")
         SingSettings.invalidateDownloadedModelsCache()
         SingSettings.broadcastSettings(context)
@@ -216,27 +209,28 @@ object ModelDownloader {
         val cancel = AtomicBoolean(false)
         val generation: Long
         synchronized(downloadLock) {
-            if (downloadStates[model.id] is DownloadState.Downloading) {
+            if (activeJobs.containsKey(model.id)) {
                 Log.w(TAG, "Download already in progress for ${model.id}")
                 return
             }
-            activeJobs.remove(model.id)?.set(true)
             generation = nextJobGeneration.incrementAndGet()
             jobGenerations[model.id] = generation
             activeJobs[model.id] = cancel
-            downloadStates[model.id] = DownloadState.Downloading(0f, 0L, 0L)
         }
+        publishState(model.id, DownloadState.Downloading(0f, 0L, 0L), generation)
+
+        val latestCatalogInfo = ModelLoader.findCatalogModel(model.id)
+        val latestChecksum = latestCatalogInfo
+            ?.takeIf { it.fileName == model.fileName }
+            ?.sha256
+        val expectedSha256 = latestChecksum ?: model.sha256
         val candidateUrls = ModelLoader.getModelDownloadUrls(appContext, model.fileName, model.downloadUrl)
         Log.i(TAG, "Starting download for ${model.id}, candidate URLs: $candidateUrls")
 
         fun isCurrentJob(): Boolean = jobGenerations[model.id] == generation
 
         fun postState(state: DownloadState) {
-            mainHandler.post {
-                if (isCurrentJob()) {
-                    downloadStates[model.id] = state
-                }
-            }
+            publishState(model.id, state, generation)
         }
 
         executor.execute {
@@ -247,7 +241,7 @@ object ModelDownloader {
                 // are present first. They are downloaded on demand from Maven Central.
                 if (model.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)) {
                     postState(DownloadState.Downloading(0f, 0L, 0L))
-                    val ok = NativeLibDownloader.ensureOnnxRuntime(appContext) { label, p ->
+                    val ok = NativeLibDownloader.ensureOnnxRuntime(appContext) { _, p ->
                         mainHandler.post {
                             if (isCurrentJob() && activeJobs[model.id] === cancel) {
                                 downloadStates[model.id] = DownloadState.Downloading(
@@ -273,116 +267,52 @@ object ModelDownloader {
                     return@execute
                 }
 
-                var connection: HttpURLConnection? = null
-                var lastError: Throwable? = null
-
                 try {
                     if (cancel.get()) throw CancellationException("Download cancelled")
-                    for (initialUrl in candidateUrls) {
-                        if (cancel.get()) throw CancellationException("Download cancelled")
-                        var currentUrl = initialUrl
-                        var redirects = 0
-                        val maxRedirects = 6
-                        try {
-                            while (redirects < maxRedirects) {
-                                val url = URL(currentUrl)
-                                val conn = (url.openConnection() as HttpURLConnection).apply {
-                                    connectTimeout = 4000
-                                    readTimeout = 30000
-                                    instanceFollowRedirects = true
-                                    setRequestProperty("User-Agent", "AppleMusicSing-Android")
-                                }
-
-                                val code = conn.responseCode
-                                if (code in 300..399) {
-                                    val newLocation = conn.getHeaderField("Location")
-                                        ?: throw IllegalStateException("Redirected with no Location header")
-                                    val resolved = if (newLocation.startsWith("http://") || newLocation.startsWith("https://")) {
-                                        URL(newLocation)
-                                    } else {
-                                        URL(URL(currentUrl), newLocation)
-                                    }
-                                    if (!SingSettings.isDebug(appContext) &&
-                                        !resolved.protocol.equals("https", ignoreCase = true)
-                                    ) {
-                                        conn.disconnect()
-                                        throw IllegalStateException("Refusing insecure redirect")
-                                    }
-                                    currentUrl = resolved.toString()
-                                    conn.disconnect()
-                                    redirects++
-                                    Log.i(TAG, "Following redirect ($code) -> $currentUrl")
-                                } else if (code in 200..299) {
-                                    connection = conn
-                                    break
-                                } else {
-                                    conn.disconnect()
-                                    throw IllegalStateException("HTTP error $code: ${conn.responseMessage}")
+                    DownloadHttp.downloadFromCandidates(
+                        urls = candidateUrls,
+                        dest = tmpFile,
+                        options = DownloadHttp.Options(
+                            connectTimeoutMs = 4000,
+                            readTimeoutMs = 30000,
+                            maxRedirects = 6,
+                            rejectInsecureRedirects = !SingSettings.isDebug(appContext),
+                            minBytes = ModelLoader.MIN_MODEL_BYTES,
+                            expectedSha256 = expectedSha256,
+                            progressIntervalMs = 100L
+                        ),
+                        isCancelled = { cancel.get() },
+                        onProgress = { downloadedBytes, totalBytes ->
+                            val baseProgress = if (totalBytes > 0L) {
+                                downloadedBytes.toFloat() / totalBytes
+                            } else {
+                                0f
+                            }
+                            val progress = if (model.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)) {
+                                0.3f + baseProgress * 0.7f
+                            } else {
+                                baseProgress
+                            }
+                            mainHandler.post {
+                                if (isCurrentJob() && activeJobs[model.id] === cancel) {
+                                    downloadStates[model.id] = DownloadState.Downloading(
+                                        progress, downloadedBytes, totalBytes
+                                    )
                                 }
                             }
-                            if (connection != null) {
-                                Log.i(TAG, "Successfully connected to $currentUrl for ${model.id}")
-                                break
-                            }
-                        } catch (t: Throwable) {
-                            if (t is CancellationException) throw t
-                            Log.w(TAG, "Failed connection to $initialUrl for ${model.id}: ${t.message}")
-                            lastError = t
-                            connection?.disconnect()
-                            connection = null
+                        },
+                        onAttemptFailed = { initialUrl, t ->
+                            Log.w(TAG, "Failed download attempt from $initialUrl for ${model.id}: ${t.message}")
                         }
-                    }
-
-                    val conn = connection ?: throw IllegalStateException(lastError?.message ?: "Could not connect to any download server")
-                    val totalBytes = conn.contentLengthLong
-                    var downloadedBytes = 0L
-
-                    if (tmpFile.exists()) tmpFile.delete()
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var bytesRead: Int
-                            var lastProgressUpdate = 0L
-
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                if (cancel.get()) throw CancellationException("Download cancelled")
-                                output.write(buffer, 0, bytesRead)
-                                downloadedBytes += bytesRead
-
-                                val now = System.currentTimeMillis()
-                                if (now - lastProgressUpdate > 100 || (totalBytes > 0 && downloadedBytes == totalBytes)) {
-                                    lastProgressUpdate = now
-                                    val baseProgress = if (totalBytes > 0) downloadedBytes.toFloat() / totalBytes else 0f
-                                    val progress = if (model.engine.equals(SingSettings.ENGINE_ONNX, ignoreCase = true)) {
-                                        0.3f + baseProgress * 0.7f
-                                    } else {
-                                        baseProgress
-                                    }
-                                    mainHandler.post {
-                                        if (isCurrentJob() && activeJobs[model.id] === cancel) {
-                                            downloadStates[model.id] = DownloadState.Downloading(progress, downloadedBytes, totalBytes)
-                                        }
-                                    }
-                                }
-                            }
-                            output.flush()
-                            try { output.fd.sync() } catch (_: Throwable) {}
-                        }
-                    }
-
-                    if (totalBytes > 0 && downloadedBytes != totalBytes) {
-                        throw IllegalStateException("Incomplete download: $downloadedBytes of $totalBytes bytes")
-                    }
-                    if (downloadedBytes < MIN_MODEL_BYTES) {
-                        throw IllegalStateException("Downloaded model is too small ($downloadedBytes bytes)")
-                    }
+                    )
                     if (cancel.get()) throw CancellationException("Download cancelled")
-                    if (!AtomicFiles.replace(tmpFile, finalFile)) {
-                        throw IllegalStateException("Failed to move temporary file to final destination")
-                    }
-                    if (cancel.get()) {
-                        finalFile.delete()
-                        throw CancellationException("Download cancelled")
+                    // Re-check cancellation and install under the lock so deleteModel
+                    // cannot observe a half-cancelled/newer job race on finalFile.
+                    synchronized(downloadLock) {
+                        if (cancel.get()) throw CancellationException("Download cancelled")
+                        if (!AtomicFiles.replace(tmpFile, finalFile)) {
+                            throw IllegalStateException("Failed to move temporary file to final destination")
+                        }
                     }
 
                     try {
@@ -412,7 +342,6 @@ object ModelDownloader {
                         postState(DownloadState.Error(t.message ?: "Download failed"))
                     }
                 } finally {
-                    connection?.disconnect()
                     tmpFile.delete()
                 }
             } finally {
@@ -421,4 +350,3 @@ object ModelDownloader {
         }
     }
 }
-

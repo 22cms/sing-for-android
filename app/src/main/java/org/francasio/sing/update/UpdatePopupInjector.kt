@@ -3,9 +3,7 @@ package org.francasio.sing.update
 import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
-import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -18,21 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import org.francasio.sing.R
 import org.francasio.sing.provider.ENGINE_DEBUGGABLE
 import org.francasio.sing.provider.ENGINE_VERSION
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.ui.HostLifecycleOwner
 import org.francasio.sing.ui.ReleaseHighlightsSheet
 import org.francasio.sing.ui.ReleaseSheetMode
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
+import org.francasio.sing.util.ModuleResourceContext
 import org.francasio.sing.util.ModuleResources
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -166,6 +162,10 @@ class UpdatePopupInjector(
         }
 
         val moduleContext = ModuleResourceContext(activity, moduleResources)
+        val headingRes = ModuleResources
+            .getIdentifier(moduleResources, "update_available_heading_sing", "string")
+            .takeIf { it != 0 }
+            ?: R.string.update_available_heading_sing
         // Compose's Dialog (used by ModalBottomSheet) derives its window context
         // from LocalView.current.context, so the ComposeView itself must carry
         // module resources, not just the LocalContext below.
@@ -198,7 +198,7 @@ class UpdatePopupInjector(
                     if (visible) {
                         ReleaseHighlightsSheet(
                             mode = ReleaseSheetMode.UpdateAvailable(update),
-                            updateHeadingRes = R.string.update_available_heading_sing,
+                            updateHeadingRes = headingRes,
                             onDismiss = {
                                 visible = false
                                 dismiss(defer = true, update = update)
@@ -257,32 +257,4 @@ class UpdatePopupInjector(
         }
     }
 
-    private class ModuleResourceContext(
-        base: Context,
-        private val moduleResources: Resources
-    ) : ContextWrapper(base) {
-        override fun getResources(): Resources = moduleResources
-    }
-
-    /** Fallback owner for hosts that do not expose a lifecycle owner on their decor view. */
-    private class HostLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
-        private val registry = LifecycleRegistry(this)
-        private val controller = SavedStateRegistryController.create(this)
-        override val lifecycle: Lifecycle get() = registry
-        override val savedStateRegistry: SavedStateRegistry get() = controller.savedStateRegistry
-
-        init {
-            // performAttach() requires the INITIALIZED state, and performRestore()
-            // must run before the owner reaches STARTED.
-            controller.performAttach()
-            controller.performRestore(null)
-            registry.currentState = Lifecycle.State.RESUMED
-        }
-
-        fun destroy() {
-            if (registry.currentState != Lifecycle.State.DESTROYED) {
-                registry.currentState = Lifecycle.State.DESTROYED
-            }
-        }
-    }
 }

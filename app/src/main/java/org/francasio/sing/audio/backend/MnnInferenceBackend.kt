@@ -65,9 +65,17 @@ class MnnInferenceBackend(
             else -> BACKEND_AUTO
         }
 
+        @Volatile
+        private var nativeLibraryLoaded = false
+
         init {
-            try { System.loadLibrary("MNN"); Log.i(TAG, "Loaded libMNN.so") }
-            catch (t: Throwable) { Log.e(TAG, "Failed to load libMNN.so: ${t.message}") }
+            try {
+                System.loadLibrary("MNN")
+                nativeLibraryLoaded = true
+                Log.i(TAG, "Loaded libMNN.so")
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to load libMNN.so: ${t.message}")
+            }
         }
     }
 
@@ -81,11 +89,35 @@ class MnnInferenceBackend(
             currentBackendPreference != BACKEND_AUTO -> currentBackendPreference
             else -> targetToPreference(target)
         }
+        if (!nativeLibraryLoaded) {
+            throw IllegalStateException("MNN native library libMNN.so is unavailable")
+        }
         val cachePrefix = MnnCachePaths.buildPrefix(modelFile, modelInfo.id, lowPrecision)
+        // Dynamic MNN graphs need the actual catalog geometry instead of hardcoded defaults.
+        val expectedChannels = if (modelInfo.isVr3Band) 2 else 4
+        val expectedBins = if (modelInfo.isVr3Band && modelInfo.numBins <= 0) 769 else modelInfo.numBins
+        val expectedFrames = if (modelInfo.isVr3Band) maxOf(modelInfo.numFrames, 512) else 256
         Log.i(TAG, "Initializing MNN backend (${modelFile.name}, threads=$threads, target=$target, pref=$pref, lowPrecision=$lowPrecision)...")
-        handle = nativeCreate(modelFile.absolutePath, cachePrefix, threads, pref, lowPrecision)
-        if (handle == 0L) throw IllegalStateException("MNN failed to load ${modelFile.absolutePath}")
-        val backend = nativeBackendName(handle)
+        val createdHandle = nativeCreate(
+            modelFile.absolutePath,
+            cachePrefix,
+            threads,
+            pref,
+            lowPrecision,
+            expectedChannels,
+            expectedBins,
+            expectedFrames
+        )
+        if (createdHandle == 0L) throw IllegalStateException("MNN failed to load ${modelFile.absolutePath}")
+        val backend = try {
+            nativeBackendName(createdHandle)
+        } catch (t: Throwable) {
+            try {
+                nativeDestroy(createdHandle)
+            } catch (_: Throwable) {}
+            throw t
+        }
+        handle = createdHandle
         val isHardware = backend != "CPU" && !backend.startsWith("CPU")
         providerName = if (isHardware) {
             "${modelInfo.precision} via MNN $backend"
@@ -108,6 +140,7 @@ class MnnInferenceBackend(
             throw IllegalStateException("MNN run failed")
     }
 
+    @Synchronized
     override fun runTimeDomain(inPcm: FloatArray, outPcm: FloatArray, frameCount: Int) {
         throw UnsupportedOperationException("MNN time-domain not implemented")
     }
@@ -139,7 +172,16 @@ class MnnInferenceBackend(
         }
     }
 
-    private external fun nativeCreate(path: String, cachePrefix: String, threads: Int, backendPref: Int, lowPrecision: Boolean): Long
+    private external fun nativeCreate(
+        path: String,
+        cachePrefix: String,
+        threads: Int,
+        backendPref: Int,
+        lowPrecision: Boolean,
+        expectedChannels: Int,
+        expectedBins: Int,
+        expectedFrames: Int
+    ): Long
     private external fun nativeBackendName(handle: Long): String
     private external fun nativeRun(handle: Long, input: FloatArray, output: FloatArray): Boolean
     private external fun nativeDestroy(handle: Long)

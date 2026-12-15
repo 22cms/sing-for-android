@@ -108,11 +108,16 @@ object XposedStatus {
         return "Xposed Framework"
     }
 
+    /** Raw version name without a `v` prefix; `?` when unavailable. */
     fun getAppVersion(context: Context): String {
         return try {
-            context.packageManager.getPackageInfo("org.francasio.sing", 0).versionName ?: "?"
+            DeviceHelper.getVersionName(context, "org.francasio.sing") ?: "?"
         } catch (_: Throwable) {
-            try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?" } catch (_: Throwable) { "?" }
+            try {
+                DeviceHelper.getVersionName(context, context.packageName) ?: "?"
+            } catch (_: Throwable) {
+                "?"
+            }
         }
     }
 
@@ -128,6 +133,7 @@ object XposedStatus {
         // "engine_version" at all -> treat as mismatch.
         val mod = SingSettings.moduleVersion ?: return true
         val app = getAppVersion(context)
-        return mod != app
+        if (mod == app) return false
+        return !VersionUtils.sameStable(mod, app)
     }
 }

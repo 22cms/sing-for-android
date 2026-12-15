@@ -86,11 +86,11 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         }
         setLayerType(View.LAYER_TYPE_HARDWARE, addLayerPaint)
 
-        tuningForkDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_tuningfork), parseVectorGlyphs(context, R.drawable.ic_tuningfork_excited))
-        formantDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_vocals_checkmark))
-        flatDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_musical_notation_flat)).apply { fillFromTop = true }
-        sharpDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_musical_notation_sharp)).apply { fillFromTop = false }
-        translateDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_translate_add_badge))
+        tuningForkDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, "ic_tuningfork"), parseVectorGlyphs(context, "ic_tuningfork_excited"))
+        formantDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, "ic_vocals_checkmark"))
+        flatDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, "ic_musical_notation_flat")).apply { fillFromTop = true }
+        sharpDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, "ic_musical_notation_sharp")).apply { fillFromTop = false }
+        translateDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, "ic_translate_add_badge"))
 
         tuningForkBtn = makeCellButton(tuningForkDrawable, "Toggle pitch shifting") {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)

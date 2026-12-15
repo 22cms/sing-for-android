@@ -20,7 +20,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.TextView
-import org.francasio.sing.R
 import org.francasio.sing.lyrics.SpicyCredit
 import org.francasio.sing.util.ModuleResources
 import java.util.WeakHashMap
@@ -157,15 +156,15 @@ object SpicyLyricsFooter {
         val context = view.context
         builder.append('\n')
         val footerStart = builder.length
-        builder.append(moduleString(context, R.string.lyrics_source_spicy_footer, "Lyrics from Spicy Lyrics"))
+        builder.append(moduleString(context, "lyrics_source_spicy_footer", "Lyrics from Spicy Lyrics"))
         val footerEnd = builder.length
         builder.append('\n')
         val creditStart = builder.length
-        builder.append(moduleString(context, R.string.lyrics_source_credit_uploaded_by, "Uploaded by"))
+        builder.append(moduleString(context, "lyrics_source_credit_uploaded_by", "Uploaded by"))
         builder.append(' ')
         appendName(builder, context, credit.uploaderName, credit.uploaderUrl, view.currentTextColor)
         if (credit.makerName != null) {
-            builder.append(moduleString(context, R.string.lyrics_source_credit_made_by, ", made by"))
+            builder.append(moduleString(context, "lyrics_source_credit_made_by", ", made by"))
             builder.append(' ')
             appendName(builder, context, credit.makerName, credit.makerUrl, view.currentTextColor)
         }
@@ -239,9 +238,9 @@ object SpicyLyricsFooter {
         return disclaimer.textSize.takeIf { it > 0f }
     }
 
-    private fun moduleString(context: Context, id: Int, fallback: String): String {
+    private fun moduleString(context: Context, name: String, fallback: String): String {
         val value = runCatching {
-            ModuleResources.get(context)?.getString(id)
+            ModuleResources.getString(context, name)
         }.getOrNull()
         return if (value.isNullOrEmpty()) fallback else value
     }

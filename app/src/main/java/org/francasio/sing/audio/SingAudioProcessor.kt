@@ -11,6 +11,51 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 
 /**
+ * MIME/codec eligibility for Apple Music Sing input.
+ * Matching is exact canonical MIME or codec-id-prefix based, never an arbitrary substring.
+ */
+internal object AudioFormatPolicy {
+    private val EXACT_MIMES = setOf(
+        "audio/mp4a-latm",
+        "audio/aac",
+        "audio/aac-adts",
+        "audio/aac-latm",
+        "audio/he-aac",
+        "audio/aac-he",
+        "audio/alac",
+        "audio/x-alac",
+        "alac",
+        "aac",
+        "mp4a"
+    )
+    private val CODEC_ID_PREFIXES = setOf("mp4a", "aac", "alac")
+    private val REJECTED_TOKENS = listOf("ac3", "ac-3", "ec-3", "joc")
+
+    fun isAllowedMime(mimeType: String?): Boolean {
+        if (mimeType.isNullOrBlank()) return false
+        val mime = mimeType.substringBefore(';').trim().lowercase()
+        if (mime.isEmpty()) return false
+        // Encoded surround/Atmos formats must never be routed through Sing.
+        if (REJECTED_TOKENS.any { mime.contains(it) }) return false
+        if (mime in EXACT_MIMES) return true
+        // Bare codec-id strings such as "mp4a.40.2" from DASH/HLS metadata.
+        val codec = mime.substringBefore('.')
+        return '.' in mime && codec in CODEC_ID_PREFIXES
+    }
+}
+
+/** PCM buffer framing helpers shared by the real-time input path and JVM tests. */
+internal object PcmFraming {
+    fun frameSize(channelCount: Int, bytesPerSample: Int): Int =
+        if (channelCount > 0 && bytesPerSample > 0) channelCount * bytesPerSample else 0
+
+    fun hasWholeFrames(remainingBytes: Int, channelCount: Int, bytesPerSample: Int): Boolean {
+        val frameSize = frameSize(channelCount, bytesPerSample)
+        return remainingBytes > 0 && frameSize > 0 && remainingBytes % frameSize == 0
+    }
+}
+
+/**
  * Real-time Vocal Attenuation Engine for Apple Music Sing.
  * Operates directly on ExoPlayer's VocalsAudioProcessor pipeline.
  * Fully supports Standard AAC, Apple Lossless (ALAC), Hi-Res Lossless (44.1, 48, 96, 192 kHz),
@@ -150,7 +195,7 @@ class SingAudioProcessor(
         Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             r.run()
-        }, "AppleSing_EngineInit")
+        }, "AppleSing_EngineInit").apply { isDaemon = true }
     }
 
     init {
@@ -366,6 +411,28 @@ class SingAudioProcessor(
         return writePcmOutput(processorObj, produced, encoding)
     }
 
+    private fun markHostBypassed(processorObj: Any) {
+        try {
+            ReflectionUtils.setFloatField(processorObj, "level", 1.0f)
+            ReflectionUtils.setIntField(processorObj, "mode", 0)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** Byte-for-byte bypass that also tears down any active AI/resampler state. */
+    private fun bypassUntouched(
+        processorObj: Any,
+        inputBuffer: ByteBuffer,
+        engine: AiStemSeparationEngine?
+    ) {
+        if (engine?.active == true) {
+            engine.deactivate()
+        }
+        resetResampling()
+        passThrough(processorObj, inputBuffer)
+        markHostBypassed(processorObj)
+    }
+
     /**
      * Replaces VocalsAudioProcessor.queueInput(ByteBuffer inputBuffer).
      * Runs synchronously on ExoPlayer's playback thread,
@@ -384,16 +451,7 @@ class SingAudioProcessor(
 
             // If Sing is OFF or AI engine uninitialized: byte-for-byte PCM bypass.
             if (!singActive || engine == null || !isEngineReady) {
-                if (engine?.active == true) {
-                    engine.deactivate()
-                    downResampler?.reset()
-                    upResampler?.reset()
-                }
-                passThrough(processorObj, inputBuffer)
-                try {
-                    ReflectionUtils.setFloatField(processorObj, "level", 1.0f)
-                    ReflectionUtils.setIntField(processorObj, "mode", 0)
-                } catch (t: Throwable) {}
+                bypassUntouched(processorObj, inputBuffer, engine)
                 return
             }
 
@@ -402,12 +460,14 @@ class SingAudioProcessor(
             val channelCount = ReflectionUtils.getIntField(inputFormat, "channelCount")
             val sampleRate = ReflectionUtils.getIntField(inputFormat, "sampleRate")
             val bytesPerSample = getBytesPerSample(encoding)
+            val remainingBytes = inputBuffer.remaining()
+            val encodingSupported = isSupportedEncoding(encoding)
+            val frameAligned = PcmFraming.hasWholeFrames(remainingBytes, channelCount, bytesPerSample)
 
-            // This pipeline is stereo-only. Leave all other formats byte-for-byte intact.
-            if (channelCount != 2 || sampleRate !in 8000..384000 || !isSupportedEncoding(encoding)) {
-                engine.deactivate()
-                resetResampling()
-                passThrough(processorObj, inputBuffer)
+            // This pipeline is stereo-only. Unsupported formats and non-frame-aligned
+            // buffers are passed through untouched rather than dropping remainder bytes.
+            if (channelCount != 2 || sampleRate !in 8000..384000 || !encodingSupported || !frameAligned) {
+                bypassUntouched(processorObj, inputBuffer, engine)
                 return
             }
             if (!engine.active) {
@@ -415,12 +475,7 @@ class SingAudioProcessor(
                 resetResampling()
             }
 
-            val remainingBytes = inputBuffer.remaining()
-            val frameCount = remainingBytes / (channelCount * bytesPerSample)
-            if (frameCount <= 0) {
-                inputBuffer.position(inputBuffer.limit())
-                return
-            }
+            val frameCount = remainingBytes / PcmFraming.frameSize(channelCount, bytesPerSample)
 
             val targetRate = engine.modelSampleRate
             val framesToAdd = if (sampleRate == targetRate) frameCount else ((frameCount * targetRate.toLong() + sampleRate - 1) / sampleRate).toInt() + 1
@@ -514,14 +569,25 @@ class SingAudioProcessor(
 
         } catch (e: Throwable) {
             Log.e(TAG, "Error in processQueueInput: ${e.message}", e)
-            // Keep playback alive even if the failure happened after the input
-            // position was consumed: fall back to our untouched duplicate.
-            val fallback = if (inputBuffer.hasRemaining()) inputBuffer else fallbackInput
-            if (fallback.hasRemaining()) {
-                try {
-                    passThrough(processorObj, fallback)
-                } catch (_: Throwable) {
-                }
+            try {
+                aiEngine?.let { if (it.active) it.deactivate() }
+            } catch (_: Throwable) {
+            }
+            try {
+                resetResampling()
+            } catch (_: Throwable) {
+            }
+            // Emit the original input bytes untouched. Replacing any partial processed
+            // output with the original buffer keeps the host output length and input
+            // consumption (position -> limit) consistent even if we failed mid-buffer.
+            try {
+                passThrough(processorObj, fallbackInput)
+            } catch (_: Throwable) {
+            }
+            markHostBypassed(processorObj)
+            try {
+                inputBuffer.position(inputBuffer.limit())
+            } catch (_: Throwable) {
             }
         }
     }
@@ -605,7 +671,7 @@ class SingAudioProcessor(
         val sampleRate = ReflectionUtils.getIntField(inputFormat, "sampleRate")
         val encoding = ReflectionUtils.getIntField(inputFormat, "encoding")
 
-        if (channelCount != 2) return null
+        if (channelCount != 2 || sampleRate !in 8000..384000 || !isSupportedEncoding(encoding)) return null
 
         val availableModel = engine.availableVocalFrames
         val written = if (availableModel > 0L) {

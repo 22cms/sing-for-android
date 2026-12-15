@@ -20,6 +20,7 @@ object UpdateChecker {
     private const val PRODUCTION_URL =
         "https://api.github.com/repos/22cms/sing-for-android/releases/latest"
     private const val DEBUG_URL = "http://localhost:18200/latest.json"
+    private const val REPO_PATH_PREFIX = "/22cms/sing-for-android/"
     private const val PREFS_NAME = "update_checker"
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_CACHED_RESPONSE = "cached_response"
@@ -88,8 +89,12 @@ object UpdateChecker {
 
     private fun isAllowedReleaseUrl(url: String): Boolean = try {
         val uri = java.net.URI(url)
-        uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals("github.com", ignoreCase = true)
+        uri.isAbsolute &&
+            uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host.equals("github.com", ignoreCase = true) &&
+            uri.rawUserInfo == null &&
+            (uri.port == -1 || uri.port == 443) &&
+            uri.path?.startsWith(REPO_PATH_PREFIX, ignoreCase = true) == true
     } catch (_: Throwable) {
         false
     }

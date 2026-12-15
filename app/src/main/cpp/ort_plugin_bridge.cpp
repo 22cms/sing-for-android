@@ -19,7 +19,8 @@ namespace {
 using OrtGetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
 
 std::mutex g_regMutex;
-std::map<std::string, std::string> g_registeredLibs;
+// Registration is scoped to the OrtEnv instance that owns the EP library.
+std::map<const void*, std::map<std::string, std::string>> g_registeredLibs;
 
 std::mutex g_ortApiMutex;
 const OrtApi* g_ortApi = nullptr;
@@ -110,8 +111,9 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
 
     {
         std::lock_guard<std::mutex> lock(g_regMutex);
-        auto it = g_registeredLibs.find(regName);
-        if (it == g_registeredLibs.end() || it->second != pluginPath) {
+        auto& envLibs = g_registeredLibs[ortEnv];
+        auto it = envLibs.find(regName);
+        if (it == envLibs.end() || it->second != pluginPath) {
             if (targetEpName == "WebGpuExecutionProvider" || targetEpName == "WebGPU") {
                 // ORT's Android OrtHardwareDevice discovery only enumerates CPU, so allow
                 // the WebGPU plugin factory to advertise itself when no GPU device is listed.
@@ -129,7 +131,7 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
                 }
                 api->ReleaseStatus(regStatus);
             }
-            g_registeredLibs[regName] = pluginPath;
+            envLibs[regName] = pluginPath;
             PLOG("Registered plugin EP '%s' from %s", regName.c_str(), pluginPath.c_str());
         }
     }
@@ -139,9 +141,14 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
     if (!checkStatus(api, api->GetEpDevices(ortEnv, &devices, &numDevices), "GetEpDevices")) {
         return JNI_FALSE;
     }
+    if (!devices && numDevices > 0) {
+        PERR("GetEpDevices returned null device array for %zu devices", numDevices);
+        return JNI_FALSE;
+    }
 
     std::vector<const OrtEpDevice*> matchedDevices;
     for (size_t i = 0; i < numDevices; i++) {
+        if (!devices[i]) continue;
         const char* epName = api->EpDevice_EpName(devices[i]);
         if (epName && targetEpName == epName) {
             matchedDevices.push_back(devices[i]);
@@ -151,6 +158,7 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
     if (matchedDevices.empty()) {
         PERR("No EP device matching '%s' found among %zu EP devices", targetEpName.c_str(), numDevices);
         for (size_t i = 0; i < numDevices; i++) {
+            if (!devices[i]) continue;
             const char* epName = api->EpDevice_EpName(devices[i]);
             PLOG("Available EP device[%zu]: %s", i, epName ? epName : "<null>");
         }
@@ -159,10 +167,18 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
 
     std::vector<std::string> keyStrings;
     std::vector<std::string> valStrings;
+    if ((jOptionKeys == nullptr) != (jOptionValues == nullptr)) {
+        PERR("Option key/value arrays must both be provided or both be null");
+        return JNI_FALSE;
+    }
     if (jOptionKeys && jOptionValues) {
         const jsize keyLen = env->GetArrayLength(jOptionKeys);
         const jsize valLen = env->GetArrayLength(jOptionValues);
-        const jsize count = keyLen < valLen ? keyLen : valLen;
+        if (keyLen != valLen) {
+            PERR("Option key/value array length mismatch (%d vs %d)", (int)keyLen, (int)valLen);
+            return JNI_FALSE;
+        }
+        const jsize count = keyLen;
         keyStrings.reserve(count);
         valStrings.reserve(count);
         for (jsize i = 0; i < count; i++) {
@@ -185,13 +201,17 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
         valPtrs.push_back(valStrings[i].c_str());
     }
 
+    if (matchedDevices.size() > 1) {
+        PLOG("EP '%s' exposes %zu devices; appending all matching devices",
+             targetEpName.c_str(), matchedDevices.size());
+    }
     if (!checkStatus(
             api,
             api->SessionOptionsAppendExecutionProvider_V2(
                 opts,
                 ortEnv,
                 matchedDevices.data(),
-                1,
+                matchedDevices.size(),
                 keyPtrs.empty() ? nullptr : keyPtrs.data(),
                 valPtrs.empty() ? nullptr : valPtrs.data(),
                 keyPtrs.size()),
@@ -199,8 +219,8 @@ Java_org_francasio_sing_audio_backend_OnnxBackendFactory_nativeAppendPluginEp(
         return JNI_FALSE;
     }
 
-    PLOG("Appended plugin EP '%s' (%zu options) to OrtSessionOptions",
-         targetEpName.c_str(), keyPtrs.size());
+    PLOG("Appended plugin EP '%s' (%zu device(s), %zu options) to OrtSessionOptions",
+         targetEpName.c_str(), matchedDevices.size(), keyPtrs.size());
     return JNI_TRUE;
     } catch (const std::exception& e) {
         PERR("nativeAppendPluginEp failed: %s", e.what());

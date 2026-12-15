@@ -1,6 +1,7 @@
 package org.francasio.sing.hooks
 
 import io.github.libxposed.api.XposedInterface
+import org.francasio.sing.audio.AudioFormatPolicy
 import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.reflect.Executable
@@ -32,14 +33,8 @@ class AudioPipelineHooks(
         hooker: (XposedInterface.Chain) -> Any?
     ) = registerHook(executable, hooker)
 
-    private fun isAllowedAudioFormat(mimeType: String?): Boolean {
-        if (mimeType.isNullOrEmpty()) return false
-        val mime = mimeType.trim().lowercase()
-        if (mime.contains("ac3") || mime.contains("ac-3") || mime.contains("ec-3") || mime.contains("joc")) return false
-        return mime == "audio/mp4a-latm" || mime == "audio/alac" || mime == "audio/aac" ||
-            mime == "audio/he-aac" || mime == "audio/aac-he" || mime == "alac" ||
-            mime.contains("alac") || mime.contains("mp4a") || mime.contains("aac")
-    }
+    private fun isAllowedAudioFormat(mimeType: String?): Boolean =
+        AudioFormatPolicy.isAllowedMime(mimeType)
 
     private fun hookVocalAttenuationState(cl: ClassLoader) {
         try {
@@ -97,6 +92,42 @@ class AudioPipelineHooks(
             } catch (e: Throwable) {
                 logError("Could not hook isVocalAttenuationAllowed on $clsName", e)
             }
+        }
+    }
+
+    private fun hasPendingProcessorOutput(sinkObj: Any): Boolean {
+        val outputs = ReflectionUtils.getObjectField(sinkObj, "outputBuffers") as? Array<*> ?: return false
+        return outputs.any { (it as? ByteBuffer)?.hasRemaining() == true }
+    }
+
+    /**
+     * Rebuilds DefaultAudioSink.activeAudioProcessors on the playback thread when Sing is
+     * toggled. Returns true only when the switch was applied. Pending input/output buffers
+     * belong to the old processor chain, so the switch is deferred until the sink is at a
+     * safe buffer boundary; the caller must still run chain.proceed() so host state advances.
+     */
+    private fun tryRebuildAudioProcessors(sinkObj: Any, singEnabled: Boolean, ts: Long): Boolean {
+        return try {
+            val pendingInput = ReflectionUtils.getObjectField(sinkObj, "inputBuffer") as? ByteBuffer
+            if (pendingInput?.hasRemaining() == true) return false
+
+            var outputBuffer = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
+            if (outputBuffer?.hasRemaining() == true) {
+                ReflectionUtils.callMethod(sinkObj, "writeBuffer", outputBuffer, ts)
+                outputBuffer = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
+                if (outputBuffer?.hasRemaining() == true) return false
+            }
+            if (hasPendingProcessorOutput(sinkObj)) return false
+
+            ReflectionUtils.callMethod(sinkObj, "setupAudioProcessors")
+            // setupAudioProcessors is hooked too, but record the applied state here as
+            // well so a failed/reflection-invoked setup cannot leave the state stale.
+            sinkSingState[sinkObj] = singEnabled
+            logInfo("Rebuilt activeAudioProcessors on playback thread (singEnabled=$singEnabled)")
+            true
+        } catch (t: Throwable) {
+            logError("Error rebuilding audio processors in handleBuffer", t)
+            false
         }
     }
 
@@ -229,13 +260,15 @@ class AudioPipelineHooks(
                         val res = chain.proceed()
                         val sinkObj = chain.thisObject
                         val singEnabled = audioProcessor?.isEnabled == true
-                        sinkSingState[sinkObj] = singEnabled
+                        var stateApplied = true
                         if (!singEnabled) {
                             try {
                                 val active = ReflectionUtils.getObjectField(sinkObj, "activeAudioProcessors") as? Array<*>
                                 if (active != null && active.any { it != null && it.javaClass.name.contains("VocalsAudioProcessor") }) {
                                     val audioProcessorClass = ReflectionUtils.findClass("com.google.android.exoplayer2.audio.AudioProcessor", cl)
-                                    if (audioProcessorClass != null) {
+                                    if (audioProcessorClass == null) {
+                                        stateApplied = false
+                                    } else {
                                         val kept = active.filter { it != null && !it.javaClass.name.contains("VocalsAudioProcessor") }
                                         active.filter { it != null && it.javaClass.name.contains("VocalsAudioProcessor") }
                                             .forEach { ReflectionUtils.callMethod(it!!, "flush") }
@@ -248,8 +281,15 @@ class AudioPipelineHooks(
                                     }
                                 }
                             } catch (t: Throwable) {
+                                stateApplied = false
                                 logError("Error filtering VocalsAudioProcessor in setupAudioProcessors", t)
                             }
+                        }
+                        if (stateApplied) {
+                            sinkSingState[sinkObj] = singEnabled
+                        } else {
+                            // Force a retry on the next handleBuffer boundary.
+                            sinkSingState.remove(sinkObj)
                         }
                         res
                     }
@@ -260,27 +300,21 @@ class AudioPipelineHooks(
                     hookMethod(m) { chain ->
                         val sinkObj = chain.thisObject
                         val singEnabled = audioProcessor?.isEnabled == true
+                        // sinkSingState tracks the processor configuration actually installed
+                        // in activeAudioProcessors. If the host has a partial input buffer or
+                        // staged output, defer the rebuild and still proceed so ExoPlayer's
+                        // own handleBuffer bookkeeping/timestamps stay in sync.
+                        val ts = chain.getArg(1) as Long
                         if (sinkSingState[sinkObj] != singEnabled) {
-                            try {
-                                val inputBuf = ReflectionUtils.getObjectField(sinkObj, "inputBuffer")
-                                if (inputBuf == null) {
-                                    var outputBuf = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
-                                    if (outputBuf != null) {
-                                        val ts = chain.getArg(1) as Long
-                                        ReflectionUtils.callMethod(sinkObj, "writeBuffer", outputBuf, ts)
-                                        outputBuf = ReflectionUtils.getObjectField(sinkObj, "outputBuffer") as? ByteBuffer
-                                    }
-                                    if (outputBuf != null) {
-                                        return@hookMethod false
-                                    }
-                                    ReflectionUtils.callMethod(sinkObj, "setupAudioProcessors")
-                                    logInfo("Rebuilt activeAudioProcessors on playback thread (singEnabled=$singEnabled)")
-                                }
-                            } catch (t: Throwable) {
-                                logError("Error rebuilding audio processors in handleBuffer", t)
-                            }
+                            tryRebuildAudioProcessors(sinkObj, singEnabled, ts)
                         }
-                        chain.proceed()
+                        val result = chain.proceed()
+                        // If the host consumed a previously pending input buffer during
+                        // this call, apply the deferred switch at the now-safe boundary.
+                        if (result == true && sinkSingState[sinkObj] != singEnabled) {
+                            tryRebuildAudioProcessors(sinkObj, singEnabled, ts)
+                        }
+                        result
                     }
                     logInfo("Successfully hooked DefaultAudioSink.handleBuffer for dynamic processor switching")
                 }
@@ -304,8 +338,13 @@ class AudioPipelineHooks(
         if (formatClass != null) {
             ReflectionUtils.findMethod(processorClass, "onConfigure", formatClass)?.let { method ->
                 hookMethod(method) { chain ->
-                    // Retain the host's state initialization, but never advertise float
-                    // output for integer input. The format stays stable across toggles.
+                    // Intentional: call the host onConfigure first so its own state
+                    // (playerVocalAttenuationState/mode) is initialized exactly as before,
+                    // then ignore the host's float output format and return the original
+                    // input format. Returning the input format keeps the negotiated PCM
+                    // encoding stable across Sing on/off processor-chain rebuilds; our
+                    // queueInput/getOutput hooks handle both modes. Any UnhandledAudioFormatException
+                    // from the host still propagates through proceed().
                     chain.proceed()
                     logInfo("VocalsAudioProcessor preserving PCM format: ${chain.getArg(0)}")
                     chain.getArg(0)
@@ -386,10 +425,11 @@ class AudioPipelineHooks(
                     if (processor != null && processor.isEnabled && chain.thisObject.javaClass.name.contains("VocalsAudioProcessor")) {
                         val currentOutput = ReflectionUtils.getObjectField(chain.thisObject, "outputBuffer") as? ByteBuffer
                         if (currentOutput == null || !currentOutput.hasRemaining()) {
-                            val drainBuf = processor.drainPendingOutput(chain.thisObject)
-                            if (drainBuf != null) {
-                                return@hookMethod drainBuf
-                            }
+                            // drainPendingOutput writes into the processor's outputBuffer via
+                            // replaceOutputBuffer. Always delegate to the host getOutput below:
+                            // BaseAudioProcessor.getOutput() returns that buffer AND resets its
+                            // outputBuffer field to EMPTY_BUFFER, which is required for isEnded().
+                            processor.drainPendingOutput(chain.thisObject)
                         }
                     }
                     chain.proceed()

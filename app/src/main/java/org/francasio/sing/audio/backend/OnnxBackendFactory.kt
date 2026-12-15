@@ -6,12 +6,9 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.Log
 import java.io.File
-import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.util.zip.ZipFile
-import org.francasio.sing.audio.StftEngine
 import org.francasio.sing.provider.SingSettings
-import org.francasio.sing.util.DeviceHelper
+import org.francasio.sing.util.AtomicFiles
 import org.francasio.sing.util.ModelLoader
 import org.francasio.sing.util.NativeLibDownloader
 import org.francasio.sing.util.NativeEnv
@@ -34,6 +31,15 @@ object OnnxBackendFactory {
         "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
         "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
     )
+    private val REQUIRED_VENDOR_LIBS = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
+
+    // Guarded by synchronized(this). Names are retained across failed attempts so a
+    // partial load followed by a retry does not try to System.load the same library
+    // again, while the public "loaded" flags are only set once every required
+    // library is present.
+    private val loadedOnnxLibNames = mutableSetOf<String>()
+    private val loadedVendorLibNames = mutableSetOf<String>()
+    private val preloadedQnnStubNames = mutableSetOf<String>()
 
     /**
      * Diagnostic level (set via the benchmark intent extra "qnn_debug"): 0 off,
@@ -62,6 +68,9 @@ object OnnxBackendFactory {
         modelInfo: ModelLoader.ModelInfo,
         moduleApkPath: String
     ): InferenceBackend {
+        activeProviderName = "Unknown"
+        activeProviderShort = "Unknown"
+
         // Vendor/QNN libraries are checked lazily by findQnnLibrary() when the QNN
         // provider is actually available, so CPU/NNAPI fallbacks still work without them.
         if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = false)) {
@@ -71,7 +80,7 @@ object OnnxBackendFactory {
         // Make the extracted cache dir visible to the classloader's native library
         // search path so ONNX Runtime's static initializer (which calls
         // System.loadLibrary) can resolve the cached .so files.
-        val cacheDir = File(context.cacheDir, "ort_libs_${if ((android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a").startsWith("arm64")) "arm64-v8a" else (android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a")}")
+        val cacheDir = ortLibsCacheDir(context, primaryAbi())
         addNativeLibraryPath(context, cacheDir)
         try {
             val existing = System.getenv("LD_LIBRARY_PATH") ?: ""
@@ -115,18 +124,26 @@ object OnnxBackendFactory {
     var activeProviderShort: String = "Unknown"
         private set
 
+    private fun primaryAbi(): String =
+        android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+
+    private fun ortLibsCacheDir(context: Context, primaryAbi: String): File =
+        File(context.cacheDir, "ort_libs_${if (primaryAbi.startsWith("arm64")) "arm64-v8a" else primaryAbi}")
+
     private fun abiLibDirName(primaryAbi: String): String =
         if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
 
+    private fun moduleLibraryDir(modulePath: String, primaryAbi: String): File? =
+        if (modulePath.isEmpty()) null
+        else File(File(modulePath).parentFile, "lib/${abiLibDirName(primaryAbi)}")
+
     private fun candidateLibraryDirs(context: Context, moduleApkPath: String, primaryAbi: String): List<File> {
         val dirs = LinkedHashSet<File>()
-        dirs.add(File(context.cacheDir, "ort_libs_$primaryAbi"))
+        dirs.add(ortLibsCacheDir(context, primaryAbi))
         try {
             context.applicationInfo?.nativeLibraryDir?.let { dirs.add(File(it)) }
         } catch (_: Throwable) {}
-        if (moduleApkPath.isNotEmpty()) {
-            dirs.add(File(File(moduleApkPath).parentFile, "lib/${abiLibDirName(primaryAbi)}"))
-        }
+        moduleLibraryDir(moduleApkPath, primaryAbi)?.let { dirs.add(it) }
         return dirs.toList()
     }
 
@@ -170,25 +187,119 @@ object OnnxBackendFactory {
         return false
     }
 
-    private fun preloadQnnStub(context: Context, dirs: List<File>) {
-        val isAllSkeletonsMode = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_ALL_SKELETONS
-        if (isAllSkeletonsMode) {
-            Log.i(TAG, "All skeletons mode active: bypassing manual stub preloader to let libQnnHtp.so choose dynamically")
-            return
-        }
-        val skel = NativeLibDownloader.requiredSkeleton(context) ?: return
-        val stubName = "libQnnHtp${skel}Stub.so"
+    /** Returns the single QNN stub to preload, or null in all-skeletons mode / unknown SoCs. */
+    internal fun qnnStubToPreload(skeleton: String?, allSkeletonsMode: Boolean): String? {
+        if (allSkeletonsMode) return null
+        val normalized = skeleton?.trim().orEmpty()
+        if (normalized.isEmpty()) return null
+        return "libQnnHtp${normalized}Stub.so"
+    }
+
+    internal fun qnnAttemptModes(forceStrictQnn: Boolean, preferPartitionedFirst: Boolean): List<Boolean> = when {
+        forceStrictQnn -> listOf(false)
+        preferPartitionedFirst -> listOf(true, false)
+        else -> listOf(false, true)
+    }
+
+    /** Prepends search directories to a ';'-separated env value without duplicates. */
+    internal fun mergeSearchPaths(desired: List<String>, existing: String?): String {
+        val merged = LinkedHashSet<String>()
+        desired.forEach { if (it.isNotEmpty()) merged.add(it) }
+        existing?.split(';')?.forEach { if (it.isNotEmpty()) merged.add(it) }
+        return merged.joinToString(";")
+    }
+
+    private fun preloadQnnStub(dirs: List<File>, stubName: String) {
+        if (stubName in preloadedQnnStubNames) return
         for (dir in dirs) {
             val stubFile = File(dir, stubName)
-            if (!stubFile.exists()) continue
+            if (!stubFile.exists() || stubFile.length() <= 0L) continue
             try {
                 System.load(stubFile.absolutePath)
                 Log.i(TAG, "Successfully loaded stub library: ${stubFile.name}")
+                preloadedQnnStubNames.add(stubName)
                 return
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed loading ${stubFile.name} from ${dir.absolutePath}: ${t.message}")
             }
         }
+    }
+
+    private fun prepareNativeLibraries(context: Context, moduleApkPath: String, primaryAbi: String) {
+        try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
+        // Must happen before the FastRPC transport library is loaded.
+        setupFastRpcSearchPaths(context, moduleApkPath, primaryAbi)
+    }
+
+    private fun ensureVendorLibrariesLocked(
+        context: Context,
+        dirs: List<File>,
+        onProgress: (String, Float) -> Unit
+    ): Boolean {
+        if (vendorNativeLibsLoaded) return true
+        if (NativeLibDownloader.runtimeVariant(context) == OnnxRuntimeVariant.QNN &&
+            !NativeLibDownloader.isQnnRuntimeInstalled(context)
+        ) {
+            Log.i(TAG, "QNN runtime native libs missing - attempting download")
+            if (!NativeLibDownloader.downloadQnnRuntime(context, onProgress)) {
+                Log.w(TAG, "QNN runtime native libs download failed - will retry on next attempt")
+                return false
+            }
+        }
+        val allSkeletonsMode = SingSettings.getQnnUnmappedSocMode(context) == SingSettings.QNN_UNMAPPED_ALL_SKELETONS
+        val stubName = if (allSkeletonsMode) {
+            Log.i(TAG, "All skeletons mode active: bypassing manual stub preloader to let libQnnHtp.so choose dynamically")
+            null
+        } else {
+            qnnStubToPreload(NativeLibDownloader.requiredSkeleton(context), allSkeletonsMode)
+        }
+        if (stubName != null) preloadQnnStub(dirs, stubName)
+        val loadedNames = loadedVendorLibNames
+        for (libName in VENDOR_LIBS) {
+            loadLibraryFromDirs(dirs, libName, "vendor", loadedNames)
+        }
+        val ready = REQUIRED_VENDOR_LIBS.all { it in loadedNames }
+        vendorNativeLibsLoaded = ready
+        if (!ready) Log.w(TAG, "Required vendor/QNN native libraries not loaded")
+        return ready
+    }
+
+    private fun tryDirectLoad(libraryName: String, logicalName: String, loadedNames: MutableSet<String>) {
+        if (logicalName in loadedNames) return
+        try {
+            System.loadLibrary(libraryName)
+            loadedNames.add(logicalName)
+            Log.i(TAG, "ONNX Runtime loaded directly via System.loadLibrary: $libraryName")
+        } catch (t: Throwable) {
+            Log.i(TAG, "Direct System.loadLibrary for $libraryName failed: ${t.message}, loading from cache")
+        }
+    }
+
+    private fun ensureOnnxLibrariesLocked(
+        context: Context,
+        dirs: List<File>,
+        onProgress: (String, Float) -> Unit
+    ): Boolean {
+        if (onnxNativeLibsLoaded) return true
+        val loadedNames = loadedOnnxLibNames
+        tryDirectLoad("onnxruntime", "libonnxruntime.so", loadedNames)
+        tryDirectLoad("onnxruntime4j_jni", "libonnxruntime4j_jni.so", loadedNames)
+        if (!NativeLibDownloader.isOnnxRuntimeInstalled(context)) {
+            Log.i(TAG, "ONNX Runtime native libs missing - attempting download")
+            if (!NativeLibDownloader.downloadOnnxRuntime(context, onProgress)) {
+                Log.e(TAG, "ONNX Runtime native libraries download failed - will retry on next attempt")
+                return false
+            }
+        }
+        for (libName in ONNX_LIBS) {
+            if (!loadLibraryFromDirs(dirs, libName, "ONNX", loadedNames)) {
+                Log.w(TAG, "Required ONNX native library not loaded: $libName")
+            }
+        }
+        val ready = ONNX_LIBS.all { it in loadedNames }
+        onnxNativeLibsLoaded = ready
+        if (!ready) Log.e(TAG, "ONNX Runtime native libraries unavailable")
+        return ready
     }
 
     fun ensureVendorNativeLibrariesLoaded(
@@ -199,30 +310,10 @@ object OnnxBackendFactory {
         if (vendorNativeLibsLoaded) return true
         synchronized(this) {
             if (vendorNativeLibsLoaded) return true
-            try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
-            val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-            // Must happen before the FastRPC transport library is loaded below.
-            setupFastRpcSearchPaths(context, moduleApkPath, primaryAbi)
-            if (NativeLibDownloader.runtimeVariant(context) == OnnxRuntimeVariant.QNN &&
-                !NativeLibDownloader.isQnnRuntimeInstalled(context)
-            ) {
-                Log.i(TAG, "QNN runtime native libs missing - attempting download")
-                if (!NativeLibDownloader.downloadQnnRuntime(context, onProgress)) {
-                    Log.w(TAG, "QNN runtime native libs download failed")
-                }
-            }
+            val primaryAbi = primaryAbi()
+            prepareNativeLibraries(context, moduleApkPath, primaryAbi)
             val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
-            preloadQnnStub(context, dirs)
-            val loadedNames = mutableSetOf<String>()
-            for (libName in VENDOR_LIBS) {
-                loadLibraryFromDirs(dirs, libName, "vendor", loadedNames)
-            }
-            val ready = "libQnnHtp.so" in loadedNames &&
-                "libQnnSystem.so" in loadedNames &&
-                "libQnnHtpPrepare.so" in loadedNames
-            vendorNativeLibsLoaded = ready
-            if (!ready) Log.w(TAG, "Required vendor/QNN native libraries not loaded")
-            return ready
+            return ensureVendorLibrariesLocked(context, dirs, onProgress)
         }
     }
 
@@ -232,57 +323,20 @@ object OnnxBackendFactory {
         requireQnn: Boolean = true,
         onProgress: (String, Float) -> Unit = { _, _ -> }
     ): Boolean {
-        if (onnxNativeLibsLoaded) {
-            return if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress) else true
-        }
+        if (onnxNativeLibsLoaded && (!requireQnn || vendorNativeLibsLoaded)) return true
         synchronized(this) {
-            if (onnxNativeLibsLoaded) {
-                return if (requireQnn) ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress) else true
-            }
-            try { System.loadLibrary("sing_dsp") } catch (_: Throwable) {}
-            val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-            setupFastRpcSearchPaths(context, moduleApkPath, primaryAbi)
-
-            val loadedNames = mutableSetOf<String>()
-            try {
-                System.loadLibrary("onnxruntime")
-                loadedNames.add("libonnxruntime.so")
-                Log.i(TAG, "ONNX Runtime loaded directly via System.loadLibrary")
-            } catch (t: Throwable) {
-                Log.i(TAG, "Direct System.loadLibrary for ONNX failed: ${t.message}, loading from cache")
-            }
-            try {
-                System.loadLibrary("onnxruntime4j_jni")
-                loadedNames.add("libonnxruntime4j_jni.so")
-            } catch (t: Throwable) {
-                Log.i(TAG, "Direct System.loadLibrary for ONNX JNI failed: ${t.message}")
-            }
-
-            val targetDir = File(context.cacheDir, "ort_libs_$primaryAbi")
-            targetDir.mkdirs()
-            if (!NativeLibDownloader.isOnnxRuntimeInstalled(context)) {
-                Log.i(TAG, "ONNX Runtime native libs missing - attempting download")
-                if (!NativeLibDownloader.downloadOnnxRuntime(context, onProgress)) {
-                    Log.e(TAG, "ONNX Runtime native libraries download failed")
-                }
-            }
+            if (onnxNativeLibsLoaded && (!requireQnn || vendorNativeLibsLoaded)) return true
+            val primaryAbi = primaryAbi()
+            prepareNativeLibraries(context, moduleApkPath, primaryAbi)
+            val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
+            val onnxReady = ensureOnnxLibrariesLocked(context, dirs, onProgress)
             val vendorReady = if (requireQnn) {
-                ensureVendorNativeLibrariesLoaded(context, moduleApkPath, onProgress)
+                ensureVendorLibrariesLocked(context, dirs, onProgress)
             } else {
                 true
             }
-
-            val dirs = candidateLibraryDirs(context, moduleApkPath, primaryAbi)
-            for (libName in ONNX_LIBS) {
-                if (!loadLibraryFromDirs(dirs, libName, "ONNX", loadedNames)) {
-                    Log.w(TAG, "Required ONNX native library not loaded: $libName")
-                }
-            }
-            val ready = ONNX_LIBS.all { it in loadedNames }
-            onnxNativeLibsLoaded = ready
-            if (!ready) Log.e(TAG, "ONNX Runtime native libraries unavailable")
             if (requireQnn && !vendorReady) Log.e(TAG, "Required vendor/QNN native libraries unavailable")
-            return ready && (!requireQnn || vendorReady)
+            return onnxReady && (!requireQnn || vendorReady)
         }
     }
 
@@ -296,7 +350,7 @@ object OnnxBackendFactory {
     private fun setupFastRpcSearchPaths(context: Context, moduleApkPath: String, primaryAbi: String) {
         try {
             val dirs = mutableListOf<String>()
-            val cacheLibs = File(context.cacheDir, "ort_libs_$primaryAbi")
+            val cacheLibs = ortLibsCacheDir(context, primaryAbi)
             cacheLibs.mkdirs()
             dirs.add(cacheLibs.absolutePath)
             try {
@@ -304,17 +358,11 @@ object OnnxBackendFactory {
                     if (File(dir).exists()) dirs.add(dir)
                 }
             } catch (_: Throwable) {}
-            if (moduleApkPath.isNotEmpty()) {
-                val abiDirName = if (primaryAbi.startsWith("arm64")) "arm64" else primaryAbi
-                val moduleLibs = File(File(moduleApkPath).parentFile, "lib/$abiDirName")
+            moduleLibraryDir(moduleApkPath, primaryAbi)?.let { moduleLibs ->
                 if (moduleLibs.exists()) dirs.add(moduleLibs.absolutePath)
             }
             for (envName in listOf("ADSP_LIBRARY_PATH", "DSP_LIBRARY_PATH")) {
-                val existing = System.getenv(envName)
-                val value = buildString {
-                    dirs.forEach { append(it).append(';') }
-                    if (!existing.isNullOrEmpty()) append(existing)
-                }.trimEnd(';')
+                val value = mergeSearchPaths(dirs, System.getenv(envName))
                 val ok = NativeEnv.setenv(envName, value)
                 Log.i(TAG, "FastRPC search path $envName set=$ok -> $value")
             }
@@ -400,13 +448,13 @@ object OnnxBackendFactory {
         if (!SingSettings.isArm64) return null
         if (!ensureOnnxNativeLibrariesLoaded(context, moduleApkPath, requireQnn = true)) return null
 
-        val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        val primaryAbi = primaryAbi()
         val dirs = LinkedHashSet<File>()
         dirs.addAll(candidateLibraryDirs(context, moduleApkPath, primaryAbi))
         // Also look beside the resolved module path if it differs from moduleApkPath.
         val resolvedModule = SingSettings.resolvedModulePath
         if (!resolvedModule.isNullOrEmpty()) {
-            dirs.add(File(File(resolvedModule).parentFile, "lib/${abiLibDirName(primaryAbi)}"))
+            moduleLibraryDir(resolvedModule, primaryAbi)?.let { dirs.add(it) }
         }
         for (dir in dirs) {
             val lib = File(dir, libName)
@@ -477,11 +525,7 @@ object OnnxBackendFactory {
             // a QDQ graph is fully placed rather than merely partitioned.
             val forceStrictQnn = (qnnDebug and 256) != 0
             val preferPartitionedFirst = !forceStrictQnn && (debugQdqMixed || (qnnDebug and 16) != 0)
-            val attemptModes = when {
-                forceStrictQnn -> listOf(false)
-                preferPartitionedFirst -> listOf(true, false)
-                else -> listOf(false, true)
-            }
+            val attemptModes = qnnAttemptModes(forceStrictQnn, preferPartitionedFirst)
             for (allowCpuFallback in attemptModes) {
                 val session = tryQnnSession(
                     env = env,
@@ -493,7 +537,7 @@ object OnnxBackendFactory {
                     qnnDebug = qnnDebug,
                     allowCpuFallback = allowCpuFallback,
                     verifyPlacement = allowCpuFallback,
-                    isFallbackAttempt = allowCpuFallback && !preferPartitionedFirst
+                    isFallbackAttempt = allowCpuFallback
                 )
                 if (session != null) return session
             }
@@ -627,16 +671,24 @@ object OnnxBackendFactory {
                     } else {
                         null
                     }
-                    applyQnnSessionOutcome(
-                        context = context,
-                        modelInfo = modelInfo,
-                        allowCpuFallback = allowCpuFallback,
-                        placement = cachedPlacement,
-                        isFallbackAttempt = isFallbackAttempt,
-                        fromCache = true
-                    )
-                    outcomeApplied = true
-                    return cachedSession
+                    if (allowCpuFallback && cachedPlacement == QnnPlacement.Kind.CPU_ONLY) {
+                        Log.w(TAG, "Cached QNN EP context has CPU_ONLY placement for ${modelInfo.id} - deleting stale cache and recompiling")
+                        try { cachedSession.close() } catch (_: Throwable) {}
+                        cachedSession = null
+                        cacheFiles.ctxFile.delete()
+                        cacheFiles.placementFile.delete()
+                    } else {
+                        applyQnnSessionOutcome(
+                            context = context,
+                            modelInfo = modelInfo,
+                            allowCpuFallback = allowCpuFallback,
+                            placement = cachedPlacement,
+                            isFallbackAttempt = isFallbackAttempt,
+                            fromCache = true
+                        )
+                        outcomeApplied = true
+                        return cachedSession
+                    }
                 } finally {
                     if (!outcomeApplied) {
                         try { cachedSession?.close() } catch (_: Throwable) {}
@@ -656,8 +708,8 @@ object OnnxBackendFactory {
             File.createTempFile("qnn-placement-", "", context.cacheDir).also { it.delete() }
         } else null
         try {
-            if (isFallbackAttempt) {
-                Log.i(TAG, "Retrying Qualcomm QNN EP with partitioned HTP+CPU fallback for ${modelInfo.id}...")
+            if (allowCpuFallback) {
+                Log.i(TAG, "Trying Qualcomm QNN EP with partitioned HTP+CPU fallback for ${modelInfo.id} (backend: $qnnBackendPath)...")
             } else {
                 Log.i(TAG, "Trying Qualcomm QNN EP (Hexagon HTP) for ${modelInfo.id} (backend: $qnnBackendPath)...")
             }
@@ -749,56 +801,73 @@ object OnnxBackendFactory {
         placementPrefix: File?,
         contextOutputPath: String?
     ): OrtSession.SessionOptions {
-        return OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setSessionLogLevel(
-                if ((qnnDebug and 128) != 0) OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE
-                else OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING
-            )
-            setLoggerId("AppleSing_ORT")
-            placementPrefix?.let { enableProfiling(it.absolutePath) }
-            if (!allowCpuFallback) {
-                addConfigEntry("session.disable_cpu_ep_fallback", "1")
-            }
-            if (contextOutputPath != null) {
-                addConfigEntry("ep.context_enable", "1")
-                addConfigEntry("ep.context_embed_mode", "1")
-                addConfigEntry("ep.context_file_path", contextOutputPath)
-            }
-            try {
-                setSymbolicDimensionValue("batch_size", 1L)
-                setSymbolicDimensionValue("batch", 1L)
-                setSymbolicDimensionValue("time", timeFrames)
-                Log.i(TAG, "Pinned dynamic dimensions (batch_size=1, batch=1, time=$timeFrames) for QNN (static shapes for HTP)")
-            } catch (t: Throwable) {
-                Log.w(TAG, "Could not pin symbolic dimensions for QNN: ${t.message}")
-            }
-            val qnnOptions = mutableMapOf(
-                "backend_path" to qnnBackendPath,
-                "htp_performance_mode" to "burst",
-                "enable_htp_fp16_precision" to "1"
-            )
-            if ((qnnDebug and 1) != 0) {
-                qnnOptions["profiling_level"] = "detailed"
-                qnnOptions["profiling_file_path"] =
-                    File(File(qnnBackendPath).parentFile, "QnnProfile.csv").absolutePath
-            }
-            if ((qnnDebug and 4) != 0) qnnOptions["rpc_control_latency"] = "100"
-            if ((qnnDebug and 8) != 0) qnnOptions["htp_graph_finalization_optimization_mode"] = "3"
-            if ((qnnDebug and 32) != 0) qnnOptions["vtcm_mb"] = "8"
-            if ((qnnDebug and 64) != 0) qnnOptions["htp_performance_mode"] = "sustained_high_performance"
-            if (!appendPluginEp(
-                    env = env,
-                    opts = this,
-                    registrationName = "QNNExecutionProvider",
-                    epName = "QNNExecutionProvider",
-                    pluginPath = qnnPluginPath,
-                    options = qnnOptions
+        val options = OrtSession.SessionOptions()
+        try {
+            options.apply {
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setSessionLogLevel(
+                    if ((qnnDebug and 128) != 0) OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE
+                    else OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING
                 )
-            ) {
-                close()
-                throw IllegalStateException("Failed to append QNN plugin EP from $qnnPluginPath")
+                setLoggerId("AppleSing_ORT")
+                placementPrefix?.let { enableProfiling(it.absolutePath) }
+                if (!allowCpuFallback) {
+                    addConfigEntry("session.disable_cpu_ep_fallback", "1")
+                }
+                if (contextOutputPath != null) {
+                    addConfigEntry("ep.context_enable", "1")
+                    addConfigEntry("ep.context_embed_mode", "1")
+                    addConfigEntry("ep.context_file_path", contextOutputPath)
+                }
+                try {
+                    setSymbolicDimensionValue("batch_size", 1L)
+                    setSymbolicDimensionValue("batch", 1L)
+                    setSymbolicDimensionValue("time", timeFrames)
+                    Log.i(TAG, "Pinned dynamic dimensions (batch_size=1, batch=1, time=$timeFrames) for QNN (static shapes for HTP)")
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Could not pin symbolic dimensions for QNN: ${t.message}")
+                }
+                val qnnOptions = mutableMapOf(
+                    "backend_path" to qnnBackendPath,
+                    "htp_performance_mode" to "burst",
+                    "enable_htp_fp16_precision" to "1"
+                )
+                if ((qnnDebug and 1) != 0) {
+                    qnnOptions["profiling_level"] = "detailed"
+                    qnnOptions["profiling_file_path"] =
+                        File(File(qnnBackendPath).parentFile, "QnnProfile.csv").absolutePath
+                }
+                if ((qnnDebug and 4) != 0) qnnOptions["rpc_control_latency"] = "100"
+                if ((qnnDebug and 8) != 0) qnnOptions["htp_graph_finalization_optimization_mode"] = "3"
+                if ((qnnDebug and 32) != 0) qnnOptions["vtcm_mb"] = "8"
+                if ((qnnDebug and 64) != 0) qnnOptions["htp_performance_mode"] = "sustained_high_performance"
+                if (!appendPluginEp(
+                        env = env,
+                        opts = this,
+                        registrationName = "QNNExecutionProvider",
+                        epName = "QNNExecutionProvider",
+                        pluginPath = qnnPluginPath,
+                        options = qnnOptions
+                    )
+                ) {
+                    throw IllegalStateException("Failed to append QNN plugin EP from $qnnPluginPath")
+                }
             }
+            return options
+        } catch (t: Throwable) {
+            try { options.close() } catch (_: Throwable) {}
+            throw t
+        }
+    }
+
+    internal fun qnnProviderShortLabel(allowCpuFallback: Boolean, placement: QnnPlacement.Kind?): String {
+        if (!allowCpuFallback) return "QNN (Hexagon HTP NPU)"
+        return when (placement ?: QnnPlacement.Kind.UNVERIFIED) {
+            QnnPlacement.Kind.QNN_ONLY -> "QNN (Hexagon HTP NPU)"
+            QnnPlacement.Kind.CPU_IO -> "QNN (HTP, CPU I/O conversion)"
+            QnnPlacement.Kind.MIXED -> "QNN HTP+CPU (mixed compute)"
+            QnnPlacement.Kind.CPU_ONLY -> "ONNX Runtime CPU (QNN fallback)"
+            QnnPlacement.Kind.UNVERIFIED -> "QNN requested (placement unverified)"
         }
     }
 
@@ -813,13 +882,7 @@ object OnnxBackendFactory {
         val cacheSuffix = if (fromCache) " [cached]" else ""
         if (allowCpuFallback) {
             val resolved = placement ?: QnnPlacement.Kind.UNVERIFIED
-            activeProviderShort = when (resolved) {
-                QnnPlacement.Kind.QNN_ONLY -> "QNN (Hexagon HTP NPU)"
-                QnnPlacement.Kind.CPU_IO -> "QNN (HTP, CPU I/O conversion)"
-                QnnPlacement.Kind.MIXED -> "QNN HTP+CPU (mixed compute)"
-                QnnPlacement.Kind.CPU_ONLY -> "ONNX Runtime CPU (QNN fallback)"
-                QnnPlacement.Kind.UNVERIFIED -> "QNN requested (placement unverified)"
-            }
+            activeProviderShort = qnnProviderShortLabel(true, resolved)
             activeProviderName = "${modelInfo.precision} via $activeProviderShort"
             Log.i(
                 TAG,
@@ -829,7 +892,7 @@ object OnnxBackendFactory {
                 SingSettings.setHtpFp16RuntimeSupported(context, true)
             }
         } else {
-            activeProviderShort = "QNN (Hexagon HTP NPU)"
+            activeProviderShort = qnnProviderShortLabel(false, null)
             activeProviderName = "${modelInfo.precision} via QNN (Hexagon HTP NPU)"
             Log.i(TAG, "QNN accepted the full ${modelInfo.id} graph (no CPU fallback)$cacheSuffix - running on Hexagon HTP")
             if (modelInfo.precision.equals("FP16", ignoreCase = true)) {
@@ -901,13 +964,7 @@ object OnnxBackendFactory {
                     existing.delete()
                 }
             }
-            if (cacheFiles.ctxFile.exists()) {
-                cacheFiles.ctxFile.delete()
-            }
-            if (!tmp.renameTo(cacheFiles.ctxFile)) {
-                tmp.copyTo(cacheFiles.ctxFile, overwrite = true)
-                tmp.delete()
-            }
+            if (!AtomicFiles.replace(tmp, cacheFiles.ctxFile)) return false
             if (placement != null) {
                 cacheFiles.placementFile.writeText(placement.name)
             }
@@ -937,14 +994,16 @@ object OnnxBackendFactory {
         // zeroes. Band-SCNet has 29 of them (STFT input + 28 recurrent states);
         // anything with another dtype or a symbolic non-batch dimension stays
         // explicitly unverified rather than being fed invented data.
+        val maxFeedElements = 16_777_216L
         val shapes = LinkedHashMap<String, LongArray>()
         var totalElements = 0L
         for ((name, nodeInfo) in session.inputInfo) {
             val info = nodeInfo.info as? ai.onnxruntime.TensorInfo
             val shape = info?.shape?.clone()
-            if (info?.type != ai.onnxruntime.OnnxJavaType.FLOAT || shape == null || shape.isEmpty()) {
+            if (name.isEmpty() || info?.type != ai.onnxruntime.OnnxJavaType.FLOAT || shape == null || shape.isEmpty()) {
                 return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
             }
+            var tensorElements = 1L
             for (i in shape.indices) {
                 val dim = shape[i]
                 if (i == 0 && dim <= 0) {
@@ -953,11 +1012,15 @@ object OnnxBackendFactory {
                 } else if (dim <= 0 || dim > Int.MAX_VALUE) {
                     return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
                 }
+                if (tensorElements > maxFeedElements / shape[i]) {
+                    return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
+                }
+                tensorElements *= shape[i]
             }
-            totalElements += shape.fold(1L) { size, dim -> size * dim }
-            if (totalElements > 16_777_216L) {
+            if (tensorElements > maxFeedElements - totalElements) {
                 return endPlacementProfiling(session, QnnPlacement.Kind.UNVERIFIED)
             }
+            totalElements += tensorElements
             shapes[name] = shape
         }
         if (shapes.isEmpty()) {

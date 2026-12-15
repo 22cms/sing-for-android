@@ -29,18 +29,23 @@ object DeviceHelper {
         }
     }
 
+    internal fun getVersionName(context: Context, packageName: String): String? {
+        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, 0)
+        }
+        return packageInfo.versionName
+    }
+
+    /** Display form with the legacy leading `v`, e.g. `v1.3`. */
     fun getAppVersion(context: Context): String {
         return try {
-            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-            "v${packageInfo.versionName ?: "1.0"}"
+            "v${getVersionName(context, context.packageName) ?: "1.0"}"
         } catch (_: Throwable) {
             "v1.0"
         }
@@ -149,7 +154,7 @@ object DeviceHelper {
         }
 
         for (candidate in socCandidates) {
-            val upper = candidate.uppercase()
+            val upper = candidate.trim().uppercase()
             if (FP16_UNSUPPORTED_SOC_PREFIXES.any { upper.startsWith(it) }) {
                 return HtpFp16Support.UNSUPPORTED
             }

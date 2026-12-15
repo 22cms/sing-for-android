@@ -5,8 +5,6 @@ import android.util.Log
 import org.francasio.sing.R
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.zip.ZipFile
 
 object NativeLibDownloader {
@@ -22,6 +20,12 @@ object NativeLibDownloader {
     private const val QNN_CACHE_ID_FILE = "qnn-runtime-id"
     internal const val QNN_PLUGIN_LIB = "libonnxruntime_providers_qnn.so"
     private val QNN_CORE_REQUIRED = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
+    private val QNN_VENDOR_REQUIRED = listOf(
+        "libc++.so", "ld-android.so", "libbase.so", "libdmabufheap.so", "libcutils.so",
+        "libvndksupport.so", "libutils.so", "libhardware.so", "libhidlbase.so", "libvmmem.so",
+        "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so"
+    )
+    private val QNN_DL_LIBS = listOf("libdl_android.so", "libdl_android_stub.so")
     private const val WEBGPU_PLUGIN_LIB = "libonnxruntime_providers_webgpu.so"
     private const val WEBGPU_CACHE_ID_FILE = "webgpu-ep-id"
     private const val WEBGPU_PLUGIN_VERSION = "ort$ONNX_RUNTIME_VERSION-r1"
@@ -144,7 +148,11 @@ object NativeLibDownloader {
         val dir = getLibsDir(context)
         val ort = File(dir, "libonnxruntime.so")
         val jni = File(dir, "libonnxruntime4j_jni.so")
-        if (!ort.exists() || !jni.exists()) return false
+        if (!ort.exists() || !jni.exists() || ort.length() <= 0L || jni.length() <= 0L) return false
+        if (!hasElfHeader(ort) || !hasElfHeader(jni)) {
+            Log.w(TAG, "Cached ONNX Runtime libraries are not valid ELF files; redownloading")
+            return false
+        }
         // ABI alone cannot distinguish the standard and QNN builds. Legacy
         // unmarked caches are downloaded once more to establish their identity.
         val cachedId = try {
@@ -172,11 +180,40 @@ object NativeLibDownloader {
         return true
     }
 
+    /**
+     * True only when every shared QNN/vendor library needed by the QNN runtime
+     * (plus the QNN EP plugin when [requirePlugin] is true) is present and non-empty.
+     */
+    internal fun isCompleteQnnLibrarySet(
+        dir: File,
+        skeleton: String?,
+        allSkeletons: Boolean,
+        requirePlugin: Boolean = true
+    ): Boolean {
+        if ((QNN_CORE_REQUIRED + QNN_VENDOR_REQUIRED).any { File(dir, it).length() <= 0L }) {
+            return false
+        }
+        if (QNN_DL_LIBS.none { File(dir, it).length() > 0L }) return false
+        if (requirePlugin && File(dir, QNN_PLUGIN_LIB).length() <= 0L) return false
+        if (skeleton != null) {
+            return File(dir, "libQnnHtp${skeleton}Stub.so").length() > 0L &&
+                File(dir, "libQnnHtp${skeleton}Skel.so").length() > 0L
+        }
+        if (allSkeletons) {
+            val files = dir.listFiles() ?: return false
+            return files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
+                files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
+        }
+        return true
+    }
+
     fun isQnnRuntimeInstalled(context: Context): Boolean {
         val dir = getLibsDir(context)
-        if (QNN_CORE_REQUIRED.any { File(dir, it).length() <= 0L } ||
-            File(dir, QNN_PLUGIN_LIB).length() <= 0L
-        ) {
+        val skeleton = requiredSkeleton(context)
+        val allSkeletons = skeleton == null &&
+            org.francasio.sing.provider.SingSettings.getQnnUnmappedSocMode(context) ==
+            org.francasio.sing.provider.SingSettings.QNN_UNMAPPED_ALL_SKELETONS
+        if (!isCompleteQnnLibrarySet(dir, skeleton, allSkeletons, requirePlugin = true)) {
             return false
         }
         val cachedId = try {
@@ -184,20 +221,7 @@ object NativeLibDownloader {
         } catch (_: Throwable) {
             return false
         }
-        if (cachedId != qnnCacheId()) return false
-        val skeleton = requiredSkeleton(context)
-        if (skeleton != null) {
-            return File(dir, "libQnnHtp${skeleton}Stub.so").length() > 0L &&
-                File(dir, "libQnnHtp${skeleton}Skel.so").length() > 0L
-        }
-        val allSkeletons = org.francasio.sing.provider.SingSettings.getQnnUnmappedSocMode(context) ==
-            org.francasio.sing.provider.SingSettings.QNN_UNMAPPED_ALL_SKELETONS
-        if (allSkeletons) {
-            val files = dir.listFiles() ?: return false
-            return files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
-                files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
-        }
-        return true
+        return cachedId == qnnCacheId()
     }
 
     fun mapSocToSkeleton(soc: String): String? {
@@ -319,56 +343,51 @@ object NativeLibDownloader {
         }
     }
 
+    private fun fetchSidecarSha256(url: String): String? {
+        // Maven Central publishes per-artifact .sha256 sidecars and the weights repo
+        // carries matching sidecars under runtimes/; skip the extra request for local
+        // dev-server URLs that do not host them.
+        if (!url.startsWith(MAVEN_BASE) && !url.startsWith(HUGGINGFACE_RUNTIMES_BASE_URL)) return null
+        return try {
+            DownloadHttp.fetchTextFromUrls(
+                urls = listOf("$url.sha256"),
+                options = DownloadHttp.Options(
+                    connectTimeoutMs = 2000,
+                    readTimeoutMs = 4000,
+                    maxTextBytes = 4096
+                )
+            )?.let { DownloadIntegrity.normalizeSha256(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit): Boolean {
-        var conn: HttpURLConnection? = null
-        try {
-            val u = URL(url)
-            conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 60000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "AppleMusicSing-Android")
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                Log.w(TAG, "HTTP $code for $url")
-                return false
-            }
-            val total = conn.contentLengthLong
-            dest.parentFile?.mkdirs()
-            if (dest.exists()) dest.delete()
-            var downloaded = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(dest).use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    var read: Int
-                    var lastUpdate = 0L
-                    while (input.read(buf).also { read = it } != -1) {
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastUpdate > 200 || (total > 0 && downloaded == total)) {
-                            lastUpdate = now
-                            val p = if (total > 0) downloaded.toFloat() / total else 0f
-                            onProgress(p)
-                        }
-                    }
-                    output.flush()
-                    try { output.fd.sync() } catch (_: Throwable) {}
+        val expectedSha256 = fetchSidecarSha256(url)
+        return try {
+            val result = DownloadHttp.downloadFromCandidates(
+                urls = listOf(url),
+                dest = dest,
+                options = DownloadHttp.Options(
+                    connectTimeoutMs = 10000,
+                    readTimeoutMs = 60000,
+                    rejectInsecureRedirects = url.startsWith("https://"),
+                    minBytes = 1L,
+                    expectedSha256 = expectedSha256,
+                    progressIntervalMs = 200L
+                ),
+                onProgress = { downloaded, total ->
+                    onProgress(if (total > 0L) downloaded.toFloat() / total else 0f)
+                },
+                onAttemptFailed = { failedUrl, t ->
+                    Log.w(TAG, "HTTP/download failed for $failedUrl: ${t.message}")
                 }
-            }
-            if (total > 0 && downloaded != total) {
-                Log.w(TAG, "Short download from $url: got $downloaded of $total bytes")
-                dest.delete()
-                return false
-            }
-            return dest.exists() && dest.length() > 0
+            )
+            result.bytes > 0L && dest.exists() && dest.length() > 0L
         } catch (t: Throwable) {
             Log.e(TAG, "Download failed: ${t.message}", t)
-            dest.delete()
-            return false
-        } finally {
-            conn?.disconnect()
+            try { dest.delete() } catch (_: Throwable) {}
+            false
         }
     }
 
@@ -490,7 +509,14 @@ object NativeLibDownloader {
             onProgress(currentLabel, currentProgress)
             val wanted = setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")
             File(dir, ORT_CACHE_ID_FILE).delete()
-            if (!extractAtomically(tmpAar, dir, wanted, wanted)) {
+            if (!extractAtomically(
+                    aarFile = tmpAar,
+                    destDir = dir,
+                    wanted = wanted,
+                    required = wanted,
+                    validate = { stage -> wanted.all { hasElfHeader(File(stage, it)) } }
+                )
+            ) {
                 Log.w(TAG, "ONNX Runtime archive did not contain all required native libraries")
                 return false
             }
@@ -510,7 +536,10 @@ object NativeLibDownloader {
         } finally {
             tmpAar.delete()
             currentLabel = ""
-            if (!success) File(dir, ORT_CACHE_ID_FILE).delete()
+            if (!success) {
+                currentProgress = 0f
+                File(dir, ORT_CACHE_ID_FILE).delete()
+            }
         }
     }
 
@@ -545,7 +574,14 @@ object NativeLibDownloader {
                 onProgress(currentLabel, currentProgress)
             }
             if (!pluginOk) return false
-            if (!extractAtomically(tmpPluginAar, dir, setOf(QNN_PLUGIN_LIB), setOf(QNN_PLUGIN_LIB))) {
+            if (!extractAtomically(
+                    aarFile = tmpPluginAar,
+                    destDir = dir,
+                    wanted = setOf(QNN_PLUGIN_LIB),
+                    required = setOf(QNN_PLUGIN_LIB),
+                    validate = { stage -> hasElfHeader(File(stage, QNN_PLUGIN_LIB)) }
+                )
+            ) {
                 Log.w(TAG, "QNN plugin archive did not contain $QNN_PLUGIN_LIB")
                 return false
             }
@@ -566,7 +602,7 @@ object NativeLibDownloader {
                 "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
                 "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
             )
-            val required = QNN_CORE_REQUIRED.toMutableSet()
+            val required = (QNN_CORE_REQUIRED + QNN_VENDOR_REQUIRED).toMutableSet()
             if (skeleton != null) {
                 val stub = "libQnnHtp${skeleton}Stub.so"
                 val skel = "libQnnHtp${skeleton}Skel.so"
@@ -581,11 +617,9 @@ object NativeLibDownloader {
                 wanted = wanted,
                 required = required,
                 extractAllSkeletons = isAllSkeletons,
-                validate = if (isAllSkeletons) { stage ->
-                    val files = stage.listFiles().orEmpty()
-                    files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
-                        files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
-                } else null
+                validate = { stage ->
+                    isCompleteQnnLibrarySet(stage, skeleton, isAllSkeletons, requirePlugin = false)
+                }
             )
             if (!validated) {
                 Log.w(TAG, "QNN runtime archive did not contain all required native libraries")
@@ -609,7 +643,10 @@ object NativeLibDownloader {
             tmpPluginAar.delete()
             tmpAar.delete()
             currentLabel = ""
-            if (!success) File(dir, QNN_CACHE_ID_FILE).delete()
+            if (!success) {
+                currentProgress = 0f
+                File(dir, QNN_CACHE_ID_FILE).delete()
+            }
         }
     }
 

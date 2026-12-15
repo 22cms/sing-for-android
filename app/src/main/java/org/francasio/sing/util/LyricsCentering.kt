@@ -5,6 +5,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import android.view.ViewTreeObserver
 import java.lang.ref.WeakReference
+import java.util.Collections
 import java.util.WeakHashMap
 
 object FlexboxCentering {
@@ -14,15 +15,19 @@ object FlexboxCentering {
         val pivotX: Float
     )
 
-    private val originalLayouts = WeakHashMap<View, OriginalLayout>()
-    private val pendingPivot = WeakHashMap<View, Boolean>()
+    private val originalLayouts: MutableMap<View, OriginalLayout> =
+        Collections.synchronizedMap(WeakHashMap<View, OriginalLayout>())
+    private val pendingPivot: MutableMap<View, Boolean> =
+        Collections.synchronizedMap(WeakHashMap<View, Boolean>())
 
+    @Synchronized
     private fun applyPivot(view: View) {
         if (originalLayouts.containsKey(view) && view.width > 0) {
             view.pivotX = view.width * 0.5f
         }
     }
 
+    @Synchronized
     fun center(view: View) {
         if (!originalLayouts.containsKey(view)) {
             originalLayouts[view] = OriginalLayout(
@@ -65,6 +70,7 @@ object FlexboxCentering {
         }
     }
 
+    @Synchronized
     fun restore(view: View) {
         pendingPivot.remove(view)
         val original = originalLayouts.remove(view) ?: return
@@ -113,13 +119,17 @@ class KaraokeCentering {
         val attach: View.OnAttachStateChangeListener,
         val originalPivotX: Float
     ) {
-        var translationView: TextView? = null
-        var bgTranslationView: TextView? = null
+        // Weak references keep the map value from retaining the row through its children.
+        var translationView: WeakReference<TextView>? = null
+        var bgTranslationView: WeakReference<TextView>? = null
     }
 
-    private val centeredRows = WeakHashMap<View, RowState>()
-    private val originalGravities = WeakHashMap<TextView, Int>()
+    private val centeredRows: MutableMap<View, RowState> =
+        Collections.synchronizedMap(WeakHashMap<View, RowState>())
+    private val originalGravities: MutableMap<TextView, Int> =
+        Collections.synchronizedMap(WeakHashMap<TextView, Int>())
 
+    @Synchronized
     private fun centerText(text: TextView?) {
         if (text == null) return
         if (!originalGravities.containsKey(text)) {
@@ -130,11 +140,13 @@ class KaraokeCentering {
         if (text.gravity != gravity) text.gravity = gravity
     }
 
+    @Synchronized
     private fun restoreText(text: TextView?) {
         if (text == null) return
         originalGravities.remove(text)?.let { text.gravity = it }
     }
 
+    @Synchronized
     fun centerKaraokeRow(row: ViewGroup, translationId: Int, bgTranslationId: Int) {
         var state = centeredRows[row]
         if (state == null) {
@@ -146,8 +158,8 @@ class KaraokeCentering {
                     val center = view.width * 0.5f
                     if (view.pivotX != center) view.pivotX = center
                 }
-                centerText(rowState.translationView)
-                centerText(rowState.bgTranslationView)
+                centerText(rowState.translationView?.get())
+                centerText(rowState.bgTranslationView?.get())
                 true
             }
             val attach = object : View.OnAttachStateChangeListener {
@@ -163,21 +175,26 @@ class KaraokeCentering {
             row.addOnAttachStateChangeListener(attach)
             if (row.isAttachedToWindow) row.viewTreeObserver.addOnPreDrawListener(listener)
         }
-        state.translationView = if (translationId != 0) row.findViewById<TextView>(translationId) else null
-        state.bgTranslationView = if (bgTranslationId != 0) row.findViewById<TextView>(bgTranslationId) else null
+        state.translationView = if (translationId != 0) {
+            row.findViewById<TextView>(translationId)?.let { WeakReference(it) }
+        } else null
+        state.bgTranslationView = if (bgTranslationId != 0) {
+            row.findViewById<TextView>(bgTranslationId)?.let { WeakReference(it) }
+        } else null
         if (row.width > 0) row.pivotX = row.width * 0.5f
-        centerText(state.translationView)
-        centerText(state.bgTranslationView)
+        centerText(state.translationView?.get())
+        centerText(state.bgTranslationView?.get())
     }
 
+    @Synchronized
     fun stopCenteringKaraokeRow(row: View, translationId: Int, bgTranslationId: Int) {
         val state = centeredRows.remove(row)
         if (state != null) {
             row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(state.preDraw)
             row.removeOnAttachStateChangeListener(state.attach)
             row.pivotX = state.originalPivotX
-            restoreText(state.translationView)
-            restoreText(state.bgTranslationView)
+            restoreText(state.translationView?.get())
+            restoreText(state.bgTranslationView?.get())
         }
         if (row is ViewGroup) {
             for (id in intArrayOf(translationId, bgTranslationId)) {
@@ -187,6 +204,7 @@ class KaraokeCentering {
         }
     }
 
+    @Synchronized
     fun centerKaraokeTranslations(row: ViewGroup, translationId: Int, bgTranslationId: Int) {
         centerText(if (translationId != 0) row.findViewById<TextView>(translationId) else null)
         centerText(if (bgTranslationId != 0) row.findViewById<TextView>(bgTranslationId) else null)

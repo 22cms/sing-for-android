@@ -70,16 +70,10 @@ class SingSettingsProvider : ContentProvider() {
                         @Suppress("DEPRECATION")
                         val value = extras.get("value")
                         require(SettingsValidation.isValidSetting(key, value)) { "Invalid setting: $key" }
-                        if (key == SingSettings.KEY_SELECTED_MODEL || key == SingSettings.KEY_HARDWARE_TARGET) {
-                            val strVal = extras.getString("value")
-                            if (strVal != null) {
-                                SingSettings.saveLocalString(ctx, key, strVal)
-                            }
-                        } else if (key == SingSettings.KEY_THREAD_COUNT) {
-                            SingSettings.saveLocalInt(ctx, key, extras.getInt("value", SingSettings.threadCount))
-                        } else {
-                            val value = extras.getBoolean("value", false)
-                            SingSettings.saveLocal(ctx, key, value)
+                        when (value) {
+                            is Boolean -> SingSettings.saveLocal(ctx, key, value)
+                            is Int -> SingSettings.saveLocalInt(ctx, key, value)
+                            is String -> SingSettings.saveLocalString(ctx, key, value)
                         }
                     }
                 }

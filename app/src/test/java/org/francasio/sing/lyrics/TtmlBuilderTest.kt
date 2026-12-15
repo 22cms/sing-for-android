@@ -468,4 +468,157 @@ class TtmlBuilderTest {
         assertTrue(fixed.contains("end=\"00:00:10.500\""))
         assertTrue(fixed.contains("begin=\"unknown\""))
     }
+
+    @Test
+    fun enhancedLrcSpaceOnlyStampStillSeparatesWords() {
+        val lrc = "[00:01.00]<00:01.00>Hello<00:01.50> <00:02.00>world"
+
+        val ttml = TtmlBuilder.fromLrc(lrc, 10_000L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains(">Hello</span> <span begin=\"00:00:02.000\""))
+    }
+
+    @Test
+    fun enhancedLrcTextBeforeTheFirstStampIsKept() {
+        val lrc = "[00:01.00]Hello <00:01.50>world"
+
+        val ttml = TtmlBuilder.fromLrc(lrc, 10_000L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(
+            ttml.contains(
+                "begin=\"00:00:01.000\" end=\"00:00:01.500\">Hello</span> " +
+                    "<span begin=\"00:00:01.500\""
+            )
+        )
+    }
+
+    @Test
+    fun neteaseWhitespaceOnlyGapSeparatesWords() {
+        val yrc = "[1000,1500](1000,400,0)Hello(1400,200,0) (1600,400,0)world"
+
+        val ttml = TtmlBuilder.fromYrc(yrc, 0L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains(">Hello</span> <span begin=\"00:00:01.600\""))
+    }
+
+    @Test
+    fun multipleLrcTimestampsWithWhitespaceCreateEachLine() {
+        val lrc = "[00:01.00] [00:02.00] Same line"
+
+        val ttml = TtmlBuilder.fromLrc(lrc, 10_000L)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains("<p begin=\"00:00:01.000\" end=\"00:00:02.000\""))
+        assertTrue(ttml.contains("<p begin=\"00:00:02.000\" end=\"00:00:10.000\""))
+    }
+
+    @Test
+    fun normalizeTimesHandlesSingleQuotesCaseAndAttributesWithGreaterThan() {
+        val source = "<tt><p BEGIN='5.5' End='7.25' data-begin='3.0' note='a > b'>" +
+            "<!-- begin='9.0' --><span dur='1.5s'>x</span></p></tt>"
+
+        val fixed = TtmlBuilder.normalizeTimes(source)
+
+        assertTrue(fixed.contains("BEGIN='00:00:05.500'"))
+        assertTrue(fixed.contains("End='00:00:07.250'"))
+        assertTrue(fixed.contains("data-begin='3.0'"))
+        assertTrue(fixed.contains("note='a > b'"))
+        assertTrue(fixed.contains("<!-- begin='9.0' -->"))
+        assertTrue(fixed.contains("<span dur='00:00:01.500'>x</span>"))
+        assertWellFormed(fixed)
+    }
+
+    @Test
+    fun normalizationDoesNotDecodeReferencesInsideAttributesOrComments() {
+        val source = "<tt><p begin=\"1.0\" title='it&#39;s'>" +
+            "<!-- &#39; -->Don&#x27;t</p></tt>"
+
+        val fixed = TtmlBuilder.normalizeTimes(source)
+
+        assertTrue(fixed.contains("begin=\"00:00:01.000\""))
+        assertTrue(fixed.contains("title='it&#39;s'"))
+        assertTrue(fixed.contains("<!-- &#39; -->"))
+        assertTrue(fixed.contains(">Don't<"))
+        assertWellFormed(fixed)
+    }
+
+    @Test
+    fun mixedCaseTagsAndClosingTagsAreHandled() {
+        val source = "<TT><BODY><DIV><P>" +
+            "<SPAN>a</SPAN><SPAN>b</SPAN></P></DIV></BODY></TT>"
+
+        assertTrue(TtmlBuilder.hasWordTiming(source))
+        assertTrue(TtmlBuilder.looksLikeTtml(source))
+        assertFalse(
+            TtmlBuilder.hasWordTiming(
+                "<TT><BODY><DIV><P><SPAN>a</SPAN></P></DIV></BODY></TT>"
+            )
+        )
+    }
+
+    @Test
+    fun repairShortEndsHandlesMixedCaseTagsAndClosingTags() {
+        val source = "<TT><BODY><DIV>" +
+            "<P BEGIN=\"00:00:01.000\" END=\"00:00:01.020\">" +
+            "<SPAN BEGIN=\"00:00:01.000\" END=\"00:00:01.020\">door</SPAN></P>" +
+            "</DIV></BODY></TT>"
+
+        val fixed = TtmlBuilder.repairShortEnds(source)
+
+        assertWellFormed(fixed)
+        assertTrue(fixed.contains("END=\"00:00:01.500\">door</SPAN>"))
+        assertTrue(fixed.contains("<P BEGIN=\"00:00:01.000\" END=\"00:00:01.500\">"))
+    }
+
+    @Test
+    fun normalizeAgentsHandlesQuotesAndLeavesTextAlone() {
+        val source = "<tt><p><span xml:id='voice1'>voice1</span>" +
+            "<span ttm:agent=\"voice2\"/></p></tt>"
+
+        val fixed = TtmlBuilder.normalizeAgents(source)
+
+        assertTrue(fixed.contains("<span xml:id='v1'>voice1</span>"))
+        assertTrue(fixed.contains("<span ttm:agent=\"v2\"/>"))
+    }
+
+    @Test
+    fun adoptAppleNamespaceOnlyRewritesTagsAndKeepsTextAndComments() {
+        val source = "<tt xmlns=\"http://www.w3.org/ns/ttml\" " +
+            "xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\" lrc:timing='Word'>" +
+            "<body><div><p begin=\"0:01\" lrc:key=\"L1\"><span>lrc: in text</span></p>" +
+            "<!-- lrc: comment --></div></body></tt>"
+
+        val fixed = TtmlBuilder.adoptAppleNamespace(source)
+
+        assertWellFormed(fixed)
+        assertTrue(fixed.contains("xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\""))
+        assertTrue(fixed.contains("itunes:timing='Word'"))
+        assertTrue(fixed.contains("itunes:key=\"L1\""))
+        assertTrue(fixed.contains("lrc: in text"))
+        assertTrue(fixed.contains("<!-- lrc: comment -->"))
+    }
+
+    @Test
+    fun timedLineWithOnlyBackgroundVocalsIsKept() {
+        val lines = listOf(
+            TtmlBuilder.TimedLine(
+                text = "",
+                startMs = 1_000L,
+                endMs = 2_000L,
+                background = listOf(TtmlBuilder.TimedLine("(ah)", 1_000L, 2_000L))
+            )
+        )
+
+        val ttml = TtmlBuilder.fromTimedLines(lines)!!
+
+        assertWellFormed(ttml)
+        assertTrue(
+            ttml.contains(
+                "<span ttm:role=\"x-bg\" begin=\"00:00:01.000\" end=\"00:00:02.000\">(ah)</span>"
+            )
+        )
+    }
 }

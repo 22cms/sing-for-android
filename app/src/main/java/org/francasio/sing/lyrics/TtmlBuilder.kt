@@ -50,18 +50,21 @@ object TtmlBuilder {
 
     private val lineTag = Regex("""^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]\s*(.*)$""")
     private val wordTag = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
-    private val timeAttribute = Regex("""(\b(?:begin|end|dur)\s*=\s*")([^"]*)(")""")
     private val clockValue = Regex("""^(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:[.,](\d{1,3}))?$""")
     private val countValue = Regex("""^(\d+(?:[.,]\d+)?)(ms|s|m|h)?$""")
+    private val voiceValue = Regex("""^voice(\d+)$""", RegexOption.IGNORE_CASE)
+    private val ttOpen = Regex("""<tt\b""", RegexOption.IGNORE_CASE)
+    private val ttClose = Regex("""</tt\s*>""", RegexOption.IGNORE_CASE)
+    private val paragraphClose = Regex("""</p\s*>""", RegexOption.IGNORE_CASE)
+    private val spanOpen = Regex("""<span\b""", RegexOption.IGNORE_CASE)
 
-    private val paragraphBlock = Regex("""<p\b[^>]*>[\s\S]*?</p>""")
-    private val divBlock = Regex("""<div\b[^>]*>[\s\S]*?</div>""")
-    private val divTag = Regex("""<div\b[^>]*>""")
-    private val openingParagraph = Regex("""<p\b[^>]*>""")
-    private val beginAttribute = Regex("""\bbegin\s*=\s*"([^"]*)"""")
-    private val endAttribute = Regex("""(\bend\s*=\s*")([^"]*)(")""")
-    private val spanOpeningTag = Regex("""<span\b[^>]*>""")
-    private val lrcByModel = Regex("""\s+lrc:byModel\s*=\s*"[^"]*"""")
+    private val paragraphBlock = Regex("""<p\b[^>]*>[\s\S]*?</p\s*>""", RegexOption.IGNORE_CASE)
+    private val divBlock = Regex("""<div\b[^>]*>[\s\S]*?</div\s*>""", RegexOption.IGNORE_CASE)
+    private val divTag = Regex("""<div\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val openingParagraph = Regex("""<p\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val beginAttribute = Regex("""\bbegin\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val endAttribute = Regex("""(\bend\s*=\s*")([^"]*)(")""", RegexOption.IGNORE_CASE)
+    private val spanOpeningTag = Regex("""<span\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val itunesMetadataOpen = Regex("""<iTunesMetadata\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val songwritersBlock = Regex("""<songwriters\b[^>]*>[\s\S]*?</songwriters>""", RegexOption.IGNORE_CASE)
     private val songwritersEmpty = Regex("""<songwriters\b[^>]*/>""", RegexOption.IGNORE_CASE)
@@ -69,7 +72,7 @@ object TtmlBuilder {
         """<iTunesMetadata\b[^>]*>\s*</iTunesMetadata>""",
         RegexOption.IGNORE_CASE
     )
-    private val ttOpenTag = Regex("""<tt\b[^>]*>""")
+    private val ttOpenTag = Regex("""<tt\b[^>]*>""", RegexOption.IGNORE_CASE)
 
     private const val ITUNES_NAMESPACE = "http://music.apple.com/lyric-ttml-internal"
     /** One line of NetEase word timing: `[startMs,durationMs](...)word ...`. */
@@ -152,7 +155,9 @@ object TtmlBuilder {
      * Words keep the order and the spaces the provider gives them.
      */
     fun fromTimedLines(lines: List<TimedLine>, songwriters: List<String> = emptyList()): String? {
-        val kept = lines.filter { it.text.isNotBlank() && it.endMs > it.startMs }
+        val kept = lines.filter {
+            (it.text.isNotBlank() || it.background.isNotEmpty()) && it.endMs > it.startMs
+        }
         if (kept.isEmpty()) return null
         val writers = songwriters.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val wordTimed = kept.any { line ->
@@ -311,7 +316,11 @@ object TtmlBuilder {
                 val textEnd = stamps.getOrNull(index + 1)?.range?.first ?: body.length
                 if (textStart >= textEnd) return@forEachIndexed
                 val wordText = body.substring(textStart, textEnd)
-                if (wordText.isBlank()) return@forEachIndexed
+                if (wordText.isBlank()) {
+                    // A whitespace-only gap between stamps is still a word boundary.
+                    if (wordText.isNotEmpty()) previousTrailingSpace = true
+                    return@forEachIndexed
+                }
                 val wordStart = stamp.groupValues[1].toLongOrNull() ?: return@forEachIndexed
                 val wordLength = stamp.groupValues[2].toLongOrNull() ?: 0L
                 // Preserve the provider's spacing: English words carry spaces, while CJK
@@ -350,20 +359,38 @@ object TtmlBuilder {
      */
     fun normalizeTimes(ttml: String): String {
         if (ttml.isEmpty()) return ttml
-        val times = if (ttml.contains("begin") || ttml.contains("end") || ttml.contains("dur")) {
-            timeAttribute.replace(ttml) { match ->
-                val value = match.groupValues[2]
-                val fixed = clockValueOf(value)
-                match.groupValues[1] + (fixed ?: value) + match.groupValues[3]
+        val times = XmlScan.rewriteAttributes(ttml) { xml, attribute ->
+            val isTime = attribute.name.equals("begin", ignoreCase = true) ||
+                attribute.name.equals("end", ignoreCase = true) ||
+                attribute.name.equals("dur", ignoreCase = true)
+            val fixed = if (isTime) clockValueOf(attribute.value) else null
+            if (fixed == null) {
+                null
+            } else {
+                xml.substring(attribute.start, attribute.valueStart) + fixed +
+                    xml.substring(attribute.valueEnd, attribute.end)
             }
-        } else {
-            ttml
         }
-        return XmlText.decodeNumericReferences(times)
+        return decodeNumericReferencesInText(times)
     }
 
-    /** One agent reference in a `ttm:agent` or `xml:id` attribute. */
-    private val voiceAgent = Regex("""(xml:id|ttm:agent)="voice(\d+)"""")
+    /** Decodes numeric references in text nodes only; markup and comments stay untouched. */
+    private fun decodeNumericReferencesInText(xml: String): String {
+        if (xml.indexOf("&#") < 0) return xml
+        val out = StringBuilder(xml.length)
+        var cursor = 0
+        for (token in XmlScan.tokens(xml)) {
+            if (token.start > cursor) {
+                out.append(XmlText.decodeNumericReferences(xml.substring(cursor, token.start)))
+            }
+            out.append(xml, token.start, token.end)
+            cursor = token.end
+        }
+        if (cursor < xml.length) {
+            out.append(XmlText.decodeNumericReferences(xml.substring(cursor)))
+        }
+        return out.toString()
+    }
 
     /**
      * Some providers name their singers `voice1`, `voice2`... Apple names them `v1`, `v2`....
@@ -371,9 +398,18 @@ object TtmlBuilder {
      * out as a plain line; `v1` keeps its word timing.
      */
     fun normalizeAgents(ttml: String): String {
-        if (!ttml.contains("voice")) return ttml
-        return voiceAgent.replace(ttml) { match ->
-            match.groupValues[1] + "=\"v" + match.groupValues[2] + "\""
+        if (!ttml.contains("voice", ignoreCase = true)) return ttml
+        return XmlScan.rewriteAttributes(ttml) { xml, attribute ->
+            val isAgent = attribute.name.equals("xml:id", ignoreCase = true) ||
+                attribute.name.equals("ttm:agent", ignoreCase = true)
+            val match = if (isAgent) voiceValue.matchEntire(attribute.value.trim()) else null
+            if (match == null) {
+                null
+            } else {
+                val replacement = "v" + match.groupValues[1]
+                xml.substring(attribute.start, attribute.valueStart) + replacement +
+                    xml.substring(attribute.valueEnd, attribute.end)
+            }
         }
     }
 
@@ -393,7 +429,7 @@ object TtmlBuilder {
      * longer than [SHORT_WORD_MS] and stays as it is.
      */
     fun repairShortEnds(ttml: String): String {
-        if (!ttml.contains("<span")) return ttml
+        if (!ttml.contains("<span", ignoreCase = true)) return ttml
         val blocks = paragraphBlock.findAll(ttml).toList()
         if (blocks.isEmpty()) return ttml
         val starts = blocks.map { block ->
@@ -455,7 +491,7 @@ object TtmlBuilder {
 
     /** Grows a `<div>` end to hold a line that grew with its repaired last word. */
     private fun extendSectionEnds(ttml: String): String {
-        if (!ttml.contains("<div")) return ttml
+        if (!ttml.contains("<div", ignoreCase = true)) return ttml
         return divBlock.replace(ttml) { block ->
             val text = block.value
             val open = divTag.find(text) ?: return@replace text
@@ -485,26 +521,62 @@ object TtmlBuilder {
      * for the `itunes:` names instead, so the declaration and the prefixes are renamed.
      */
     fun adoptAppleNamespace(ttml: String): String {
-        if (!ttml.contains("xmlns:lrc=")) return ttml
-        return ttml
-            .replace(lrcByModel, "")
-            .replace(
-                "xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\"",
-                "xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\""
-            )
+        if (!ttml.contains("xmlns:lrc", ignoreCase = true)) return ttml
+        val out = StringBuilder(ttml.length)
+        var cursor = 0
+        for (token in XmlScan.tokens(ttml)) {
+            if (token.start > cursor) out.append(ttml, cursor, token.start)
+            if (token.kind == XmlMarkupKind.TAG && token.tag != null) {
+                out.append(rewriteLrcTag(ttml, token))
+            } else {
+                out.append(ttml, token.start, token.end)
+            }
+            cursor = token.end
+        }
+        if (cursor < ttml.length) out.append(ttml, cursor, ttml.length)
+        return out.toString()
+    }
+
+    private fun rewriteLrcTag(xml: String, token: XmlToken): String {
+        val tag = token.tag ?: return xml.substring(token.start, token.end)
+        val raw = xml.substring(token.start, token.end)
+        val removals = tag.attributes
+            .filter { it.name.equals("lrc:byModel", ignoreCase = true) }
+            .map { attribute ->
+                var start = attribute.start - token.start
+                while (start > 0 && raw[start - 1].isWhitespace()) start--
+                start to (attribute.end - token.start)
+            }
+            .sortedBy { it.first }
+        val filtered = if (removals.isEmpty()) {
+            raw
+        } else {
+            buildString {
+                var position = 0
+                for ((start, end) in removals) {
+                    if (start < position) continue
+                    append(raw, position, start)
+                    position = end
+                }
+                append(raw, position, raw.length)
+            }
+        }
+        return filtered
+            .replace("http://lrc.red/lyric-ttml-internal", ITUNES_NAMESPACE)
+            .replace("xmlns:lrc", "xmlns:itunes")
             .replace("lrc:", "itunes:")
     }
 
     /** True when [text] looks like a TTML document Apple's parser can read. */
     fun looksLikeTtml(text: String?): Boolean =
-        !text.isNullOrBlank() && text.contains("<tt") && text.contains("</tt>")
+        !text.isNullOrBlank() && ttOpen.containsMatchIn(text) && ttClose.containsMatchIn(text)
 
     /**
      * True when at least one line of this TTML has two or more timed words. Line-level TTML
      * carries one span per line, or none at all.
      */
     fun hasWordTiming(ttml: String): Boolean =
-        ttml.split("</p>").any { line -> line.split("<span").size > 2 }
+        paragraphClose.split(ttml).any { line -> spanOpen.findAll(line).take(2).count() > 1 }
 
     private fun clockValueOf(raw: String): String? = millisOf(raw)?.let { clock(it) }
 
@@ -555,7 +627,7 @@ object TtmlBuilder {
     }
 
     private fun parseLine(raw: String): List<Line> {
-        var rest = raw.trim().trimStart('\uFEFF')
+        var rest = raw.trim().trimStart('\uFEFF').trimStart()
         val starts = ArrayList<Long>(1)
         while (true) {
             val match = lineTag.find(rest) ?: break
@@ -574,6 +646,15 @@ object TtmlBuilder {
         var spaceAfterPrevious = false
         val matches = wordTag.findAll(body).toList()
         if (matches.isNotEmpty()) {
+            val prefixEnd = matches.first().range.first
+            if (prefixEnd > 0) {
+                val rawPrefix = body.substring(0, prefixEnd)
+                val prefixText = rawPrefix.trim()
+                if (prefixText.isNotEmpty()) {
+                    chunks.add(Chunk(starts.first(), prefixText, false))
+                    spaceAfterPrevious = rawPrefix.lastOrNull()?.isWhitespace() == true
+                }
+            }
             matches.forEachIndexed { index, wordMatch ->
                 val wordStart = timeOf(wordMatch) ?: return@forEachIndexed
                 val textStart = (wordMatch.range.last + 1).coerceAtMost(body.length)
@@ -582,8 +663,10 @@ object TtmlBuilder {
                 val rawText = body.substring(textStart, textEnd)
                 val text = rawText.trim()
                 if (text.isEmpty()) {
+                    // A whitespace-only gap between stamps still separates two words.
+                    if (rawText.isNotEmpty()) spaceAfterPrevious = true
                     // A stamp with no word after it closes the line, e.g. `<00:05.05>`.
-                    endHint = wordStart
+                    if (index == matches.lastIndex) endHint = wordStart
                 } else {
                     val leadingSpace = rawText.firstOrNull()?.isWhitespace() == true
                     val spaceBefore = chunks.isNotEmpty() && (spaceAfterPrevious || leadingSpace)

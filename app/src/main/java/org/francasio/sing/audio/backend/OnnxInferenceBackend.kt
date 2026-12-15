@@ -74,8 +74,8 @@ class OnnxInferenceBackend(
     private val numStates: Int
     private val stateBuffersA: Array<Buffer>?
     private val stateBuffersB: Array<Buffer>?
-    private val stateTensorsA: Array<OnnxTensor>?
-    private val stateTensorsB: Array<OnnxTensor>?
+    private var stateTensorsA: Array<OnnxTensor>? = null
+    private var stateTensorsB: Array<OnnxTensor>? = null
     private var pingPong = 0
 
     // Band-SCNet streaming state: 1 audio tensor + 28 recurrent states.
@@ -138,33 +138,45 @@ class OnnxInferenceBackend(
                     info?.type ?: OnnxJavaType.FLOAT16
                 }
 
-                stateBuffersA = Array(numStates) { i ->
+                val buffersA: Array<Buffer> = Array(numStates) { i ->
                     val elemCount = shapes[i].fold(1L) { acc, d -> acc * if (d > 0) d else 1L }.toInt()
                     val byteCount = elemCount * if (types[i] == OnnxJavaType.FLOAT16) 2 else 4
                     val bb = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
-                    if (types[i] == OnnxJavaType.FLOAT16) bb.asShortBuffer() else bb.asFloatBuffer()
+                    (if (types[i] == OnnxJavaType.FLOAT16) bb.asShortBuffer() else bb.asFloatBuffer()) as Buffer
                 }
-                stateBuffersB = Array(numStates) { i ->
+                val buffersB: Array<Buffer> = Array(numStates) { i ->
                     val elemCount = shapes[i].fold(1L) { acc, d -> acc * if (d > 0) d else 1L }.toInt()
                     val byteCount = elemCount * if (types[i] == OnnxJavaType.FLOAT16) 2 else 4
                     val bb = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
-                    if (types[i] == OnnxJavaType.FLOAT16) bb.asShortBuffer() else bb.asFloatBuffer()
+                    (if (types[i] == OnnxJavaType.FLOAT16) bb.asShortBuffer() else bb.asFloatBuffer()) as Buffer
                 }
+                stateBuffersA = buffersA
+                stateBuffersB = buffersB
 
-                stateTensorsA = Array(numStates) { i ->
-                    when (val b = stateBuffersA[i]) {
-                        is ShortBuffer -> OnnxTensor.createTensor(env, b, shapes[i], OnnxJavaType.FLOAT16)
-                        is FloatBuffer -> OnnxTensor.createTensor(env, b, shapes[i])
-                        else -> throw IllegalStateException("Unsupported buffer type")
+                val tensorsA = ArrayList<OnnxTensor>(numStates)
+                val tensorsB = ArrayList<OnnxTensor>(numStates)
+                try {
+                    for (i in 0 until numStates) {
+                        tensorsA.add(when (val b = buffersA[i]) {
+                            is ShortBuffer -> OnnxTensor.createTensor(env, b, shapes[i], OnnxJavaType.FLOAT16)
+                            is FloatBuffer -> OnnxTensor.createTensor(env, b, shapes[i])
+                            else -> throw IllegalStateException("Unsupported buffer type")
+                        })
                     }
-                }
-                stateTensorsB = Array(numStates) { i ->
-                    when (val b = stateBuffersB[i]) {
-                        is ShortBuffer -> OnnxTensor.createTensor(env, b, shapes[i], OnnxJavaType.FLOAT16)
-                        is FloatBuffer -> OnnxTensor.createTensor(env, b, shapes[i])
-                        else -> throw IllegalStateException("Unsupported buffer type")
+                    for (i in 0 until numStates) {
+                        tensorsB.add(when (val b = buffersB[i]) {
+                            is ShortBuffer -> OnnxTensor.createTensor(env, b, shapes[i], OnnxJavaType.FLOAT16)
+                            is FloatBuffer -> OnnxTensor.createTensor(env, b, shapes[i])
+                            else -> throw IllegalStateException("Unsupported buffer type")
+                        })
                     }
+                } catch (t: Throwable) {
+                    closeTensors(tensorsA)
+                    closeTensors(tensorsB)
+                    throw t
                 }
+                stateTensorsA = tensorsA.toTypedArray()
+                stateTensorsB = tensorsB.toTypedArray()
             } else {
                 stateBuffersA = null
                 stateBuffersB = null
@@ -184,7 +196,14 @@ class OnnxInferenceBackend(
             stateTensorsA = null
             stateTensorsB = null
             Log.i(TAG, "Configured STFT ONNX model: numBins=$numBins, isInputFp16=$isInputFp16, isOutputFp16=$isOutputFp16")
-            if (isBandscnet) initBandscnet()
+            if (isBandscnet) {
+                try {
+                    initBandscnet()
+                } catch (t: Throwable) {
+                    closeOwnedTensors()
+                    throw t
+                }
+            }
         }
     }
 
@@ -238,8 +257,17 @@ class OnnxInferenceBackend(
             ByteBuffer.allocateDirect(counts[s] * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
         }
-        fun makeTensors(buffers: Array<FloatBuffer>) = Array(28) { s ->
-            OnnxTensor.createTensor(env, buffers[s], shapes[s])
+        fun makeTensors(buffers: Array<FloatBuffer>): Array<OnnxTensor> {
+            val created = ArrayList<OnnxTensor>(28)
+            try {
+                for (s in 0 until 28) {
+                    created.add(OnnxTensor.createTensor(env, buffers[s], shapes[s]))
+                }
+                return created.toTypedArray()
+            } catch (t: Throwable) {
+                closeTensors(created)
+                throw t
+            }
         }
 
         bandscnetStateBuffersA = makeBuffers()
@@ -494,23 +522,27 @@ class OnnxInferenceBackend(
         buffer.rewind()
     }
 
+    private fun closeTensors(tensors: Iterable<OnnxTensor>) {
+        for (tensor in tensors) {
+            try { tensor.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun closeTensors(tensors: Array<OnnxTensor>) = closeTensors(tensors.asIterable())
+
+    private fun closeOwnedTensors() {
+        stateTensorsA?.let { closeTensors(it) }
+        stateTensorsB?.let { closeTensors(it) }
+        bandscnetStateTensorsA?.let { closeTensors(it) }
+        bandscnetStateTensorsB?.let { closeTensors(it) }
+        try { bandscnetMainTensor?.close() } catch (_: Throwable) {}
+    }
+
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
-        stateTensorsA?.forEach {
-            try { it.close() } catch (_: Throwable) {}
-        }
-        stateTensorsB?.forEach {
-            try { it.close() } catch (_: Throwable) {}
-        }
-        bandscnetStateTensorsA?.forEach {
-            try { it.close() } catch (_: Throwable) {}
-        }
-        bandscnetStateTensorsB?.forEach {
-            try { it.close() } catch (_: Throwable) {}
-        }
-        try { bandscnetMainTensor?.close() } catch (_: Throwable) {}
+        closeOwnedTensors()
         // Free the native ORT session (model weights + memory arenas). All run/reset
         // methods are synchronized on this instance, so close() waits for an in-flight
         // inference to return instead of relying on a delay in ModelLoader.

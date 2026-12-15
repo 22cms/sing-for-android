@@ -7,8 +7,6 @@ import android.util.Log
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.zip.ZipFile
 import android.content.pm.ApplicationInfo
 import org.francasio.sing.audio.backend.InferenceBackend
@@ -25,7 +23,7 @@ import androidx.compose.runtime.setValue
 
 object ModelLoader {
     private const val TAG = "AppleSing_ModelLoader"
-    private const val MIN_MODEL_BYTES = 1024L * 1024L
+    internal const val MIN_MODEL_BYTES = 1024L * 1024L
     private const val HUGGINGFACE_MODELS_JSON_URL =
         "https://huggingface.co/Francasio/sing-android-weights-db/resolve/main/models.json"
     private const val HUGGINGFACE_MODELS_BASE_URL =
@@ -126,7 +124,8 @@ object ModelLoader {
         val description: String = "",
         val minVersion: String? = null,
         val downloadUrl: String? = null,
-        val keepsBackingVocals: Boolean = false
+        val keepsBackingVocals: Boolean = false,
+        val sha256: String? = null
     )
 
     data class ModelInfo(
@@ -159,7 +158,8 @@ object ModelLoader {
         val minVersion: String? = null,
         val downloadUrl: String? = null,
         val keepsBackingVocals: Boolean = false,
-        val family: String = ""
+        val family: String = "",
+        val sha256: String? = null
     ) {
         val isInstrumental: Boolean get() = targetStem.equals("instrumental", ignoreCase = true)
         val isTimeDomain: Boolean get() = networkType.equals("time_domain", ignoreCase = true)
@@ -223,6 +223,23 @@ object ModelLoader {
     }
 
     private const val SELECTED_MODEL_FILE = "selected_model.json"
+    private val selectedModelLock = Any()
+    @Volatile
+    private var selectedCacheValid = false
+    @Volatile
+    private var selectedCacheStamp: String? = null
+    @Volatile
+    private var selectedCacheInfo: ModelInfo? = null
+
+    private fun fileStamp(file: File): String? = try {
+        "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun invalidateSelectedModelCache() {
+        selectedCacheValid = false
+    }
 
     fun saveSelectedModel(context: Context, info: ModelInfo) {
         try {
@@ -253,9 +270,18 @@ object ModelLoader {
                 put("downloadUrl", info.downloadUrl ?: "")
                 put("keepsBackingVocals", info.keepsBackingVocals)
                 put("family", info.family)
+                DownloadIntegrity.normalizeSha256(info.sha256)?.let { put("sha256", it) }
             }
-            File(context.filesDir, SELECTED_MODEL_FILE).writeText(json.toString())
-            registerDynamicModel(info)
+            val file = File(context.filesDir, SELECTED_MODEL_FILE)
+            synchronized(selectedModelLock) {
+                if (!DownloadFiles.writeTextAtomically(file, json.toString())) {
+                    throw IllegalStateException("Could not write selected model file")
+                }
+                registerDynamicModel(info)
+                selectedCacheStamp = fileStamp(file)
+                selectedCacheInfo = findCatalogModel(info.id) ?: info
+                selectedCacheValid = true
+            }
             Log.i(TAG, "Cached selected model ${info.id} to $SELECTED_MODEL_FILE")
         } catch (t: Throwable) {
             Log.w(TAG, "Failed saving selected model JSON: ${t.message}")
@@ -264,12 +290,26 @@ object ModelLoader {
 
     fun loadSelectedModel(context: Context): ModelInfo? {
         val file = File(context.filesDir, SELECTED_MODEL_FILE)
-        return try {
-            if (!file.exists() || file.length() == 0L) null
-            else registerSelectedModelJson(file.readText())
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed reading selected model JSON: ${t.message}")
-            null
+        val stamp = try {
+            if (file.exists() && file.length() > 0L) fileStamp(file) else ""
+        } catch (_: Throwable) {
+            ""
+        }
+        synchronized(selectedModelLock) {
+            if (selectedCacheValid && selectedCacheStamp == stamp) {
+                return selectedCacheInfo
+            }
+            val info = try {
+                if (stamp == "") null
+                else registerSelectedModelJson(file.readText())
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed reading selected model JSON: ${t.message}")
+                null
+            }
+            selectedCacheStamp = stamp
+            selectedCacheInfo = info
+            selectedCacheValid = true
+            return info
         }
     }
 
@@ -277,16 +317,25 @@ object ModelLoader {
         return try {
             val obj = JSONObject(str)
             val id = obj.optString("id", "")
+            val selectedSha256 = DownloadIntegrity.parseSha256Json(obj)
             val catalogModel = findCatalogModel(id)
             if (catalogModel != null) {
-                return catalogModel
+                return if (catalogModel.sha256 == null && selectedSha256 != null) {
+                    catalogModel.copy(sha256 = selectedSha256)
+                } else {
+                    catalogModel
+                }
             }
             val engine = obj.optString("engine", SingSettings.ENGINE_ONNX)
             // Keep the cached selection even if ONNX native libs are not downloaded
             // yet; they will be fetched on demand when the backend is created.
 
             val precision = obj.optString("precision", "FP16")
-            val isRecommended = obj.optBoolean("isRecommended", isVersionRecommended(engine, precision))
+            val isRecommended = if (obj.has("isRecommended")) {
+                obj.optBoolean("isRecommended", false)
+            } else {
+                isVersionRecommended(engine, precision)
+            }
             val info = ModelInfo(
                 id = obj.getString("id"),
                 modelId = obj.getString("modelId"),
@@ -314,7 +363,8 @@ object ModelLoader {
                 isSupported = true,
                 downloadUrl = obj.optString("downloadUrl", "").ifBlank { null },
                 keepsBackingVocals = obj.optBoolean("keepsBackingVocals", false),
-                family = obj.optString("family", "")
+                family = obj.optString("family", ""),
+                sha256 = selectedSha256
             )
             if (!org.francasio.sing.provider.SettingsValidation.isModelFileName(info.fileName) ||
                 !isEngineCompatible(info) ||
@@ -332,12 +382,17 @@ object ModelLoader {
     }
 
     fun clearSelectedModel(context: Context) {
-        try {
-            val file = File(context.filesDir, SELECTED_MODEL_FILE)
-            if (file.exists()) {
-                file.delete()
-            }
-        } catch (_: Throwable) {}
+        synchronized(selectedModelLock) {
+            try {
+                val file = File(context.filesDir, SELECTED_MODEL_FILE)
+                if (file.exists()) {
+                    file.delete()
+                }
+            } catch (_: Throwable) {}
+            selectedCacheStamp = null
+            selectedCacheInfo = null
+            selectedCacheValid = false
+        }
     }
 
     private fun dynamicVersionOf(info: ModelInfo): ModelVersion = ModelVersion(
@@ -351,7 +406,8 @@ object ModelLoader {
         description = info.description,
         minVersion = info.minVersion,
         downloadUrl = info.downloadUrl,
-        keepsBackingVocals = info.keepsBackingVocals
+        keepsBackingVocals = info.keepsBackingVocals,
+        sha256 = info.sha256
     )
 
     private fun dynamicDefinitionOf(info: ModelInfo): ModelDefinition = ModelDefinition(
@@ -404,7 +460,10 @@ object ModelLoader {
             val changed = MODEL_DEFINITIONS != defsMerged || AVAILABLE_MODELS != combined
             MODEL_DEFINITIONS = defsMerged
             AVAILABLE_MODELS = combined
-            if (changed) bumpCatalogVersion()
+            if (changed) {
+                invalidateSelectedModelCache()
+                bumpCatalogVersion()
+            }
         }
     }
 
@@ -485,6 +544,7 @@ object ModelLoader {
             val description = mObj.optString("description", "")
             val isDefault = mObj.optBoolean("isDefault", false)
             val keepsBackingVocals = mObj.optBoolean("keepsBackingVocals", mObj.optBoolean("isKaraoke", mObj.optBoolean("disablePreserveSide", false)))
+            val modelSha256 = DownloadIntegrity.parseSha256Json(mObj)
             val parsedFamily = mObj.optString("family", "").trim()
             val family = parsedFamily.ifBlank {
                 when {
@@ -535,10 +595,15 @@ object ModelLoader {
                         continue
                     }
                     val fileSizeDesc = vObj.optString("fileSizeDesc", "")
-                    val isRecommended = vObj.optBoolean("isRecommended", isVersionRecommended(engine, precision))
+                    val isRecommended = if (vObj.has("isRecommended")) {
+                        vObj.optBoolean("isRecommended", false)
+                    } else {
+                        isVersionRecommended(engine, precision)
+                    }
                     val vDesc = vObj.optString("description", "")
                     val vDownloadUrl = vObj.optString("downloadUrl", "").ifBlank { null }
                     val vKeepsBackingVocals = vObj.optBoolean("keepsBackingVocals", keepsBackingVocals)
+                    val versionSha256 = DownloadIntegrity.parseSha256Json(vObj) ?: modelSha256
 
                     val version = ModelVersion(
                         id = vId,
@@ -551,7 +616,8 @@ object ModelLoader {
                         description = vDesc,
                         minVersion = vMinVersion ?: modelMinVersion,
                         downloadUrl = vDownloadUrl,
-                        keepsBackingVocals = vKeepsBackingVocals
+                        keepsBackingVocals = vKeepsBackingVocals,
+                        sha256 = versionSha256
                     )
                     versionsList.add(version)
 
@@ -586,7 +652,8 @@ object ModelLoader {
                             minVersion = vMinVersion ?: modelMinVersion,
                             downloadUrl = vDownloadUrl,
                             keepsBackingVocals = vKeepsBackingVocals,
-                            family = family
+                            family = family,
+                            sha256 = versionSha256
                         )
                     )
                 }
@@ -711,22 +778,16 @@ object ModelLoader {
     private fun fetchCatalogFromTunnel(context: Context): List<ModelDefinition>? {
         for (urlStr in tunnelCatalogUrls) {
             try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 1500
-                    readTimeout = 5000
-                    setRequestProperty("User-Agent", "AppleMusicSing-Android")
-                }
-                if (conn.responseCode in 200..299) {
-                    val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val parsed = parseModelsJson(jsonStr)
-                    updateModelCatalog(parsed.first, parsed.second)
-                    // Write-through: the offline cache mirrors the last live catalog,
-                    // it is never a source of truth on its own.
-                    try { File(context.filesDir, "models.json").writeText(jsonStr) } catch (_: Throwable) {}
-                    Log.i(TAG, "Loaded models.json from $urlStr (live, adb tunnel)")
-                    return MODEL_DEFINITIONS
-                }
+                val jsonStr = DownloadHttp.fetchTextFromUrls(
+                    urls = listOf(urlStr),
+                    options = DownloadHttp.Options(
+                        connectTimeoutMs = 1500,
+                        readTimeoutMs = 5000
+                    )
+                ) ?: continue
+                storeFetchedCatalog(context, jsonStr)
+                Log.i(TAG, "Loaded models.json from $urlStr (live, adb tunnel)")
+                return MODEL_DEFINITIONS
             } catch (_: Throwable) {}
         }
         return null
@@ -746,23 +807,68 @@ object ModelLoader {
         return fetchCatalogFromTunnel(context)
     }
 
-    private fun loadCatalogFromFile(f: File): Boolean {
-        val stamp = try {
-            "${f.absolutePath}:${f.length()}:${f.lastModified()}"
-        } catch (_: Throwable) {
-            null
-        }
-        if (stamp != null && stamp == lastCatalogStamp && MODEL_DEFINITIONS.isNotEmpty()) {
-            return true
-        }
-        if (!f.exists() || !f.canRead() || f.length() <= 0) return false
-        val jsonStr = f.readText()
+    private fun storeFetchedCatalog(
+        context: Context,
+        jsonStr: String
+    ): Pair<List<ModelDefinition>, List<ModelInfo>> {
         val parsed = parseModelsJson(jsonStr)
         updateModelCatalog(parsed.first, parsed.second)
-        lastCatalogStamp = stamp
-        Log.i(TAG, "Loaded models.json from ${f.absolutePath}")
-        return true
+        // Write-through: the offline cache mirrors the last live catalog, it is
+        // never a source of truth on its own. Write atomically so concurrent
+        // readers cannot observe a half-written file.
+        val cached = File(context.filesDir, "models.json")
+        if (DownloadFiles.writeTextAtomically(cached, jsonStr)) {
+            synchronized(catalogLock) {
+                lastCatalogStamp = fileStamp(cached)
+            }
+        } else {
+            synchronized(catalogLock) {
+                lastCatalogStamp = null
+            }
+        }
+        return parsed
     }
+
+    private fun loadCatalogFromFile(f: File): Boolean {
+        val stamp = fileStamp(f)
+        synchronized(catalogLock) {
+            if (stamp != null && stamp == lastCatalogStamp && MODEL_DEFINITIONS.isNotEmpty()) {
+                return true
+            }
+            if (!f.exists() || !f.canRead() || f.length() <= 0) return false
+            val jsonStr = f.readText()
+            val parsed = parseModelsJson(jsonStr)
+            updateModelCatalog(parsed.first, parsed.second)
+            lastCatalogStamp = stamp
+            Log.i(TAG, "Loaded models.json from ${f.absolutePath}")
+            return true
+        }
+    }
+
+    private fun hasExternalModelStorageAccess(context: Context): Boolean = try {
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun externalModelDirs(context: Context): List<File> =
+        if (hasExternalModelStorageAccess(context)) {
+            listOf(
+                File("/sdcard/Download/sing_models"),
+                File("/storage/emulated/0/Download/sing_models")
+            )
+        } else {
+            emptyList()
+        }
+
+    internal fun getModelDirectories(context: Context): List<File> =
+        ModelStoragePaths.modelScanDirs(
+            context.filesDir,
+            context.cacheDir,
+            externalModelDirs(context)
+        )
 
     fun loadModels(context: Context?): List<ModelDefinition> {
         if (context == null) return MODEL_DEFINITIONS
@@ -771,18 +877,12 @@ object ModelLoader {
         // 0. Live catalog from dev server via adb-reverse tunnel (debug only,
         // off main thread). One attempt per process: this method is called from
         // many hot paths and must not re-fetch the catalog every time.
-        if (SingSettings.isDebug(context) && Looper.myLooper() != Looper.getMainLooper()) {
+        if (Looper.myLooper() != Looper.getMainLooper() && SingSettings.isDebug(context)) {
             fetchTunnelCatalogOnce(context)?.let { return it }
         }
 
         // 1. Check shared /sdcard/Download/sing_models/models.json (for unrooted LSPatch)
-        val hasStoragePerm = try {
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) { false }
-
-        if (hasStoragePerm) {
+        if (hasExternalModelStorageAccess(context)) {
             val sdcardJsonCandidates = listOf(
                 File("/sdcard/Download/sing_models/models.json"),
                 File("/storage/emulated/0/Download/sing_models/models.json")
@@ -812,14 +912,7 @@ object ModelLoader {
                 val contentUri = Uri.parse("content://org.francasio.sing.provider/models/models.json")
                 context.contentResolver.openInputStream(contentUri)?.use { input ->
                     val jsonStr = input.bufferedReader(Charsets.UTF_8).readText()
-                    val parsed = parseModelsJson(jsonStr)
-                    try { cached.writeText(jsonStr) } catch (_: Throwable) {}
-                    updateModelCatalog(parsed.first, parsed.second)
-                    lastCatalogStamp = try {
-                        "${cached.absolutePath}:${cached.length()}:${cached.lastModified()}"
-                    } catch (_: Throwable) {
-                        null
-                    }
+                    storeFetchedCatalog(context, jsonStr)
                     Log.i(TAG, "Loaded models.json from ContentProvider")
                     return MODEL_DEFINITIONS
                 }
@@ -835,40 +928,20 @@ object ModelLoader {
         val appContext = context.applicationContext ?: context
         refreshExecutor.execute {
             val urls = getJsonDownloadUrls(appContext)
-            var fetchedJson: String? = null
-
-            for (urlStr in urls) {
-                try {
-                    val url = URL(urlStr)
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 3000
-                        readTimeout = 5000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "AppleMusicSing-Android")
-                    }
-                    if (conn.responseCode in 200..299) {
-                        fetchedJson = conn.inputStream.bufferedReader().use { it.readText() }
-                        conn.disconnect()
-                        Log.i(TAG, "Successfully fetched models.json from $urlStr")
-                        break
-                    }
-                    conn.disconnect()
-                } catch (t: Throwable) {
+            val fetchedJson = DownloadHttp.fetchTextFromUrls(
+                urls = urls,
+                options = DownloadHttp.Options(
+                    connectTimeoutMs = 3000,
+                    readTimeoutMs = 5000
+                ),
+                onAttemptFailed = { urlStr, t ->
                     Log.d(TAG, "Failed fetching models.json from $urlStr: ${t.message}")
                 }
-            }
+            )
 
             if (!fetchedJson.isNullOrBlank()) {
                 try {
-                    val parsed = parseModelsJson(fetchedJson)
-                    updateModelCatalog(parsed.first, parsed.second)
-                    val cached = File(appContext.filesDir, "models.json")
-                    cached.writeText(fetchedJson)
-                    lastCatalogStamp = try {
-                        "${cached.absolutePath}:${cached.length()}:${cached.lastModified()}"
-                    } catch (_: Throwable) {
-                        null
-                    }
+                    val parsed = storeFetchedCatalog(appContext, fetchedJson)
                     Log.i(TAG, "Updated models.json with ${parsed.first.size} models and ${parsed.second.size} versions")
                 } catch (t: Throwable) {
                     Log.w(TAG, "Failed parsing fetched models.json: ${t.message}")
@@ -890,15 +963,17 @@ object ModelLoader {
      */
     fun findCatalogModel(id: String): ModelInfo? {
         if (id.isEmpty()) return null
+        val snapshot = AVAILABLE_MODELS
         // Exact id first: the catalog's own versions must render as themselves.
-        AVAILABLE_MODELS.find { it.id == id }?.let { return it }
+        snapshot.find { it.id == id }?.let { return it }
         val sanitized = SingSettings.sanitizeModelId(id)
         if (sanitized.isNotEmpty()) {
-            AVAILABLE_MODELS.find { it.id == sanitized }?.let { return it }
-            AVAILABLE_MODELS.find { it.modelId == sanitized }?.let { return it }
+            snapshot.find { it.id == sanitized }?.let { return it }
+            snapshot.find { it.modelId == sanitized }?.let { return it }
             dynamicModels[id]?.let { return it }
             dynamicModels.values.find { it.id == sanitized }?.let { return it }
         }
+        dynamicModels[id]?.let { return it }
         return null
     }
 
@@ -1032,7 +1107,7 @@ object ModelLoader {
             val oldBackend = currentBackend
 
             ensureNativeLibrariesLoaded(context, moduleApkPath)
-            val modelFile = ensureModelExtracted(context, moduleApkPath, modelInfo.fileName)
+            val modelFile = ensureModelExtracted(context, moduleApkPath, modelInfo)
 
             val backend: InferenceBackend = if (modelInfo.engine == SingSettings.ENGINE_NATIVE) {
                 Log.i(TAG, "Initializing native Vi-NNet backend for ${modelInfo.id} (${modelFile.name}, threads=$targetThreads)...")
@@ -1126,33 +1201,25 @@ object ModelLoader {
 
     fun getCandidateModelFiles(context: Context, fileName: String): List<File> {
         require(org.francasio.sing.provider.SettingsValidation.isModelFileName(fileName)) { "Invalid model filename" }
-        val list = mutableListOf(
-            File(File(context.filesDir, "models"), fileName),
-            File("/data/user/0/org.francasio.sing/files/models", fileName),
-            File("/data/data/org.francasio.sing/files/models", fileName),
-            File(context.cacheDir, fileName)
+        return ModelStoragePaths.candidateModelFiles(
+            context.filesDir,
+            context.cacheDir,
+            fileName,
+            externalModelDirs(context)
         )
-        val hasStoragePerm = try {
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) { false }
-        if (hasStoragePerm) {
-            list.add(File("/sdcard/Download/sing_models", fileName))
-            list.add(File("/storage/emulated/0/Download/sing_models", fileName))
-        }
-        return list
     }
 
     /**
-     * Writes [input] to a private temp file, validates its size, then atomically
-     * replaces [targetFile]. The old target stays intact until the new copy is complete.
+     * Writes [input] to a private temp file, validates its size (and optional
+     * SHA-256), then atomically replaces [targetFile]. The old target stays
+     * intact until the new copy is complete.
      */
     private fun installModelStream(
         input: java.io.InputStream,
         targetFile: File,
         fileName: String,
-        expectedSize: Long? = null
+        expectedSize: Long? = null,
+        expectedSha256: String? = null
     ): Boolean {
         val dir = targetFile.parentFile ?: File(".")
         val tmp = try {
@@ -1176,8 +1243,13 @@ object ModelLoader {
             } else if (expectedSize != null && expectedSize > 0L && length != expectedSize) {
                 Log.w(TAG, "Model $fileName copy size mismatch: got $length, expected $expectedSize")
                 false
+            } else if (!DownloadIntegrity.verifySha256(tmp, expectedSha256)) {
+                Log.w(TAG, "Model $fileName SHA-256 checksum mismatch")
+                false
             } else {
-                AtomicFiles.replace(tmp, targetFile)
+                AtomicFiles.replace(tmp, targetFile).also { installed ->
+                    if (!installed) Log.w(TAG, "Failed to replace target model $fileName")
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed installing model $fileName: ${t.message}")
@@ -1187,9 +1259,15 @@ object ModelLoader {
         }
     }
 
-    private fun ensureModelExtracted(context: Context, moduleApkPath: String, fileName: String): File {
+    private fun ensureModelExtracted(context: Context, moduleApkPath: String, modelInfo: ModelInfo): File {
+        val fileName = modelInfo.fileName
         require(org.francasio.sing.provider.SettingsValidation.isModelFileName(fileName)) { "Invalid model filename" }
         val targetFile = File(context.cacheDir, fileName)
+        val catalogInfo = AVAILABLE_MODELS.firstOrNull { it.id == modelInfo.id && it.fileName == fileName }
+            ?: AVAILABLE_MODELS.firstOrNull { it.fileName == fileName }
+            ?: dynamicModels[modelInfo.id]
+        val expectedSha256 = modelInfo.sha256 ?: catalogInfo?.sha256
+        val expectedDownloadUrl = modelInfo.downloadUrl ?: catalogInfo?.downloadUrl
 
         // 0. Check directly in module downloaded models dir or standard shared paths
         val directCandidates = getCandidateModelFiles(context, fileName)
@@ -1201,12 +1279,13 @@ object ModelLoader {
                     if (f.absolutePath == targetFile.absolutePath) continue
                     val targetFresh = targetFile.exists() &&
                         targetFile.length() == f.length() &&
-                        targetFile.lastModified() >= f.lastModified()
+                        targetFile.lastModified() >= f.lastModified() &&
+                        DownloadIntegrity.verifySha256(targetFile, expectedSha256)
                     if (targetFresh) {
                         return targetFile
                     }
                     Log.i(TAG, "Copying model $fileName directly from ${f.absolutePath} to ${targetFile.absolutePath}...")
-                    if (installModelStream(f.inputStream(), targetFile, fileName, f.length())) {
+                    if (installModelStream(f.inputStream(), targetFile, fileName, f.length(), expectedSha256)) {
                         return targetFile
                     }
                 }
@@ -1226,12 +1305,13 @@ object ModelLoader {
                     }
                     val targetFresh = targetFile.exists() &&
                         targetFile.length() == statSize &&
-                        (sourceMtime <= 0L || targetFile.lastModified() >= sourceMtime)
+                        (sourceMtime <= 0L || targetFile.lastModified() >= sourceMtime) &&
+                        DownloadIntegrity.verifySha256(targetFile, expectedSha256)
                     if (targetFresh) {
                         return targetFile
                     }
                     Log.i(TAG, "Streaming downloaded model $fileName (${statSize / 1024 / 1024} MB) from SingSettingsProvider...")
-                    if (installModelStream(FileInputStream(pfd.fileDescriptor), targetFile, fileName, statSize)) {
+                    if (installModelStream(FileInputStream(pfd.fileDescriptor), targetFile, fileName, statSize, expectedSha256)) {
                         Log.i(TAG, "Successfully extracted model from provider to ${targetFile.absolutePath}")
                         return targetFile
                     }
@@ -1266,12 +1346,13 @@ object ModelLoader {
                         val entry = zip.getEntry(assetPath) ?: zip.getEntry(fileName)
                         if (entry != null) {
                             if (targetFile.exists() && targetFile.length() == entry.size &&
-                                targetFile.lastModified() >= apkFile.lastModified()) {
+                                targetFile.lastModified() >= apkFile.lastModified() &&
+                                DownloadIntegrity.verifySha256(targetFile, expectedSha256)) {
                                 return targetFile
                             }
 
                             Log.i(TAG, "Extracting model $fileName (${entry.size} bytes) from: ${apkFile.absolutePath}")
-                            if (installModelStream(zip.getInputStream(entry), targetFile, fileName, entry.size)) {
+                            if (installModelStream(zip.getInputStream(entry), targetFile, fileName, entry.size, expectedSha256)) {
                                 Log.i(TAG, "Extracted model (${targetFile.length() / 1024 / 1024} MB) to ${targetFile.absolutePath}")
                                 return targetFile
                             }
@@ -1293,49 +1374,63 @@ object ModelLoader {
         for (name in assetNames) {
             try {
                 if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES &&
-                    hostApkMtime > 0L && targetFile.lastModified() >= hostApkMtime) {
+                    hostApkMtime > 0L && targetFile.lastModified() >= hostApkMtime &&
+                    DownloadIntegrity.verifySha256(targetFile, expectedSha256)) {
                     return targetFile
                 }
-                if (installModelStream(context.assets.open(name), targetFile, fileName)) {
+                if (installModelStream(context.assets.open(name), targetFile, fileName, null, expectedSha256)) {
                     Log.i(TAG, "Extracted model from assets/$name (${targetFile.length() / 1024 / 1024} MB)")
                     return targetFile
                 }
             } catch (_: Throwable) {}
         }
 
-        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
+        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES &&
+            DownloadIntegrity.verifySha256(targetFile, expectedSha256)) {
             return targetFile
         }
 
         // 4. Final Fallback: Download model directly to cacheDir via HTTP if missing
-        val catalogInfo = AVAILABLE_MODELS.find { it.fileName == fileName }
-        val candidateUrls = getModelDownloadUrls(context, fileName, catalogInfo?.downloadUrl)
+        val candidateUrls = getModelDownloadUrls(context, fileName, expectedDownloadUrl)
         Log.i(TAG, "Model $fileName not yet in cache. Downloading directly to ${targetFile.absolutePath} from: $candidateUrls")
-        for (urlStr in candidateUrls) {
-            var conn: java.net.HttpURLConnection? = null
+        val tmp = try {
+            AtomicFiles.tempFile(context.cacheDir, "$fileName-", ".tmp")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not create temp file for direct model download $fileName: ${t.message}")
+            null
+        }
+        if (tmp != null) {
             try {
-                val url = java.net.URL(urlStr)
-                conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 20000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "AppleMusicSing-Android")
+                val result = try {
+                    DownloadHttp.downloadFromCandidates(
+                        urls = candidateUrls,
+                        dest = tmp,
+                        options = DownloadHttp.Options(
+                            connectTimeoutMs = 4000,
+                            readTimeoutMs = 20000,
+                            rejectInsecureRedirects = !SingSettings.isDebug(context),
+                            minBytes = MIN_MODEL_BYTES,
+                            expectedSha256 = expectedSha256
+                        ),
+                        onAttemptFailed = { urlStr, t ->
+                            Log.w(TAG, "Direct download attempt failed for $urlStr: ${t.message}")
+                        }
+                    )
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Direct download failed for $fileName: ${t.message}")
+                    null
                 }
-                if (conn.responseCode in 200..299) {
-                    val expected = conn.contentLengthLong.takeIf { it > 0L }
-                    if (installModelStream(conn.inputStream, targetFile, fileName, expected)) {
-                        Log.i(TAG, "Successfully downloaded model $fileName (${targetFile.length() / 1024 / 1024} MB) to cacheDir")
-                        return targetFile
-                    }
+                if (result != null && AtomicFiles.replace(tmp, targetFile)) {
+                    Log.i(TAG, "Successfully downloaded model $fileName (${targetFile.length() / 1024 / 1024} MB) to cacheDir")
+                    return targetFile
                 }
-            } catch (t: Throwable) {
-                Log.w(TAG, "Direct download attempt failed for $urlStr: ${t.message}")
             } finally {
-                try { conn?.disconnect() } catch (_: Throwable) {}
+                tmp.delete()
             }
         }
 
-        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES) {
+        if (targetFile.exists() && targetFile.length() > MIN_MODEL_BYTES &&
+            DownloadIntegrity.verifySha256(targetFile, expectedSha256)) {
             return targetFile
         }
 
