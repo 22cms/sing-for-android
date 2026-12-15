@@ -5,29 +5,17 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.util.Xml
-import android.util.Log
 import android.view.View
 import org.francasio.sing.R
-import org.xmlpull.v1.XmlPullParser
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
-import androidx.core.graphics.PathParser
 
 /**
  * Apple Music styled Pitch Shift control for [PlayerLyricsViewFragment].
@@ -44,6 +32,8 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
     var onPitchToggleRequested: ((expandedNow: Boolean) -> Unit)? = null
     var onFormantToggleRequested: (() -> Unit)? = null
     var onStepSemitonesRequested: ((delta: Int) -> Unit)? = null
+    /** Fired when the translate button is tapped while the slot shows it. */
+    var onTranslateRequested: (() -> Unit)? = null
     /** Fired on touch-down anywhere inside the control (including child buttons). */
     var onTouchInteractionStart: (() -> Unit)? = null
     /** Fired on touch-up/cancel anywhere inside the control. */
@@ -74,11 +64,18 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
     private val formantBtn: ImageView
     private val flatBtn: ImageView
     private val sharpBtn: ImageView
+    private val translateBtn: ImageView
 
     private val tuningForkDrawable: SquircleButtonDrawable
     private val formantDrawable: SquircleButtonDrawable
     private val flatDrawable: SquircleButtonDrawable
     private val sharpDrawable: SquircleButtonDrawable
+    private val translateDrawable: SquircleButtonDrawable
+
+    /** True while the slot shows the translate button instead of the pitch button. */
+    private var translateMode = false
+    private var translateLoading = false
+    private var translateBlink: ValueAnimator? = null
 
     init {
         clipChildren = false
@@ -93,6 +90,7 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         formantDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_vocals_checkmark))
         flatDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_musical_notation_flat)).apply { fillFromTop = true }
         sharpDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_musical_notation_sharp)).apply { fillFromTop = false }
+        translateDrawable = SquircleButtonDrawable(cellPx, parseVectorGlyphs(context, R.drawable.ic_translate_add_badge))
 
         tuningForkBtn = makeCellButton(tuningForkDrawable, "Toggle pitch shifting") {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -114,6 +112,10 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
             pulseButton(it)
             onStepSemitonesRequested?.invoke(+1)
         }
+        translateBtn = makeCellButton(translateDrawable, "Translate lyrics") {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onTranslateRequested?.invoke()
+        }
 
         // Fixed grid coordinates inside expandedSpan x expandedSpan:
         //   Top-Left:  formantBtn   | Top-Right: tuningForkBtn
@@ -133,6 +135,11 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         // Add tuningForkBtn last so it draws on top during diagonal morph
         addView(tuningForkBtn, LayoutParams(cellPx, cellPx).apply {
             leftMargin = cellPx + gapPx
+            topMargin = 0
+        })
+        // The translate button shares the collapsed slot with the tuningfork button.
+        addView(translateBtn, LayoutParams(cellPx, cellPx).apply {
+            leftMargin = 0
             topMargin = 0
         })
 
@@ -175,6 +182,45 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** Swaps the collapsed slot between the pitch button and the translate button. */
+    fun setTranslateMode(enabled: Boolean) {
+        if (translateMode == enabled) return
+        translateMode = enabled
+        if (enabled) {
+            morphAnimator?.cancel()
+            morphAnimator = null
+            isExpanded = false
+            morphProgress = 0f
+            setCollapsedLayoutBounds()
+            applyMorphProgress(0f)
+        } else {
+            setTranslateLoading(false)
+        }
+        applyVisualState()
+    }
+
+    /** Blinks the translate icon while the translation request runs. */
+    fun setTranslateLoading(loading: Boolean) {
+        if (translateLoading == loading) return
+        translateLoading = loading
+        translateBlink?.cancel()
+        translateBlink = null
+        if (loading) {
+            translateBtn.isClickable = false
+            translateBlink = ValueAnimator.ofFloat(0.15f, 0.40f).apply {
+                duration = 900L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                addUpdateListener { anim -> translateBtn.alpha = anim.animatedValue as Float }
+                start()
+            }
+        } else {
+            translateBtn.alpha = 1f
+            translateBtn.isClickable = translateMode
+        }
+    }
+
     fun updateState(
         semitones: Int,
         preserveFormants: Boolean,
@@ -188,6 +234,15 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         isFormantPreserved = preserveFormants
         isPitchActive = pitchActive
         isSingleRow = singleRow
+
+        if (translateMode) {
+            // The translate button owns the slot: the pitch grid stays collapsed and hidden.
+            isExpanded = false
+            morphProgress = 0f
+            setCollapsedLayoutBounds()
+            applyVisualState()
+            return
+        }
 
         if (animate && expanded != isExpanded) {
             setExpandedAnimated(expanded)
@@ -391,6 +446,11 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
     }
 
     private fun applyVisualState() {
+        translateDrawable.tintColor = tintColor
+        translateBtn.visibility = if (translateMode) View.VISIBLE else View.GONE
+        translateBtn.isClickable = translateMode && !translateLoading
+        tuningForkBtn.visibility = if (translateMode) View.GONE else View.VISIBLE
+
         tuningForkDrawable.isActiveIcon = isPitchActive
         tuningForkDrawable.tintColor = tintColor
         // Solid "enabled" badge style while the grid is expanded, and also while collapsed with
@@ -438,313 +498,7 @@ class LyricsPitchControlView(context: Context) : FrameLayout(context) {
         v.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
     }
 
-    private data class GlyphPathSpec(
-        val pathData: String,
-        val strokeWidth96: Float = 0f,
-        val roundJoin: Boolean = false,
-        val roundCap: Boolean = false,
-        val translateX96: Float = 0f,
-        val translateY96: Float = 0f,
-        /**
-         * Optional 6-float affine matrix (Android Matrix values layout) pre-applied in the 96px
-         * glyph space. Used to flatten VectorDrawable group transforms (rotation/scale/translate).
-         * When set, [translateX96]/[translateY96] are ignored (the matrix already includes them).
-         */
-        val preMatrix: FloatArray? = null,
-        /** True for open paths that must render as stroke only (no fill). */
-        val strokeOnly: Boolean = false,
-        /** Extra alpha multiplier (VectorDrawable strokeAlpha/fillAlpha), 0..1. */
-        val glyphAlpha: Float = 1f
-    )
-
-    private class CompiledGlyph(spec: GlyphPathSpec) {
-        val basePath: Path = PathParser.createPathFromPathData(spec.pathData).apply {
-            val pre = spec.preMatrix
-            if (pre != null && pre.size >= 6) {
-                val m = Matrix().apply {
-                    setValues(
-                        floatArrayOf(
-                            pre[0], pre[1], pre[2],
-                            pre[3], pre[4], pre[5],
-                            0f, 0f, 1f
-                        )
-                    )
-                }
-                transform(m, this)
-            } else if (spec.translateX96 != 0f || spec.translateY96 != 0f) {
-                offset(spec.translateX96, spec.translateY96)
-            }
-        }
-        val scaledPath = Path()
-        val strokeWidth96 = spec.strokeWidth96
-        val roundJoin = spec.roundJoin
-        val roundCap = spec.roundCap
-        val strokeOnly = spec.strokeOnly
-        val glyphAlpha = spec.glyphAlpha
-    }
-
-    /**
-     * Renders Apple Music's exact 36dp squircle badge, with either translucent 0.18 background +
-     * tinted vector glyph (unselected) or solid background with DST_OUT punched-out glyph (selected).
-     */
-    private class SquircleButtonDrawable(
-        private val sizePx: Int,
-        glyphSpecs: List<GlyphPathSpec>,
-        activeGlyphSpecs: List<GlyphPathSpec>? = null
-    ) : Drawable() {
-
-        var selectedStyle: Boolean = false
-        /** When true, draws the alternate (excited) glyph set instead of the default one. */
-        var isActiveIcon: Boolean = false
-        var fillFraction: Float = 0f
-        var fillFromTop: Boolean = false
-        var tintColor: Int = DEFAULT_TRANSLATE_TINT
-        private var drawableAlpha: Int = 255
-        private val clipRect = RectF()
-
-        private val baseSquirclePath: Path = PathParser.createPathFromPathData(APPLE_SQUIRCLE_PATH_DATA)
-        private val scaledSquirclePath = Path()
-        private val compiledGlyphs = glyphSpecs.map(::CompiledGlyph)
-        private val compiledActiveGlyphs = activeGlyphSpecs?.map(::CompiledGlyph)
-        private val scaleMatrix = Matrix()
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-        }
-        private val boundsF = RectF()
-        private var glyphScale = 1f
-
-        override fun getIntrinsicWidth(): Int = sizePx
-        override fun getIntrinsicHeight(): Int = sizePx
-
-        override fun onBoundsChange(bounds: Rect) {
-            super.onBoundsChange(bounds)
-            boundsF.set(bounds)
-            val w = bounds.width().toFloat()
-            val h = bounds.height().toFloat()
-            if (w > 0f && h > 0f) {
-                scaleMatrix.reset()
-                scaleMatrix.setScale(w / 36f, h / 36f)
-                scaleMatrix.postTranslate(bounds.left.toFloat(), bounds.top.toFloat())
-                baseSquirclePath.transform(scaleMatrix, scaledSquirclePath)
-
-                val insetX = w * 0.14f
-                val insetY = h * 0.14f
-                val drawW = w - 2f * insetX
-                val drawH = h - 2f * insetY
-                glyphScale = minOf(drawW, drawH) / 96f
-                scaleMatrix.reset()
-                scaleMatrix.setScale(glyphScale, glyphScale)
-                scaleMatrix.postTranslate(bounds.left + insetX, bounds.top + insetY)
-                for (glyph in compiledGlyphs) {
-                    glyph.basePath.transform(scaleMatrix, glyph.scaledPath)
-                }
-                for (glyph in compiledActiveGlyphs ?: emptyList()) {
-                    glyph.basePath.transform(scaleMatrix, glyph.scaledPath)
-                }
-            }
-        }
-
-        override fun draw(canvas: Canvas) {
-            if (bounds.isEmpty) return
-            val effectiveFill = if (selectedStyle) 1f else fillFraction.coerceIn(0f, 1f)
-            val h = boundsF.height()
-
-            if (effectiveFill <= 0.001f) {
-                drawUnselected(canvas)
-                return
-            }
-            if (effectiveFill >= 0.999f) {
-                drawSelected(canvas)
-                return
-            }
-
-            // Partial fill: split into disjoint unfilled and filled clips so DST_OUT glyph punch
-            // stays transparent rather than showing the underlying unselected glyph.
-            val splitY = if (fillFromTop) boundsF.top + h * effectiveFill else boundsF.bottom - h * effectiveFill
-
-            if (fillFromTop) {
-                clipRect.set(boundsF.left, splitY, boundsF.right, boundsF.bottom)
-            } else {
-                clipRect.set(boundsF.left, boundsF.top, boundsF.right, splitY)
-            }
-            val unfilledSave = canvas.save()
-            canvas.clipRect(clipRect)
-            drawUnselected(canvas)
-            canvas.restoreToCount(unfilledSave)
-
-            if (fillFromTop) {
-                clipRect.set(boundsF.left, boundsF.top, boundsF.right, splitY)
-            } else {
-                clipRect.set(boundsF.left, splitY, boundsF.right, boundsF.bottom)
-            }
-            val filledSave = canvas.save()
-            canvas.clipRect(clipRect)
-            drawSelected(canvas)
-            canvas.restoreToCount(filledSave)
-        }
-
-        private fun drawSelected(canvas: Canvas) {
-            val outer = canvas.saveLayer(boundsF, null)
-            bgPaint.color = modulateColor(tintColor, 1f)
-            canvas.drawPath(scaledSquirclePath, bgPaint)
-
-            for (glyph in activeGlyphs()) {
-                configureStrokeAndFill(clearPaint, glyph)
-                clearPaint.color = applyGlyphAlpha(Color.WHITE, glyph)
-                canvas.drawPath(glyph.scaledPath, clearPaint)
-            }
-            canvas.restoreToCount(outer)
-        }
-
-        private fun drawUnselected(canvas: Canvas) {
-            bgPaint.color = modulateColor(tintColor, 0.18f)
-            canvas.drawPath(scaledSquirclePath, bgPaint)
-
-            val fgColor = modulateColor(tintColor, 1f)
-            for (glyph in activeGlyphs()) {
-                configureStrokeAndFill(glyphPaint, glyph)
-                glyphPaint.color = applyGlyphAlpha(fgColor, glyph)
-                canvas.drawPath(glyph.scaledPath, glyphPaint)
-            }
-        }
-
-        private fun activeGlyphs(): List<CompiledGlyph> =
-            if (isActiveIcon && compiledActiveGlyphs != null) compiledActiveGlyphs!! else compiledGlyphs
-
-        private fun applyGlyphAlpha(base: Int, glyph: CompiledGlyph): Int =
-            if (glyph.glyphAlpha >= 1f) base
-            else ((Color.alpha(base) * glyph.glyphAlpha).toInt().coerceIn(0, 255) shl 24) or (base and 0x00FFFFFF)
-
-        private fun configureStrokeAndFill(paint: Paint, glyph: CompiledGlyph) {
-            if (glyph.strokeWidth96 > 0f) {
-                paint.style = if (glyph.strokeOnly) Paint.Style.STROKE else Paint.Style.FILL_AND_STROKE
-                paint.strokeWidth = glyph.strokeWidth96 * glyphScale
-                paint.strokeJoin = if (glyph.roundJoin) Paint.Join.ROUND else Paint.Join.MITER
-                paint.strokeCap = if (glyph.roundCap) Paint.Cap.ROUND else Paint.Cap.BUTT
-            } else {
-                paint.style = Paint.Style.FILL
-            }
-        }
-
-        private fun modulateColor(baseArgb: Int, factor: Float): Int {
-            val a = (Color.alpha(baseArgb) * (drawableAlpha / 255f) * factor).toInt().coerceIn(0, 255)
-            return (baseArgb and 0x00FFFFFF) or (a shl 24)
-        }
-
-        override fun setAlpha(alpha: Int) {
-            drawableAlpha = alpha
-            invalidateSelf()
-        }
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            bgPaint.colorFilter = colorFilter
-            glyphPaint.colorFilter = colorFilter
-            invalidateSelf()
-        }
-
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-
-        companion object {
-            // Apple Music @color/white_alpha_45 (@color/player_vibrant_secondary)
-            const val DEFAULT_TRANSLATE_TINT = 0x73FFFFFF
-            private const val APPLE_SQUIRCLE_PATH_DATA =
-                "M12.819,-0L23.181,0C27.638,-0 29.255,0.464 30.884,1.336C32.514,2.207 33.793,3.486 34.664,5.116C35.536,6.745 36,8.362 36,12.819L36,23.181C36,27.638 35.536,29.255 34.664,30.884C33.793,32.514 32.514,33.793 30.884,34.664C29.255,35.536 27.638,36 23.181,36L12.819,36C8.362,36 6.745,35.536 5.116,34.664C3.486,33.793 2.207,32.514 1.336,30.884C0.464,29.255 0,27.638 -0,23.181L0,12.819C-0,8.362 0.464,6.745 1.336,5.116C2.207,3.486 3.486,2.207 5.116,1.336C6.745,0.464 8.362,0 12.819,-0Z"
-        }
-    }
-
     companion object {
         private const val LIMIT_REACHED_ALPHA = 0.52f
-
-        private fun parseVectorGlyphs(context: android.content.Context, resId: Int): List<GlyphPathSpec> {
-            val result = mutableListOf<GlyphPathSpec>()
-            val moduleRes = try {
-                val path = org.francasio.sing.SingXposedEntry.resolvedModulePath
-                if (path.isNullOrEmpty()) throw IllegalStateException("resolvedModulePath is empty")
-                val assetManager = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance() as android.content.res.AssetManager
-                val addAssetPath = assetManager.javaClass.getMethod("addAssetPath", String::class.java)
-                val cookie = addAssetPath.invoke(assetManager, path) as? Int ?: 0
-                if (cookie == 0) throw IllegalStateException("addAssetPath failed for $path")
-                android.content.res.Resources(assetManager, context.resources.displayMetrics, context.resources.configuration)
-            } catch (t: Throwable) {
-                Log.e("LyricsPitch", "moduleRes load failed", t)
-                null
-            }
-            val res = moduleRes ?: return emptyList()
-            Log.d("LyricsPitch", "moduleRes=${moduleRes != null} res=$resId")
-            val parser = res.getXml(resId)
-            fun attr(name: String): String? {
-                for (i in 0 until parser.attributeCount) {
-                    if (parser.getAttributeName(i) == name) return parser.getAttributeValue(i)
-                }
-                return null
-            }
-            val matrixStack = mutableListOf(Matrix())
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                when (eventType) {
-                    XmlPullParser.START_TAG -> {
-                        when (parser.name) {
-                            "group" -> {
-                                val sx = attr( "scaleX")?.toFloatOrNull() ?: 1f
-                                val sy = attr( "scaleY")?.toFloatOrNull() ?: 1f
-                                val rot = attr( "rotation")?.toFloatOrNull() ?: 0f
-                                val tx = attr( "translateX")?.toFloatOrNull() ?: 0f
-                                val ty = attr( "translateY")?.toFloatOrNull() ?: 0f
-                                val px = attr( "pivotX")?.toFloatOrNull() ?: 0f
-                                val py = attr( "pivotY")?.toFloatOrNull() ?: 0f
-                                val m = Matrix()
-                                m.postTranslate(-px, -py)
-                                m.postScale(sx, sy)
-                                m.postRotate(rot)
-                                m.postTranslate(px, py)
-                                m.postTranslate(tx, ty)
-                                val parent = matrixStack.last()
-                                val combined = Matrix(parent)
-                                combined.preConcat(m)
-                                matrixStack.add(combined)
-                            }
-                            "path" -> {
-                                val pathData = attr("pathData")
-                                if (pathData == null) { eventType = parser.next(); continue }
-                                val strokeWidth = attr( "strokeWidth")?.toFloatOrNull() ?: 0f
-                                val strokeAlpha = attr( "strokeAlpha")?.toFloatOrNull() ?: 1f
-                                val fillAlpha = attr( "fillAlpha")?.toFloatOrNull() ?: 1f
-                                val strokeLineCap = attr( "strokeLineCap")
-                                val strokeLineJoin = attr( "strokeLineJoin")
-                                val fillColor = attr( "fillColor")
-                                val strokeOnly = fillColor == null || fillColor == "#00000000" || fillColor == "none" || fillAlpha == 0f
-                                val m = matrixStack.lastOrNull() ?: Matrix()
-                                val vals = FloatArray(9)
-                                m.getValues(vals)
-                                val pre = floatArrayOf(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
-                                result.add(
-                                    GlyphPathSpec(
-                                        pathData = pathData,
-                                        strokeWidth96 = strokeWidth,
-                                        roundJoin = strokeLineJoin == "round",
-                                        roundCap = strokeLineCap == "round",
-                                        preMatrix = pre,
-                                        strokeOnly = strokeOnly,
-                                        glyphAlpha = if (strokeOnly) strokeAlpha else fillAlpha
-                                    )
-                                )
-                            }
-                            else -> { }
-                        }
-                    }
-                    XmlPullParser.END_TAG -> {
-                        if (parser.name == "group" && matrixStack.size > 1) matrixStack.removeAt(matrixStack.lastIndex)
-                    }
-                    else -> { }
-                }
-                eventType = parser.next()
-            }
-            parser.close()
-            Log.d("LyricsPitch", "parseVectorGlyphs res=$resId count=${result.size}")
-            return result
-        }
     }
 }
