@@ -192,7 +192,7 @@ fun LyricsSourceSheet(
                                 if (failure == null) {
                                     current = source
                                     hideThen(onDismiss)
-                                } else {
+                                } else if (failure != LyricsSourceStore.Failure.KEY_NEEDED) {
                                     failed = failed + (source to failure)
                                 }
                             }
@@ -290,7 +290,7 @@ private fun SourceRow(
     isLoading: Boolean,
     onClick: () -> Unit
 ) {
-    val isUnavailable = failure != null
+    val isUnavailable = failure != null && failure != LyricsSourceStore.Failure.KEY_NEEDED
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = groupedItemShape(index, total),
@@ -346,6 +346,8 @@ private fun SourceRow(
                     text = when (failure) {
                         LyricsSourceStore.Failure.APPLE_FALLBACK ->
                             stringResource(R.string.lyrics_source_apple_fallback)
+                        LyricsSourceStore.Failure.KEY_NEEDED ->
+                            stringResource(R.string.lyrics_source_desc_spicy_key_needed)
                         LyricsSourceStore.Failure.NOT_FOUND ->
                             stringResource(R.string.lyrics_source_unavailable)
                         null -> description

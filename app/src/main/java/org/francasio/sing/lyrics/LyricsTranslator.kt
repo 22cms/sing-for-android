@@ -149,8 +149,8 @@ object LyricsTranslator {
      * back. Gemini is asked only when [useGemini] is set and [geminiKey] is not blank; every
      * other case, and every Gemini failure, goes to Google.
      *
-     * [title] and [artist] go to Gemini as song context. They are what keeps the gender of the
-     * singer right in gendered languages: the model knows who sings, so it does not guess.
+     * [title] and [artist] go to Gemini as song context, so the model can work out who sings
+     * and keep the singer's gender right in gendered languages.
      */
     fun translate(
         ttml: String,
@@ -171,7 +171,7 @@ object LyricsTranslator {
         if (lines.isEmpty()) return null
 
         val translated = (if (useGemini && geminiKey.isNotBlank()) {
-            gemini(lines, language, geminiKey, model, title, artist)
+            gemini(lines, language, geminiKey, model, title, artist, lyricsLanguage(source).orEmpty())
         } else {
             null
         }) ?: google(lines, language) ?: return null
@@ -565,28 +565,42 @@ object LyricsTranslator {
     /**
      * The prompt Gemini gets: the target language, the song context when we know it, the rules
      * on the singer's gender and on the backing vocals, and the lines as a JSON array. Same
-     * shape as YouLy+'s prompt, plus the rules that stop a line from switching the gender of
-     * the singer, and that keep the backing vocals out of the lead words.
+     * song-metadata context as YouLy+'s prompt, plus explicit rules that decide the singer's
+     * gender from the artist and the lyrics instead of defaulting to masculine, and that keep
+     * the backing vocals out of the lead words.
      */
     internal fun translationPrompt(
         lines: List<TranslationLine>,
         language: String,
         title: String = "",
-        artist: String = ""
+        artist: String = "",
+        sourceLanguage: String = ""
     ): String = buildString {
         append("You translate song lyrics into the language with BCP-47 code \"")
-        append(language).append("\".\n")
+        append(language).append("\".\n\n")
+        append("SONG CONTEXT\n")
         if (title.isNotBlank() || artist.isNotBlank()) {
-            append("Song: ").append(title)
-            if (artist.isNotBlank()) append(", by ").append(artist)
-            append(". The person singing this song is that artist.\n")
+            append("Song metadata: Title=\"").append(title)
+            append("\", Artist=\"").append(artist).append("\"\n")
+        }
+        if (sourceLanguage.isNotBlank()) {
+            append("Source language: ").append(sourceLanguage).append("\n")
+        }
+        if (artist.isNotBlank()) {
+            append("The singer is this artist. Use the singer's own gender, from the artist's ")
+            append("name and who the artist is: for a solo artist the singer's gender is the ")
+            append("artist's gender (a woman's name like Amira is a female singer). First-person ")
+            append("words in the lyrics can also show the singer's gender.\n")
         }
         append("\nRULES\n")
-        append("1. One gender for the singer. In a language where the words of the singer ")
-        append("change with gender (adjectives, participles, pronouns), pick the gender of the ")
-        append("person who sings, and keep it in every line. Never switch it between lines.\n")
-        append("2. No invented gender. When the source does not say the gender of a person a ")
-        append("line talks about, do not add one.\n")
+        append("1. Singer gender. In a language where the words of the singer change with ")
+        append("gender (adjectives, participles, pronouns), decide the singer's gender from ")
+        append("the song context and the lyrics before translating, and keep it in every line. ")
+        append("Never switch it between lines, and never default to masculine: the masculine ")
+        append("form is not neutral when the singer is a woman.\n")
+        append("2. Other people. When a line talks about someone other than the singer, keep ")
+        append("the gender the lyrics or context makes clear, and add no gender when there is ")
+        append("no cue.\n")
         append("3. Translate slang in context. Keep names as they are. Add no word that is not ")
         append("in the source.\n")
         append("4. Keep one entry for each line, in the same order and the same count. Keep ")
@@ -596,7 +610,10 @@ object LyricsTranslator {
         append("\"backing\", in the same order. Never move a backing vocal into \"text\" and ")
         append("never move a \"text\" word into \"backing\". Add no brackets of your own.\n")
         append("6. Reply with JSON only, in this shape: ")
-        append("{\"lines\":[{\"text\":\"line 1\",\"backing\":[\"backing line 1\"]}]}. ")
+        append("{\"singer_gender\":\"female\",\"lines\":[{\"text\":\"line 1\",")
+        append("\"backing\":[\"backing line 1\"]}]}. ")
+        append("Set \"singer_gender\" to \"female\", \"male\", \"mixed\" or \"unknown\", write ")
+        append("it first, and keep every line consistent with it. ")
         append("Use an empty array for a line with no backing vocals.\n\n")
         append("Lines, as a JSON array:\n")
         val payload = JSONArray()
@@ -615,10 +632,11 @@ object LyricsTranslator {
         key: String,
         model: String,
         title: String = "",
-        artist: String = ""
+        artist: String = "",
+        sourceLanguage: String = ""
     ): List<TranslationLine>? {
         val chosen = model.trim().ifEmpty { DEFAULT_MODEL }
-        val prompt = translationPrompt(lines, language, title, artist)
+        val prompt = translationPrompt(lines, language, title, artist, sourceLanguage)
         val payload = JSONObject()
             .put(
                 "contents",

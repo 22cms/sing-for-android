@@ -39,6 +39,8 @@ object LyricsSourceStore {
     enum class Failure {
         /** The provider has no lyrics for this track. */
         NOT_FOUND,
+        /** The provider needs a key the user has not set yet. */
+        KEY_NEEDED,
         /** The provider had only Apple's own sync, so the player keeps Apple's lyrics. */
         APPLE_FALLBACK
     }

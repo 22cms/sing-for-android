@@ -293,14 +293,33 @@ class LyricsTranslatorTest {
             ),
             "en",
             "Malamente",
-            "ROSALÍA"
+            "ROSALÍA",
+            "es"
         )
 
-        assertTrue(prompt.contains("Song: Malamente, by ROSALÍA"))
-        assertTrue(prompt.contains("One gender for the singer"))
+        assertTrue(prompt.contains("Song metadata: Title=\"Malamente\", Artist=\"ROSALÍA\""))
+        assertTrue(prompt.contains("Source language: es"))
+        assertTrue(prompt.contains("Singer gender"))
+        assertTrue(prompt.contains("never default to masculine"))
+        assertTrue(prompt.contains("\"singer_gender\":\"female\""))
         assertTrue(prompt.contains("\"text\":\"Estoy cansada\""))
         assertTrue(prompt.contains("\"text\":\"Estoy sola\""))
         assertTrue(prompt.contains("\"backing\":[\"Y perdida\"]"))
+    }
+
+    @Test
+    fun thePromptUsesTheArtistIdentityForTheSingersGender() {
+        val prompt = LyricsTranslator.translationPrompt(
+            listOf(LyricsTranslator.TranslationLine("Will you love me when I'm dead?")),
+            "it",
+            "Will You Love Me When I'm Dead",
+            "Amira Elfeky"
+        )
+
+        assertTrue(prompt.contains("Artist=\"Amira Elfeky\""))
+        assertTrue(prompt.contains("The singer is this artist"))
+        assertTrue(prompt.contains("a woman's name like Amira is a female singer"))
+        assertTrue(prompt.contains("never default to masculine"))
     }
 
     @Test
@@ -319,6 +338,17 @@ class LyricsTranslatorTest {
         assertEquals(
             listOf(LyricsTranslator.TranslationLine("a"), LyricsTranslator.TranslationLine("b")),
             LyricsTranslator.geminiLines("```json\n{\"lines\":[\"a\",\"b\"]}\n```", 2)
+        )
+    }
+
+    @Test
+    fun aReplyWithTheSingerGenderIsRead() {
+        assertEquals(
+            listOf(LyricsTranslator.TranslationLine("Quando sarò morta")),
+            LyricsTranslator.geminiLines(
+                "{\"singer_gender\":\"female\",\"lines\":[{\"text\":\"Quando sarò morta\"}]}",
+                1
+            )
         )
     }
 

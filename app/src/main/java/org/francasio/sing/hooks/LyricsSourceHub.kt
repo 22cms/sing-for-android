@@ -383,6 +383,14 @@ class LyricsSourceHub(
                 return
             }
         }
+        val spicyKey = SingSettings.getSpicyLyricsKey(appContext)
+        if (source == LyricsSource.SPICY_LYRICS && spicyKey.isBlank()) {
+            // A missing key is not an unavailable track: do not cache it, so adding the key
+            // later makes this track work without a refresh.
+            logInfo("Lyrics source ${source.label}: no API key for ${query.title}")
+            onResult(LyricsSourceStore.Failure.KEY_NEEDED)
+            return
+        }
         val token = token(source, query)
         synchronized(fetchLock) {
             val pending = inFlightFetches[token]
@@ -394,7 +402,6 @@ class LyricsSourceHub(
             }
             inFlightFetches[token] = mutableListOf(onResult)
         }
-        val spicyKey = SingSettings.getSpicyLyricsKey(appContext)
         Thread {
             val fetched = runCatching { LyricsFetcher.fetch(source, query, spicyKey) }.getOrNull()
             mainHandler.post {

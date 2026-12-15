@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.text.Editable
 import android.text.SpannableStringBuilder
@@ -13,6 +14,7 @@ import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ClickableSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
@@ -152,7 +154,9 @@ object SpicyLyricsFooter {
         val builder = SpannableStringBuilder(base)
         val context = view.context
         builder.append('\n')
+        val footerStart = builder.length
         builder.append(moduleString(context, R.string.lyrics_source_spicy_footer, "Lyrics from Spicy Lyrics"))
+        val footerEnd = builder.length
         builder.append('\n')
         val creditStart = builder.length
         builder.append(moduleString(context, R.string.lyrics_source_credit_uploaded_by, "Uploaded by"))
@@ -167,6 +171,12 @@ object SpicyLyricsFooter {
             TypedValue.COMPLEX_UNIT_SP,
             15f,
             view.resources.displayMetrics
+        )
+        builder.setSpan(
+            StyleSpan(Typeface.BOLD),
+            footerStart,
+            footerEnd,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
         builder.setSpan(
             AbsoluteSizeSpan(secondaryPx.toInt()),
