@@ -5,7 +5,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
+import android.widget.Toast
 import io.github.libxposed.api.XposedInterface
+import org.francasio.sing.R
 import org.francasio.sing.lyrics.LyricsFetcher
 import org.francasio.sing.lyrics.LyricsQuery
 import org.francasio.sing.lyrics.LyricsSource
@@ -14,6 +16,7 @@ import org.francasio.sing.lyrics.LyricsTranslator
 import org.francasio.sing.lyrics.TtmlBuilder
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.LyricsSourceCard
+import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
@@ -471,8 +474,8 @@ class LyricsSourceHub(
         val language = targetLanguage()
         val savedBeforeTranslation = LyricsSourceStore.saved(query.key)
         Thread {
-            val translated = runCatching {
-                LyricsTranslator.translate(
+            val outcome = runCatching {
+                LyricsTranslator.translateWithResult(
                     ttml = ttml,
                     targetLanguage = language,
                     geminiKey = geminiKey,
@@ -482,10 +485,25 @@ class LyricsSourceHub(
                     title = query.title,
                     artist = query.artist
                 )
-            }.getOrNull()
+            }.getOrElse {
+                LyricsTranslator.TranslationResult(
+                    geminiFailure = when {
+                        useGemini && geminiKey.isBlank() -> LyricsTranslator.GeminiFailure.MISSING_KEY
+                        useGemini -> LyricsTranslator.GeminiFailure.REQUEST_FAILED
+                        else -> null
+                    }
+                )
+            }
+            val translated = outcome.ttml
             mainHandler.post {
+                if (currentQuery?.key == query.key) {
+                    showTranslationToast(outcome, useGemini)
+                }
                 if (translated == null) {
-                    logInfo("Lyrics translation: no answer for ${query.title}")
+                    logInfo(
+                        "Lyrics translation: no answer for ${query.title}" +
+                            (outcome.geminiFailure?.let { " ($it)" } ?: "")
+                    )
                     onResult(false)
                     return@post
                 }
@@ -526,6 +544,53 @@ class LyricsSourceHub(
                 }
             }
         }.start()
+    }
+
+    /** Tells the user when Gemini was wanted but Google Translate was used instead. */
+    private fun showTranslationToast(
+        outcome: LyricsTranslator.TranslationResult,
+        geminiRequested: Boolean
+    ) {
+        val keyMissing = outcome.geminiFailure == LyricsTranslator.GeminiFailure.MISSING_KEY
+        val (resId, fallback) = when {
+            outcome.ttml != null && geminiRequested && outcome.fallbackUsed -> {
+                if (keyMissing) {
+                    R.string.msg_gemini_key_missing_fallback to
+                        "No Gemini API key set. Using Google Translate instead."
+                } else {
+                    R.string.msg_gemini_failed_fallback to
+                        "Gemini translation failed. Using Google Translate instead."
+                }
+            }
+            outcome.ttml == null -> when {
+                geminiRequested && keyMissing -> {
+                    R.string.msg_gemini_key_missing_translation to
+                        "No Gemini API key set, and Google Translate failed."
+                }
+                geminiRequested && outcome.geminiFailure == LyricsTranslator.GeminiFailure.REQUEST_FAILED -> {
+                    R.string.msg_gemini_failed_translation to
+                        "Gemini translation failed, and Google Translate fallback also failed."
+                }
+                else -> {
+                    R.string.msg_translation_failed to
+                        "Could not translate lyrics. Check your connection and try again."
+                }
+            }
+            else -> return
+        }
+        val context = appContext ?: return
+        try {
+            val text = runCatching {
+                ModuleResources.get(context)?.getString(resId)
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+            Toast.makeText(
+                context.applicationContext ?: context,
+                text,
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (t: Throwable) {
+            logError("Failed to show translation toast", t)
+        }
     }
 
     /**

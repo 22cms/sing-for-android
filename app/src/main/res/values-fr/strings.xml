@@ -218,7 +218,7 @@
     <string name="lyrics_source_credit_made_by">, créé par</string>
     <string name="lyrics_source_desc_spicy_key_needed">Ajoute une clé API dans Réglages &gt; Améliorations des paroles.</string>
     <string name="setting_third_party_lyrics_title">Activer les sources tierces</string>
-    <string name="desc_third_party_lyrics">Ajoute une ligne « Paroles de » au menu du lecteur. Choisis une source sur cette ligne.</string>
+    <string name="desc_third_party_lyrics">Ajoute une ligne \"Paroles de\" au menu à trois points de l\'écran Lecture en cours, qui ouvre un sélecteur de source de paroles. Certaines sources de paroles tierces demandent ta propre clé API.</string>
     <string name="setting_spicy_key_title">Clé API Spicy Lyrics</string>
     <string name="setting_spicy_key_field">Clé API</string>
     <string name="desc_spicy_key_unset">Non définie. Disponible sur le tableau de bord développeur de Spicy Lyrics.</string>
@@ -233,13 +233,18 @@
     <string name="lyrics_source_undo_translation">Annuler la traduction</string>
     <string name="settings_group_translation">Traduction</string>
     <string name="setting_lyrics_translation_title">Traduction en temps réel</string>
-    <string name="desc_lyrics_translation">Ajoute un bouton de traduction à la carte de la source des paroles. La traduction est enregistrée avec le titre.</string>
-    <string name="setting_gemini_translation_title">Traduction avec Gemini</string>
-    <string name="desc_gemini_translation">Gemini traduit tout le titre en une seule requête. Désactivé, Google Translate est utilisé et ne demande aucune clé.</string>
+    <string name="desc_lyrics_translation">Ajoute un bouton \"générer une traduction\" à l\'écran Lecture en cours et à la fiche des sources de paroles lorsqu\'aucune traduction n\'est déjà disponible dans la langue de ton système. La traduction est générée par Google Translate et mise en cache localement.</string>
+    <string name="setting_gemini_translation_title">Traduire avec Google Gemini</string>
+    <string name="desc_gemini_translation">Utilise l\'IA Gemini de Google pour traduire les paroles plus précisément plutôt que Google Translate. Ta propre clé API est requise (même celle d\'un forfait gratuit !).</string>
     <string name="setting_gemini_key_title">Clé API Gemini</string>
     <string name="setting_gemini_key_field">Clé API</string>
     <string name="desc_gemini_key_unset">Non définie. Disponible dans Google AI Studio.</string>
     <string name="desc_gemini_key_set">Enregistrée. Touche pour la modifier ou la vider.</string>
     <string name="setting_gemini_model_title">Modèle Gemini</string>
     <string name="desc_gemini_model">Modèle utilisé pour traduire le titre.</string>
+    <string name="msg_gemini_key_missing_fallback">Aucune clé API Gemini définie. Google Translate est utilisé à la place.</string>
+    <string name="msg_gemini_key_missing_translation">Aucune clé API Gemini définie et Google Translate a échoué.</string>
+    <string name="msg_gemini_failed_fallback">La traduction avec Gemini a échoué. Google Translate est utilisé à la place.</string>
+    <string name="msg_gemini_failed_translation">La traduction avec Gemini a échoué et le repli sur Google Translate a aussi échoué.</string>
+    <string name="msg_translation_failed">Impossible de traduire les paroles. Vérifie ta connexion et réessaie.</string>
 </resources>

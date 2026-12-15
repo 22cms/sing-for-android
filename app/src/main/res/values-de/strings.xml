@@ -218,7 +218,7 @@
     <string name="lyrics_source_credit_made_by">, erstellt von</string>
     <string name="lyrics_source_desc_spicy_key_needed">Füge einen API-Schlüssel unter Einstellungen &gt; Songtext-Verbesserungen hinzu.</string>
     <string name="setting_third_party_lyrics_title">Drittanbieter-Quellen aktivieren</string>
-    <string name="desc_third_party_lyrics">Fügt dem Player-Menü eine Zeile "Songtext von" hinzu. Wähle dort eine Quelle.</string>
+    <string name="desc_third_party_lyrics">Fügt eine Zeile \"Liedtext von\" zum Drei-Punkte-Menü des Now-Playing-Bildschirms hinzu, die eine Auswahl der Liedtext-Quelle öffnet. Einige Drittanbieter-Quellen erfordern deinen eigenen API-Schlüssel.</string>
     <string name="setting_spicy_key_title">Spicy Lyrics API-Schlüssel</string>
     <string name="setting_spicy_key_field">API-Schlüssel</string>
     <string name="desc_spicy_key_unset">Nicht gesetzt. Erhältlich im Entwickler-Dashboard von Spicy Lyrics.</string>
@@ -233,13 +233,18 @@
     <string name="lyrics_source_undo_translation">Übersetzung rückgängig machen</string>
     <string name="settings_group_translation">Übersetzung</string>
     <string name="setting_lyrics_translation_title">Übersetzung in Echtzeit</string>
-    <string name="desc_lyrics_translation">Fügt der Karte der Songtext-Quelle eine Übersetzen-Schaltfläche hinzu. Die Übersetzung wird mit dem Titel gespeichert.</string>
-    <string name="setting_gemini_translation_title">Übersetzung mit Gemini</string>
-    <string name="desc_gemini_translation">Gemini übersetzt den ganzen Titel in einer Anfrage. Ausgeschaltet wird Google Translate genutzt, das keinen Schlüssel braucht.</string>
+    <string name="desc_lyrics_translation">Fügt eine Schaltfläche \"Übersetzung erstellen\" zum Now-Playing-Bildschirm und zum Liedtext-Quellenblatt hinzu, wenn keine Übersetzung in deiner Systemsprache verfügbar ist. Die Übersetzung wird über Google Translate erstellt und lokal zwischengespeichert.</string>
+    <string name="setting_gemini_translation_title">Mit Google Gemini übersetzen</string>
+    <string name="desc_gemini_translation">Nutze Googles Gemini-KI, um Liedtexte genauer zu übersetzen als mit Google Translate. Ein eigener API-Schlüssel ist erforderlich (auch ein kostenloser!).</string>
     <string name="setting_gemini_key_title">Gemini API-Schlüssel</string>
     <string name="setting_gemini_key_field">API-Schlüssel</string>
     <string name="desc_gemini_key_unset">Nicht gesetzt. Erhältlich in Google AI Studio.</string>
     <string name="desc_gemini_key_set">Gespeichert. Tippen, um ihn zu ändern oder zu löschen.</string>
     <string name="setting_gemini_model_title">Gemini-Modell</string>
     <string name="desc_gemini_model">Modell, das den Titel übersetzt.</string>
+    <string name="msg_gemini_key_missing_fallback">Kein Gemini-API-Schlüssel gesetzt. Stattdessen wird Google Translate verwendet.</string>
+    <string name="msg_gemini_key_missing_translation">Kein Gemini-API-Schlüssel gesetzt und Google Translate ist fehlgeschlagen.</string>
+    <string name="msg_gemini_failed_fallback">Gemini-Übersetzung fehlgeschlagen. Stattdessen wird Google Translate verwendet.</string>
+    <string name="msg_gemini_failed_translation">Gemini-Übersetzung fehlgeschlagen, und der Rückfall auf Google Translate ist ebenfalls fehlgeschlagen.</string>
+    <string name="msg_translation_failed">Liedtext konnte nicht übersetzt werden. Prüfe deine Verbindung und versuche es erneut.</string>
 </resources>

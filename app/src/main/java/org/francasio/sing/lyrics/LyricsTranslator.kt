@@ -117,6 +117,21 @@ object LyricsTranslator {
         RegexOption.IGNORE_CASE
     )
 
+    /** Which service produced a translation. */
+    enum class Provider { GEMINI, GOOGLE }
+
+    /** Why Gemini was skipped or did not produce the translation. */
+    enum class GeminiFailure { MISSING_KEY, REQUEST_FAILED }
+
+    /** The translated document plus which route produced it. */
+    data class TranslationResult(
+        val ttml: String? = null,
+        val provider: Provider? = null,
+        val geminiFailure: GeminiFailure? = null,
+        /** True when Gemini was requested but Google Translate answered instead. */
+        val fallbackUsed: Boolean = false
+    )
+
     /** One line of a song, apart from the other lines. */
     data class TranslationLine(
         /** The lead words, without the backing vocals. */
@@ -160,24 +175,61 @@ object LyricsTranslator {
         useGemini: Boolean = false,
         title: String = "",
         artist: String = ""
-    ): String? {
-        if (ttml.isBlank()) return null
+    ): String? = translateWithResult(
+        ttml, targetLanguage, geminiKey, model, useGemini, title, artist
+    ).ttml
+
+    /**
+     * Same as [translate], with the route and Gemini failure reported so callers can tell the
+     * user when Google Translate answered as a fallback.
+     */
+    fun translateWithResult(
+        ttml: String,
+        targetLanguage: String,
+        geminiKey: String = "",
+        model: String = DEFAULT_MODEL,
+        useGemini: Boolean = false,
+        title: String = "",
+        artist: String = ""
+    ): TranslationResult {
+        if (ttml.isBlank()) return TranslationResult()
         val language = targetLanguage.trim().ifEmpty { "en" }
         // A second translation starts from the words, never from the first translation.
         val source = stripTranslations(ttml)
         val lines = paragraphs(source)
             .map { TranslationLine(it.text, it.backing, it.backingFirst) }
             .filter { it.text.isNotEmpty() || it.backing.isNotEmpty() }
-        if (lines.isEmpty()) return null
+        if (lines.isEmpty()) return TranslationResult()
 
-        val translated = (if (useGemini && geminiKey.isNotBlank()) {
+        val geminiWanted = useGemini && geminiKey.isNotBlank()
+        var geminiFailure = when {
+            useGemini && !geminiWanted -> GeminiFailure.MISSING_KEY
+            else -> null
+        }
+        val geminiTranslation = if (geminiWanted) {
             gemini(lines, language, geminiKey, model, title, artist, lyricsLanguage(source).orEmpty())
         } else {
             null
-        }) ?: google(lines, language) ?: return null
+        }
+        if (geminiWanted && geminiTranslation == null) {
+            geminiFailure = GeminiFailure.REQUEST_FAILED
+        }
 
-        if (translated.size != lines.size) return null
-        return embedTranslations(source, translated, language)
+        val fromGemini = geminiTranslation != null
+        val translated = geminiTranslation ?: google(lines, language)
+        if (translated == null || translated.size != lines.size) {
+            return TranslationResult(geminiFailure = geminiFailure)
+        }
+        val embedded = embedTranslations(source, translated, language)
+        if (embedded == null) return TranslationResult(geminiFailure = geminiFailure)
+        val provider = if (fromGemini) Provider.GEMINI else Provider.GOOGLE
+        return TranslationResult(
+            ttml = embedded,
+            provider = provider,
+            geminiFailure = geminiFailure,
+            // Gemini was requested (with a key or missing one) but Google answered.
+            fallbackUsed = useGemini && !fromGemini
+        )
     }
 
     /**

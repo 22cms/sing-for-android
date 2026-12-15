@@ -218,7 +218,7 @@
     <string name="lyrics_source_credit_made_by">, criado por</string>
     <string name="lyrics_source_desc_spicy_key_needed">Adiciona uma chave API em Definições &gt; Melhorias de letras.</string>
     <string name="setting_third_party_lyrics_title">Ativar fontes de terceiros</string>
-    <string name="desc_third_party_lyrics">Adiciona uma linha «Letras de» ao menu do leitor. Escolhe uma fonte ali.</string>
+    <string name="desc_third_party_lyrics">Adiciona uma linha \"Letras de\" ao menu de três pontos do ecrã A reproduzir, que abre um seletor de fonte de letras. Algumas fontes de letras de terceiros exigem a tua própria chave API.</string>
     <string name="setting_spicy_key_title">Chave API do Spicy Lyrics</string>
     <string name="setting_spicy_key_field">Chave API</string>
     <string name="desc_spicy_key_unset">Por definir. Obtém uma no painel de programador do Spicy Lyrics.</string>
@@ -233,13 +233,18 @@
     <string name="lyrics_source_undo_translation">Anular a tradução</string>
     <string name="settings_group_translation">Tradução</string>
     <string name="setting_lyrics_translation_title">Tradução em tempo real</string>
-    <string name="desc_lyrics_translation">Adiciona um botão de tradução ao cartão da fonte das letras. A tradução é guardada com a faixa.</string>
-    <string name="setting_gemini_translation_title">Tradução com Gemini</string>
-    <string name="desc_gemini_translation">O Gemini traduz a faixa inteira num só pedido. Desligado usa o Google Translate, que não precisa de chave.</string>
+    <string name="desc_lyrics_translation">Adiciona um botão \"gerar tradução\" a A reproduzir e à folha de fontes de letras quando ainda não existir uma tradução no idioma do teu sistema. A tradução é gerada através do Google Translate e guardada em cache localmente.</string>
+    <string name="setting_gemini_translation_title">Traduzir com o Google Gemini</string>
+    <string name="desc_gemini_translation">Usa a IA Gemini da Google para traduzir as letras com mais precisão em vez do Google Translate. A tua própria chave API é necessária (mesmo uma do plano gratuito!).</string>
     <string name="setting_gemini_key_title">Chave API do Gemini</string>
     <string name="setting_gemini_key_field">Chave API</string>
     <string name="desc_gemini_key_unset">Por definir. Obtém uma no Google AI Studio.</string>
     <string name="desc_gemini_key_set">Guardada. Toca para alterar ou apagar.</string>
     <string name="setting_gemini_model_title">Modelo Gemini</string>
     <string name="desc_gemini_model">Modelo usado para traduzir a faixa.</string>
+    <string name="msg_gemini_key_missing_fallback">Nenhuma chave API do Gemini definida. A usar o Google Translate em vez disso.</string>
+    <string name="msg_gemini_key_missing_translation">Nenhuma chave API do Gemini definida e o Google Translate falhou.</string>
+    <string name="msg_gemini_failed_fallback">A tradução com o Gemini falhou. A usar o Google Translate em vez disso.</string>
+    <string name="msg_gemini_failed_translation">A tradução com o Gemini falhou e o recurso ao Google Translate também falhou.</string>
+    <string name="msg_translation_failed">Não foi possível traduzir a letra. Verifica a ligação e tenta novamente.</string>
 </resources>

@@ -228,7 +228,7 @@
     <string name="lyrics_source_credit_made_by">, made by</string>
     <string name="lyrics_source_desc_spicy_key_needed">Add an API key in Settings &gt; Lyrics enhancements.</string>
     <string name="setting_third_party_lyrics_title">Enable third-party sources</string>
-    <string name="desc_third_party_lyrics">Adds a "Lyrics from" row to the player menu. Pick a source there to load its lyrics.</string>
+    <string name="desc_third_party_lyrics">Adds a \"Lyrics from\" row to the Now Playing screen\'s three-dot menu, which opens a Lyrics source picker. Some third-party lyrics sources require your own API key.</string>
     <string name="setting_spicy_key_title">Spicy Lyrics API key</string>
     <string name="setting_spicy_key_field">API key</string>
     <string name="desc_spicy_key_unset">Not set. Get one from the Spicy Lyrics developer dashboard.</string>
@@ -242,14 +242,19 @@
     <string name="lyrics_source_translate">Translate lyrics</string>
     <string name="lyrics_source_undo_translation">Undo translation</string>
     <string name="settings_group_translation">Translation</string>
-    <string name="setting_lyrics_translation_title">Real-time translation</string>
-    <string name="desc_lyrics_translation">Adds a translate button to the lyrics source card. The translation is saved with the track.</string>
-    <string name="setting_gemini_translation_title">Gemini translation</string>
-    <string name="desc_gemini_translation">Gemini translates the whole song in one request. When off, Google Translate is used and needs no key.</string>
+    <string name="setting_lyrics_translation_title">Real-Time translation</string>
+    <string name="desc_lyrics_translation">Adds a \"generate translation\" button to Now Playing and the Lyrics source sheet when one isn\'t already available in your system language. The translation is generated through Google Translate and is cached locally.</string>
+    <string name="setting_gemini_translation_title">Translate with Google Gemini</string>
+    <string name="desc_gemini_translation">Use Google\'s Gemini AI to translate lyrics more accurately instead of Google Translate. Your own API key is required (even a free-tier one!).</string>
     <string name="setting_gemini_key_title">Gemini API key</string>
     <string name="setting_gemini_key_field">API key</string>
     <string name="desc_gemini_key_unset">Not set. Get one from Google AI Studio.</string>
     <string name="desc_gemini_key_set">Saved. Tap to change or clear it.</string>
     <string name="setting_gemini_model_title">Gemini model</string>
     <string name="desc_gemini_model">Model used to translate the song.</string>
+    <string name="msg_gemini_key_missing_fallback">No Gemini API key set. Using Google Translate instead.</string>
+    <string name="msg_gemini_key_missing_translation">No Gemini API key set, and Google Translate failed.</string>
+    <string name="msg_gemini_failed_fallback">Gemini translation failed. Using Google Translate instead.</string>
+    <string name="msg_gemini_failed_translation">Gemini translation failed, and Google Translate fallback also failed.</string>
+    <string name="msg_translation_failed">Could not translate lyrics. Check your connection and try again.</string>
 </resources>
