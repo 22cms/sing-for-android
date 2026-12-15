@@ -569,9 +569,10 @@ object SingSettings {
     }
 
     fun getPitchSingleRowMode(context: Context): Boolean {
-        if (pitchSingleRowMode) return true
         val prefs = context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_PITCH_SINGLE_ROW_MODE, false)
+        val stored = prefs.getBoolean(KEY_PITCH_SINGLE_ROW_MODE, false)
+        if (pitchSingleRowMode != stored) pitchSingleRowMode = stored
+        return stored
     }
 
     fun setPitchSingleRowMode(context: Context, enabled: Boolean) =

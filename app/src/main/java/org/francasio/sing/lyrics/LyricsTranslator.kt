@@ -100,11 +100,11 @@ object LyricsTranslator {
         RegexOption.IGNORE_CASE
     )
     private val inlineTranslationSpan = Regex(
-        """<span[^>]*\bttm:role\s*=\s*"x-translation"[^>]*>[\s\S]*?</span>""",
+        """<span\b[^>]*\bttm:role\s*=\s*"x-translation"[^>]*>[\s\S]*?</span>""",
         RegexOption.IGNORE_CASE
     )
-    private val inlineTranslationLanguage = Regex(
-        """<span[^>]*\bttm:role\s*=\s*"x-translation"[^>]*\bxml:lang\s*=\s*"([^"]*)""",
+    private val xmlLanguageAttribute = Regex(
+        """\bxml:lang\s*=\s*"([^"]*)"""",
         RegexOption.IGNORE_CASE
     )
     private val timingAttribute = Regex(
@@ -225,7 +225,8 @@ object LyricsTranslator {
             }
         }
         for (span in inlineTranslationSpan.findAll(ttml)) {
-            val tag = inlineTranslationLanguage.find(span.value)?.groupValues?.get(1)
+            val openTag = span.value.substringBefore('>')
+            val tag = xmlLanguageAttribute.find(openTag)?.groupValues?.get(1)
             if (tag != null && baseLanguage(tag) == target) return true
         }
         return false

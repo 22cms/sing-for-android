@@ -126,7 +126,9 @@ internal object QnnPlacement {
         }
         require(foundGraph && inputs.isNotEmpty() && outputs.isNotEmpty())
         // Duplicate names are ambiguous: never whitelist them.
-        val uniqueNodes = nodes.filter { node -> nodes.count { it.name == node.name } == 1 }
+        val nameCounts = HashMap<String, Int>()
+        for (node in nodes) nameCounts[node.name] = (nameCounts[node.name] ?: 0) + 1
+        val uniqueNodes = nodes.filter { nameCounts[it.name] == 1 }
         boundaryNodes(uniqueNodes, inputs, outputs)
     }
 }

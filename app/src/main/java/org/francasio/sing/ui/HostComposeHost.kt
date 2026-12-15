@@ -73,15 +73,18 @@ class HostComposeHost(
     fun dismiss() {
         val view = viewRef?.get()
         viewRef = null
-        if (view == null) return
-        try {
-            (view.parent as? ViewGroup)?.removeView(view)
-        } catch (_: Throwable) {
+        if (view != null) {
+            try {
+                (view.parent as? ViewGroup)?.removeView(view)
+            } catch (_: Throwable) {
+            }
+            try {
+                view.disposeComposition()
+            } catch (_: Throwable) {
+            }
         }
-        try {
-            view.disposeComposition()
-        } catch (_: Throwable) {
-        }
+        owner?.destroy()
+        owner = null
     }
 
     /**
@@ -164,6 +167,12 @@ class HostComposeHost(
             controller.performAttach()
             controller.performRestore(null)
             registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun destroy() {
+            if (registry.currentState != Lifecycle.State.DESTROYED) {
+                registry.currentState = Lifecycle.State.DESTROYED
+            }
         }
     }
 

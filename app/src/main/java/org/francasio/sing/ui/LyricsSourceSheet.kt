@@ -145,7 +145,7 @@ fun LyricsSourceSheet(
                     }
                 },
                 onRefresh = {
-                    if (loading != null) return@SheetHeader
+                    if (loading != null || refreshing || translating) return@SheetHeader
                     refreshing = true
                     onRefresh { success ->
                         refreshing = false

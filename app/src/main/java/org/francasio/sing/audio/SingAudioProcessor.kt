@@ -78,27 +78,30 @@ class SingAudioProcessor(
     var vocalLevel: Float = 0.0f
 
     @Volatile
-    @set:Synchronized
     var isEnabled: Boolean = false
         set(value) {
-            val wasEnabled = field
-            field = value
-            if (value && !wasEnabled) {
-                if (aiEngine == null) {
-                    ensureEngineInitialized()
+            var shouldInitialize = false
+            synchronized(this) {
+                val wasEnabled = field
+                field = value
+                if (value && !wasEnabled) {
+                    // Activation/reset belongs to the playback thread, not the UI.
+                    if (aiEngine == null) shouldInitialize = true
+                } else if (!value && wasEnabled) {
+                    aiEngine?.deactivate()
+                    downResampler?.reset()
+                    upResampler?.reset()
                 }
-                // Activation/reset belongs to the playback thread, not the UI.
-            } else if (!value && wasEnabled) {
-                aiEngine?.deactivate()
-                downResampler?.reset()
-                upResampler?.reset()
             }
+            // Never run provider/JNI settings checks while holding the playback monitor.
+            if (shouldInitialize) ensureEngineInitialized()
         }
 
     @Volatile
     var isEngineReady: Boolean = false
         private set
 
+    @Volatile
     var onEngineReadyListener: (() -> Unit)? = null
 
     val bufferedCushionMs: Long
@@ -188,30 +191,22 @@ class SingAudioProcessor(
         }
     }
 
-    @Synchronized
     fun ensureEngineInitialized() {
         if (released) return
-        syncEngineFlags(aiEngine)
+        synchronized(this) {
+            if (released) return
+            syncEngineFlags(aiEngine)
+        }
         val generation = initializationGeneration.incrementAndGet()
         val selectedModel = SingSettings.selectedModelId
         val threads = SingSettings.threadCount
         val target = SingSettings.hardwareTarget
-        val qnnMode = SingSettings.getQnnUnmappedSocMode(context)
-        val variant = NativeLibDownloader.runtimeVariant(context)
-        val needsRecreation = ModelLoader.currentModelId != selectedModel ||
-            ModelLoader.currentTarget != target ||
-            ModelLoader.currentQnnMode != qnnMode ||
-            ModelLoader.currentRuntimeVariant != variant ||
-            (target != SingSettings.TARGET_NPU && ModelLoader.threadCount != threads)
-
-        if (needsRecreation) {
-            isEngineReady = false
-        }
         bgExecutor.execute {
             if (released || generation != initializationGeneration.get()) return@execute
             try {
                 if (selectedModel.isEmpty()) {
                     val old = synchronized(this) {
+                        if (released || generation != initializationGeneration.get()) return@execute
                         aiEngine.also {
                             aiEngine = null
                             isEngineReady = false
@@ -220,6 +215,19 @@ class SingAudioProcessor(
                     old?.release()
                     onEngineReadyListener?.invoke()
                     return@execute
+                }
+                // Provider/JNI lookups can block; keep them off the playback monitor.
+                val qnnMode = SingSettings.getQnnUnmappedSocMode(context)
+                val variant = NativeLibDownloader.runtimeVariant(context)
+                val needsRecreation = ModelLoader.currentModelId != selectedModel ||
+                    ModelLoader.currentTarget != target ||
+                    ModelLoader.currentQnnMode != qnnMode ||
+                    ModelLoader.currentRuntimeVariant != variant ||
+                    (target != SingSettings.TARGET_NPU && ModelLoader.threadCount != threads)
+                if (needsRecreation) {
+                    synchronized(this) {
+                        if (generation == initializationGeneration.get()) isEngineReady = false
+                    }
                 }
                 val activePath = SingSettings.resolvedModulePath ?: moduleApkPath
                 val backend = ModelLoader.getOrCreateBackend(
@@ -474,6 +482,13 @@ class SingAudioProcessor(
 
         } catch (e: Throwable) {
             Log.e(TAG, "Error in processQueueInput: ${e.message}", e)
+            // Keep playback alive if the failure happened before consuming the input.
+            if (inputBuffer.hasRemaining()) {
+                try {
+                    passThrough(processorObj, inputBuffer)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -569,17 +584,25 @@ class SingAudioProcessor(
         return if (written > 0) ReflectionUtils.getObjectField(processorObj, "outputBuffer") as? ByteBuffer else null
     }
 
-    @Synchronized
     fun release() {
-        if (released) return
-        released = true
-        initializationGeneration.incrementAndGet()
-        aiEngine?.release()
-        aiEngine = null
-        downResampler?.close()
-        upResampler?.close()
-        downResampler = null
-        upResampler = null
+        val engine: AiStemSeparationEngine?
+        val down: StereoResampler?
+        val up: StereoResampler?
+        synchronized(this) {
+            if (released) return
+            released = true
+            initializationGeneration.incrementAndGet()
+            engine = aiEngine
+            aiEngine = null
+            down = downResampler
+            up = upResampler
+            downResampler = null
+            upResampler = null
+        }
+        // Join the inference worker and free native DSP outside the playback monitor.
+        engine?.release()
+        down?.close()
+        up?.close()
         bgExecutor.shutdown()
     }
 

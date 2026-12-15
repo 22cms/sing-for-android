@@ -233,7 +233,11 @@ class LyricsTranslationFallback(
         val playbackItem = state.playbackItem.get() ?: return clearState(state)
 
         if (!SingSettings.englishTranslationFallback) {
-            localeField?.set(viewModel, state.originalLocale)
+            try {
+                localeField?.set(viewModel, state.originalLocale)
+            } catch (t: Throwable) {
+                logError("Failed to restore the original lyrics locale", t)
+            }
             releaseGate()
             clearState(state)
             return

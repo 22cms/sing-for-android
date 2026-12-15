@@ -64,6 +64,10 @@ class HtpFp16SupportTest {
             DeviceHelper.classifyHtpFp16Support(null, listOf("SM9999"), "V75", 1)
         )
         assertEquals(
+            HtpFp16Support.SUPPORTED,
+            DeviceHelper.classifyHtpFp16Support(null, listOf("SM9999"), "v75", 1)
+        )
+        assertEquals(
             HtpFp16Support.UNKNOWN,
             DeviceHelper.classifyHtpFp16Support(null, listOf("SM9999"), null, -1)
         )

@@ -75,11 +75,6 @@ object ModelLoader {
         }
     }
 
-    fun getModelDownloadUrl(context: Context?, fileName: String): String =
-        getModelDownloadUrls(context, fileName).first()
-
-    fun getModelDownloadUrl(fileName: String): String = "$HUGGINGFACE_MODELS_BASE_URL/$fileName"
-
     data class ModelDefinition(
         val id: String,
         val displayName: String,
@@ -1027,8 +1022,8 @@ object ModelLoader {
     fun registerDynamicModel(info: ModelInfo) {
         // Register ONNX models even before their native libs are downloaded;
         // the backend creation path will fetch them on demand.
-        dynamicModels[info.id] = info
         synchronized(catalogLock) {
+            dynamicModels[info.id] = info
             val list = AVAILABLE_MODELS.toMutableList()
             list.removeAll { it.id == info.id }
             list.add(0, info)

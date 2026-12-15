@@ -198,16 +198,17 @@ object ReflectionUtils {
         return null
     }
 
-    private val fieldCache = java.util.Collections.synchronizedMap(HashMap<String, java.lang.reflect.Field?>())
+    private val fieldCache =
+        java.util.Collections.synchronizedMap(HashMap<Class<*>, MutableMap<String, java.lang.reflect.Field?>>())
 
     fun getCachedField(clazz: Class<*>, fieldName: String): java.lang.reflect.Field? {
-        val key = clazz.name + "#" + fieldName
         synchronized(fieldCache) {
-            if (fieldCache.containsKey(key)) {
-                return fieldCache[key]
+            val byName = fieldCache.getOrPut(clazz) { HashMap() }
+            if (byName.containsKey(fieldName)) {
+                return byName[fieldName]
             }
             val field = findField(clazz, fieldName)
-            fieldCache[key] = field
+            byName[fieldName] = field
             return field
         }
     }
@@ -292,75 +293,110 @@ object ReflectionUtils {
         return findField(clazz, fieldName)?.get(null)
     }
 
-    private fun isCompatible(paramTypes: Array<Class<*>>, args: Array<out Any?>): Boolean {
-        if (paramTypes.size != args.size) return false
+    private fun boxedType(param: Class<*>): Class<*> = when (param) {
+        java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
+        java.lang.Byte.TYPE -> java.lang.Byte::class.java
+        java.lang.Character.TYPE -> java.lang.Character::class.java
+        java.lang.Short.TYPE -> java.lang.Short::class.java
+        java.lang.Integer.TYPE -> java.lang.Integer::class.java
+        java.lang.Long.TYPE -> java.lang.Long::class.java
+        java.lang.Float.TYPE -> java.lang.Float::class.java
+        java.lang.Double.TYPE -> java.lang.Double::class.java
+        else -> param
+    }
+
+    /** JLS primitive widening (e.g. int -> long/float/double), which Method.invoke also accepts. */
+    private fun isPrimitiveWidening(arg: Any, param: Class<*>): Boolean {
+        val source = when (arg) {
+            is Byte -> 0
+            is Short -> 1
+            is Char -> 2
+            is Int -> 3
+            is Long -> 4
+            is Float -> 5
+            is Double -> 6
+            else -> return false
+        }
+        val target = when (param) {
+            java.lang.Byte.TYPE -> 0
+            java.lang.Short.TYPE -> 1
+            java.lang.Character.TYPE -> 2
+            java.lang.Integer.TYPE -> 3
+            java.lang.Long.TYPE -> 4
+            java.lang.Float.TYPE -> 5
+            java.lang.Double.TYPE -> 6
+            else -> return false
+        }
+        return when (source) {
+            0 -> target in 1..6 && target != 2
+            1, 2 -> target in 3..6
+            3 -> target in 4..6
+            4 -> target in 5..6
+            5 -> target == 6
+            else -> false
+        }
+    }
+
+    /** 2 = exact/reference match, 1 = primitive widening match, 0 = incompatible. */
+    private fun compatibilityScore(paramTypes: Array<Class<*>>, args: Array<out Any?>): Int {
+        if (paramTypes.size != args.size) return 0
+        var score = 2
         for (i in paramTypes.indices) {
             val param = paramTypes[i]
             val arg = args[i]
             if (arg == null) {
-                if (param.isPrimitive) return false
-            } else {
-                if (param.isPrimitive) {
-                    val boxed = when (param) {
-                        java.lang.Boolean.TYPE -> java.lang.Boolean::class.java
-                        java.lang.Byte.TYPE -> java.lang.Byte::class.java
-                        java.lang.Character.TYPE -> java.lang.Character::class.java
-                        java.lang.Short.TYPE -> java.lang.Short::class.java
-                        java.lang.Integer.TYPE -> java.lang.Integer::class.java
-                        java.lang.Long.TYPE -> java.lang.Long::class.java
-                        java.lang.Float.TYPE -> java.lang.Float::class.java
-                        java.lang.Double.TYPE -> java.lang.Double::class.java
-                        else -> param
-                    }
-                    if (!boxed.isInstance(arg)) return false
-                } else if (!param.isInstance(arg)) {
-                    return false
+                if (param.isPrimitive) return 0
+            } else if (param.isPrimitive) {
+                if (boxedType(param).isInstance(arg)) continue
+                if (isPrimitiveWidening(arg, param)) {
+                    score = 1
+                } else {
+                    return 0
                 }
+            } else if (!param.isInstance(arg)) {
+                return 0
             }
         }
-        return true
+        return score
+    }
+
+    private fun findBestMethod(clazz: Class<*>, methodName: String, args: Array<out Any?>): Method? {
+        var best: Method? = null
+        var bestScore = 0
+        // Prefer public methods on exact matches, but still consider declared/superclass
+        // methods: an exact private method must beat a widening public overload.
+        for (m in clazz.methods) {
+            if (m.name != methodName) continue
+            val score = compatibilityScore(m.parameterTypes, args)
+            if (score > bestScore) {
+                best = m
+                bestScore = score
+                if (score == 2) return best
+            }
+        }
+        var current: Class<*>? = clazz
+        while (current != null && current != Any::class.java) {
+            for (m in current.declaredMethods) {
+                if (m.name != methodName) continue
+                val score = compatibilityScore(m.parameterTypes, args)
+                if (score > bestScore) {
+                    best = m
+                    bestScore = score
+                    if (score == 2) return best
+                }
+            }
+            current = current.superclass
+        }
+        return best
     }
 
     fun callMethod(obj: Any?, methodName: String, vararg args: Any?): Any? {
         if (obj == null) throw NullPointerException("callMethod called on null object for method $methodName")
         val clazz = obj.javaClass
-        
-        // Pass 1: find compatible method in public methods
-        for (m in clazz.methods) {
-            if (m.name == methodName && isCompatible(m.parameterTypes, args)) {
-                m.isAccessible = true
-                return m.invoke(obj, *args)
-            }
-        }
-        // Pass 2: find compatible method in declared methods (including superclasses)
-        var current: Class<*>? = clazz
-        while (current != null && current != Any::class.java) {
-            for (m in current.declaredMethods) {
-                if (m.name == methodName && isCompatible(m.parameterTypes, args)) {
-                    m.isAccessible = true
-                    return m.invoke(obj, *args)
-                }
-            }
-            current = current.superclass
-        }
-        // Pass 3: fallback to parameter count only if types couldn't be strictly verified
-        for (m in clazz.methods) {
-            if (m.name == methodName && m.parameterTypes.size == args.size) {
-                m.isAccessible = true
-                return m.invoke(obj, *args)
-            }
-        }
-        current = clazz
-        while (current != null && current != Any::class.java) {
-            for (m in current.declaredMethods) {
-                if (m.name == methodName && m.parameterTypes.size == args.size) {
-                    m.isAccessible = true
-                    return m.invoke(obj, *args)
-                }
-            }
-            current = current.superclass
-        }
-        throw NoSuchMethodException("Method $methodName with ${args.size} parameters not found on ${clazz.name}")
+        val method = findBestMethod(clazz, methodName, args)
+            ?: throw NoSuchMethodException("Method $methodName with ${args.size} parameters not found on ${clazz.name}")
+        method.isAccessible = true
+        return method.invoke(obj, *args)
     }
 }
 

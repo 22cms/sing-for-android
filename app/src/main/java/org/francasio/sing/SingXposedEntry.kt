@@ -22,7 +22,6 @@ import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import org.francasio.sing.audio.AudioProcessorBridge
 import org.francasio.sing.audio.SingAudioProcessor
-import org.francasio.sing.clock.MediaClockSyncHook
 import org.francasio.sing.hooks.AudioPipelineHooks
 import org.francasio.sing.hooks.LyricsHooks
 import org.francasio.sing.hooks.LyricsSourceHub
@@ -159,9 +158,10 @@ class SingXposedEntry : XposedModule() {
             canOfferTranslation = { lyricsSourceHub.canOfferTranslation() },
             currentSpicyCredit = { lyricsSourceHub.currentSpicyCredit() },
             onGenerateTranslation = {
-                lyricsSourceHub.translateShown { translated ->
-                    // On failure the button comes back, so the user can try again.
-                    if (!translated) lyricsHooks.refreshTranslationButton()
+                lyricsSourceHub.translateShown {
+                    // Always clear the loading state: on success the host reloads the
+                    // translated lyrics, on failure the button comes back for a retry.
+                    lyricsHooks.refreshTranslationButton()
                 }
             },
             logInfo = ::logInfo,
@@ -973,7 +973,6 @@ class SingXposedEntry : XposedModule() {
             hookMethod(executable, hooker = hooker)
         }
         hookCrossFade(cl)
-        MediaClockSyncHook.hook(this, cl)
     }
 
     /**

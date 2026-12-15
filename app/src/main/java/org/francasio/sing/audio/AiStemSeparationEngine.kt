@@ -3,7 +3,6 @@ package org.francasio.sing.audio
 import android.os.Process
 import android.util.Log
 import org.francasio.sing.audio.backend.InferenceBackend
-import org.francasio.sing.clock.MediaClockSyncHook
 import org.francasio.sing.util.ModelLoader
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -330,9 +329,6 @@ class AiStemSeparationEngine(
                 Log.i(TAG, "AI engine deactivated; in-flight output invalidated")
             }
         }
-        MediaClockSyncHook.isBuffering = false
-        MediaClockSyncHook.bufferingOffsetUs = 0L
-        MediaClockSyncHook.latencyOffsetUs = 0L
     }
 
     /**
@@ -510,10 +506,7 @@ class AiStemSeparationEngine(
 
             if (isBufferingInitialChunk) {
                 isBufferingInitialChunk = false
-                MediaClockSyncHook.isBuffering = false
-                MediaClockSyncHook.bufferingOffsetUs = 0L
-                MediaClockSyncHook.latencyOffsetUs = 0L
-                Log.i(TAG, "AI pipeline primed! Zero-latency start. Synchronized lyrics clock.")
+                Log.i(TAG, "AI pipeline primed! Zero-latency start.")
             }
 
             val availableVocal = (vocalWriteFrames - vocalReadFrames).toInt()
@@ -786,9 +779,6 @@ class AiStemSeparationEngine(
             workCond.signalAll()
             pacingCond.signalAll()
         }
-        MediaClockSyncHook.isBuffering = false
-        MediaClockSyncHook.bufferingOffsetUs = 0L
-        MediaClockSyncHook.latencyOffsetUs = 0L
         Log.i(TAG, "AI engine reset for new track/seek (generation ${seekGeneration.get()})")
     }
 

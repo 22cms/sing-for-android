@@ -1066,7 +1066,7 @@ object LyricsFetcher {
                 headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }
             if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: Throwable) {
             null
         } finally {
@@ -1077,8 +1077,9 @@ object LyricsFetcher {
         }
     }
 
-    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+    /** A space is `%20`, never `+`, which some servers read as a plus sign. */
+    private fun enc(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    /** A space is `%20`, never the query-string `+`, which some servers read as a plus sign. */
-    private fun encSpace(value: String): String = enc(value).replace("+", "%20")
+    private fun encSpace(value: String): String = enc(value)
 }

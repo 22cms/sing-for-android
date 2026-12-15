@@ -614,11 +614,6 @@ class LyricsPitchController(
             duration = 0L
             start()
         }
-        ObjectAnimator.ofFloat(badge, View.ALPHA, 1.0f).apply {
-            setAutoCancel(true)
-            duration = 0L
-            start()
-        }
 
         val ctx = badge.context
         val singFallback = resolveSingLabel(ctx)

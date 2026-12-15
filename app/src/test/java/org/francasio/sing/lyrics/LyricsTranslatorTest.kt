@@ -131,6 +131,16 @@ class LyricsTranslatorTest {
     }
 
     @Test
+    fun inlineTranslationLanguageIsRecognisedInAnyAttributeOrder() {
+        val reversed = ttml.replace(
+            "Hello</span>",
+            "Ciao</span><span xml:lang=\"it\" ttm:role=\"x-translation\">Ciao</span>"
+        )
+
+        assertTrue(LyricsTranslator.hasTranslation(reversed, "it"))
+    }
+
+    @Test
     fun inlineTranslationWithoutLanguageDoesNotMatchASpecificLanguage() {
         val inline = ttml.replace(
             "Hello</span>",

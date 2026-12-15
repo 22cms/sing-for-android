@@ -55,7 +55,7 @@ object DeviceHelper {
         getSystemProperty("ro.chipname"),
         Build.BOARD,
         Build.HARDWARE
-    ).map { it.trim() }.filter { it.isNotEmpty() }
+    ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     private val rawIsQualcommWithHexagonHtp: Boolean by lazy {
         val hardware = Build.HARDWARE.lowercase()
@@ -160,7 +160,10 @@ object DeviceHelper {
 
         if (hmxSupport == 0) return HtpFp16Support.UNSUPPORTED
 
-        val archNum = hexagonArch?.removePrefix("V")?.toIntOrNull(16)
+        val archNum = hexagonArch?.trim()
+            ?.removePrefix("V")
+            ?.removePrefix("v")
+            ?.toIntOrNull(16)
         if (archNum != null) {
             return when {
                 archNum < 0x69 -> HtpFp16Support.UNSUPPORTED
