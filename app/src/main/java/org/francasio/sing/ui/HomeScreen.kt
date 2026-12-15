@@ -43,7 +43,7 @@ fun HomeScreen(
     onOpenModels: () -> Unit = {},
     isBenchmarkEnabled: Boolean = true,
     onOpenBenchmark: () -> Unit = {},
-    onOpenLyrics: () -> Unit = {},
+    onRandomTweak: () -> Unit = {},
     onBackFromMusic: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -93,7 +93,7 @@ fun HomeScreen(
 
                 QuickActionsRow(
                     isBenchmarkEnabled = isBenchmarkEnabled,
-                    onOpenLyrics = onOpenLyrics,
+                    onRandomTweak = onRandomTweak,
                     onRunBenchmark = onOpenBenchmark
                 )
 
