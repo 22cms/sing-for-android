@@ -182,6 +182,7 @@
     <string name="btn_qnn_try_all_skeletons">NPU-Beschleunigung versuchen</string>
     <string name="btn_qnn_standard_ort">Standard-CPU verwenden</string>
     <string name="btn_cancel">Abbrechen</string>
+    <string name="btn_save">Speichern</string>
 
     <!-- Debug Flags Screen -->
     <string name="title_flags">Debug-Flags</string>
@@ -196,4 +197,49 @@
     <string name="flag_debug_model_fetching_desc">Leitet Anfragen für models.json, latest.json und Gewichte an http://localhost:18200 um.</string>
     <string name="flag_pitch_single_row_title">Tonhöhenregler in einer Zeile</string>
     <string name="flag_pitch_single_row_desc">Erweitert die Tonhöhenregler im Player zu einer einzigen horizontalen Zeile statt eines 2×2-Rasters.</string>
+
+    <!-- Lyrics source card -->
+    <string name="lyrics_source_row">Liedtext von: %1$s</string>
+    <string name="lyrics_source_title">Liedtext-Quelle</string>
+    <string name="lyrics_source_refresh">Liedtext neu laden</string>
+    <string name="lyrics_source_desc_apple">Apples eigener getakteter Liedtext. Schon auf diesem Gerät.</string>
+    <string name="lyrics_source_desc_unison">Liedtext-Datenbank der Community. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_lrcred">Timing pro Wort von lrc.red, einem kostenlosen Liedtextdienst. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_betterlyrics">Große zwischengespeicherte Bibliothek mit Timing im Apple-Stil.</string>
+    <string name="lyrics_source_desc_lyricsplus">Sammelt Liedtexte von QQ, Spotify, Deezer und Musixmatch.</string>
+    <string name="lyrics_source_desc_netease">Chinesische Liedtext-Datenbank mit Timing pro Wort. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_kuwo">Chinesische Liedtext-Datenbank mit Timing pro Wort aus LRCX. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_lrclib">Offene Liedtext-Datenbank mit Zeilentiming. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_amll">Timing pro Wort aus der Community, über die Apple-Titel-ID gefunden.</string>
+    <string name="lyrics_source_desc_lrcmux">Sammelt Timing pro Wort von Deezer und KuGou. Kein Schlüssel nötig.</string>
+    <string name="lyrics_source_desc_spicy">Worttakt von der Community. Braucht einen eigenen API-Schlüssel.</string>
+    <string name="lyrics_source_spicy_footer">Songtext von Spicy Lyrics</string>
+    <string name="lyrics_source_credit_uploaded_by">Hochgeladen von</string>
+    <string name="lyrics_source_credit_made_by">, erstellt von</string>
+    <string name="lyrics_source_desc_spicy_key_needed">Füge einen API-Schlüssel unter Einstellungen &gt; Songtext-Verbesserungen hinzu.</string>
+    <string name="setting_third_party_lyrics_title">Drittanbieter-Quellen aktivieren</string>
+    <string name="desc_third_party_lyrics">Fügt dem Player-Menü eine Zeile "Songtext von" hinzu. Wähle dort eine Quelle.</string>
+    <string name="setting_spicy_key_title">Spicy Lyrics API-Schlüssel</string>
+    <string name="setting_spicy_key_field">API-Schlüssel</string>
+    <string name="desc_spicy_key_unset">Nicht gesetzt. Erhältlich im Entwickler-Dashboard von Spicy Lyrics.</string>
+    <string name="desc_spicy_key_set">Gespeichert. Tippen, um ihn zu ändern oder zu löschen.</string>
+    <string name="lyrics_source_unavailable">Kein Liedtext verfügbar</string>
+    <string name="lyrics_source_apple_fallback">Auf Apple zurückgefallen</string>
+    <string name="settings_group_interface">Oberfläche</string>
+    <string name="settings_group_lyrics_sources">Lyrics-Quellen</string>
+    <string name="action_random_tweak">Zufälliger Tweak</string>
+    <!-- Lyrics translation -->
+    <string name="lyrics_source_translate">Text übersetzen</string>
+    <string name="lyrics_source_undo_translation">Übersetzung rückgängig machen</string>
+    <string name="settings_group_translation">Übersetzung</string>
+    <string name="setting_lyrics_translation_title">Übersetzung in Echtzeit</string>
+    <string name="desc_lyrics_translation">Fügt der Karte der Songtext-Quelle eine Übersetzen-Schaltfläche hinzu. Die Übersetzung wird mit dem Titel gespeichert.</string>
+    <string name="setting_gemini_translation_title">Übersetzung mit Gemini</string>
+    <string name="desc_gemini_translation">Gemini übersetzt den ganzen Titel in einer Anfrage. Ausgeschaltet wird Google Translate genutzt, das keinen Schlüssel braucht.</string>
+    <string name="setting_gemini_key_title">Gemini API-Schlüssel</string>
+    <string name="setting_gemini_key_field">API-Schlüssel</string>
+    <string name="desc_gemini_key_unset">Nicht gesetzt. Erhältlich in Google AI Studio.</string>
+    <string name="desc_gemini_key_set">Gespeichert. Tippen, um ihn zu ändern oder zu löschen.</string>
+    <string name="setting_gemini_model_title">Gemini-Modell</string>
+    <string name="desc_gemini_model">Modell, das den Titel übersetzt.</string>
 </resources>
