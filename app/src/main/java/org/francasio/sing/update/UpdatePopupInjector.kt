@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.res.AssetManager
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
@@ -34,7 +33,7 @@ import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.ReleaseHighlightsSheet
 import org.francasio.sing.ui.ReleaseSheetMode
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
-import java.io.File
+import org.francasio.sing.util.ModuleResources
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,14 +47,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class UpdatePopupInjector(
     private val mainHandler: Handler,
-    private val moduleApkPath: () -> String?,
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) : Application.ActivityLifecycleCallbacks {
 
     companion object {
         private const val TARGET_PACKAGE = "com.apple.android.music"
-        private const val MODULE_PACKAGE = "org.francasio.sing"
     }
 
     private val installed = AtomicBoolean(false)
@@ -66,6 +63,7 @@ class UpdatePopupInjector(
 
     private var appContext: Context? = null
     private var resumedActivity: WeakReference<Activity>? = null
+    @Volatile
     private var pendingUpdate: UpdateInfo? = null
     @Volatile
     private var debugMode = false
@@ -161,7 +159,7 @@ class UpdatePopupInjector(
         if (composeView?.get() != null) return true
 
         val decor = activity.window?.decorView as? ViewGroup ?: return false
-        val moduleResources = loadModuleResources(activity)
+        val moduleResources = ModuleResources.get(activity)
         if (moduleResources == null) {
             logError("Could not load module resources; update popup not shown", null)
             return false
@@ -258,57 +256,6 @@ class UpdatePopupInjector(
             logError("Could not open release page: ${t.message}", t)
         }
     }
-
-    private fun loadModuleResources(context: Context): Resources? {
-        val marker = "title_model_selection"
-
-        // Prefer the installed module package: it exposes a fully initialized
-        // resource table (compose libraries, material strings, drawables).
-        try {
-            val resources = context
-                .createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
-                .resources
-            if (isModuleResourceTable(resources, marker)) return resources
-            logError("Module package resources are missing app strings; trying APK", null)
-        } catch (t: Throwable) {
-            logError("Could not create module package context: ${t.message}", t)
-        }
-
-        // Fallbacks for environments where the module package is not visible:
-        // load the module APK directly. Some hosts resolve the embedded module
-        // path to the host APK, so validate the table before using it.
-        val candidates = buildList {
-            val resolved = moduleApkPath()
-            if (!resolved.isNullOrEmpty()) add(resolved)
-            runCatching {
-                context.packageManager.getApplicationInfo(MODULE_PACKAGE, 0).sourceDir
-            }.getOrNull()?.let { if (it !in this) add(it) }
-        }
-
-        for (path in candidates) {
-            if (!File(path).exists()) continue
-            try {
-                val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
-                val cookie = assets.javaClass
-                    .getMethod("addAssetPath", String::class.java)
-                    .invoke(assets, path) as? Int ?: 0
-                if (cookie == 0) continue
-                val base = context.resources
-                val resources = Resources(assets, base.displayMetrics, base.configuration)
-                if (isModuleResourceTable(resources, marker)) return resources
-                logError("APK $path is not the module resource table; skipping", null)
-            } catch (t: Throwable) {
-                logError("Could not load module resources from APK: ${t.message}", t)
-            }
-        }
-
-        return null
-    }
-
-    private fun isModuleResourceTable(resources: Resources, marker: String): Boolean =
-        runCatching {
-            resources.getIdentifier(marker, "string", MODULE_PACKAGE) != 0
-        }.getOrDefault(false)
 
     private class ModuleResourceContext(
         base: Context,

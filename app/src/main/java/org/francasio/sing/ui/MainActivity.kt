@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
             SingSettings.updateHasDownloadedModels(this)
             ModelDownloader.prewarmDownloadStates(this, ModelLoader.AVAILABLE_MODELS)
             ModelLoader.refreshModels(this) {
-                SingSettings.updateHasDownloadedModels(this)
+                SingSettings.updateHasDownloadedModels(this, force = true)
                 if (isUpdated) {
                     val updatedInfo = ModelLoader.findCatalogModel(SingSettings.selectedModelId)
                     if (updatedInfo != null) {
@@ -871,28 +871,41 @@ class MainActivity : ComponentActivity() {
             android.util.Log.i("AppleSing_Bench", "Ignoring benchmark request: another benchmark is running")
             return
         }
-        benchmarkState.value = benchmarkState.value.copy(isRunning = true)
+        benchmarkState.value = BenchmarkUiState(isRunning = true)
         val currentThreads = threadCountState.intValue
         val currentTarget = hardwareTargetState.value
         bgExecutor.execute {
-            runBenchmark(currentThreads, currentTarget, modelId) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
-                runOnUiThread {
-                    benchmarkState.value = BenchmarkUiState(
-                        isRunning = false,
-                        result = BenchmarkResult(
-                            rtf = rtf,
-                            totalMs = totalMs,
-                            stftMs = stftMs,
-                            nnMs = nnMs,
-                            istftMs = istftMs,
-                            threadCount = currentThreads,
-                            provider = provider,
-                            modelId = modelId,
-                            audioFramesPerRun = audioFrames
+            runBenchmark(
+                currentThreads,
+                currentTarget,
+                modelId,
+                onResult = { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
+                    runOnUiThread {
+                        benchmarkState.value = BenchmarkUiState(
+                            isRunning = false,
+                            result = BenchmarkResult(
+                                rtf = rtf,
+                                totalMs = totalMs,
+                                stftMs = stftMs,
+                                nnMs = nnMs,
+                                istftMs = istftMs,
+                                threadCount = currentThreads,
+                                provider = provider,
+                                modelId = modelId,
+                                audioFramesPerRun = audioFrames
+                            )
                         )
-                    )
+                    }
+                },
+                onError = { message ->
+                    runOnUiThread {
+                        benchmarkState.value = BenchmarkUiState(
+                            isRunning = false,
+                            error = message
+                        )
+                    }
                 }
-            }
+            )
         }
     }
 
@@ -900,7 +913,8 @@ class MainActivity : ComponentActivity() {
         threadCount: Int,
         hardwareTarget: String,
         modelId: String,
-        onResult: (rtf: Double, totalMs: Double, stftMs: Double, nnMs: Double, istftMs: Double, provider: String, audioFrames: Int) -> Unit
+        onResult: (rtf: Double, totalMs: Double, stftMs: Double, nnMs: Double, istftMs: Double, provider: String, audioFrames: Int) -> Unit,
+        onError: (String) -> Unit = {}
     ) {
         try {
             require(modelId.isNotEmpty()) { "No model selected" }
@@ -960,8 +974,10 @@ class MainActivity : ComponentActivity() {
 
         } catch (e: Throwable) {
             android.util.Log.e("AppleSing_Bench", "Benchmark failed: ${e.javaClass.simpleName}: ${e.message}", e)
-            onResult(0.0, 0.0, 0.0, 0.0, 0.0, "", 0)
+            onError(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
         } finally {
+            // Do not leave a benchmark-only session cached after the run.
+            ModelLoader.invalidateBackend()
             benchmarkRunning.set(false)
         }
     }
@@ -1040,6 +1056,10 @@ class MainActivity : ComponentActivity() {
                 android.util.Log.i("AppleSing_Bench", "Ignoring bench intent: activity relaunched from history")
                 return
             }
+            if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+                android.util.Log.i("AppleSing_Bench", "Ignoring bench intent: debuggable build required")
+                return
+            }
             val t = intent.getIntExtra("threads", SingSettings.threadCount)
             val target = intent.getStringExtra("hardware_target") ?: if (intent.getBooleanExtra("force_cpu", false)) SingSettings.TARGET_CPU else SingSettings.hardwareTarget
             val m = intent.getStringExtra("model_id") ?: SingSettings.selectedModelId
@@ -1065,9 +1085,17 @@ class MainActivity : ComponentActivity() {
             }
             bgExecutor.execute {
                 try {
-                    runBenchmark(t, target, m) { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
-                        android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
-                    }
+                    runBenchmark(
+                        t,
+                        target,
+                        m,
+                        onResult = { rtf, totalMs, stftMs, nnMs, istftMs, provider, audioFrames ->
+                            android.util.Log.i("AppleSing_Bench", "Benchmark intent result: rtf=$rtf, total=$totalMs, stft=$stftMs, nn=$nnMs, istft=$istftMs, provider=$provider, audioFrames=$audioFrames")
+                        },
+                        onError = { message ->
+                            android.util.Log.e("AppleSing_Bench", "Benchmark intent failed: $message")
+                        }
+                    )
                 } finally {
                     org.francasio.sing.audio.backend.MnnInferenceBackend.currentBackendPreference = prevMnnBackend
                     OnnxBackendFactory.qnnDebug = prevQnnDebug

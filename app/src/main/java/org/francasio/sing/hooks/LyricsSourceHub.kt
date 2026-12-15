@@ -48,6 +48,8 @@ class LyricsSourceHub(
     private val registerHook: (Executable, (XposedInterface.Chain) -> Any?) -> Unit,
     /** Rebuilds the lyrics page from a parsed SongInfo; see [respawn]. */
     private val respawnLyricsPage: (Any) -> Unit,
+    /** Lets the English fallback drop a pending load skipped by an early return below. */
+    private val onExternalLoadReplaced: () -> Unit = {},
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
@@ -149,6 +151,7 @@ class LyricsSourceHub(
                     val saved = LyricsSourceStore.saved(query.key)
                     if (saved != null) shown = query.key to saved.ttml
                     if (saved != null && pushLyricsResult(viewModel, saved)) {
+                        onExternalLoadReplaced()
                         logInfo(
                             "Lyrics source ${labelWithDetail(saved.source, saved.detail)}: shown " +
                                 "for a track Apple has no lyrics for (${query.title})"

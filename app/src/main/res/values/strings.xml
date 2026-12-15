@@ -146,6 +146,7 @@
     <string name="tip_version_mismatch">Force-close or repatch the Apple Music app to update the in-app engine.</string>
     <string name="benchmark_rtf_format">%1$.2fx real-time</string>
     <string name="benchmark_failed">Benchmark failed</string>
+    <string name="benchmark_error_detail">Benchmark failed: %1$s</string>
     <string name="benchmark_details_format" translatable="false">Chunk Processing: %1$d ms (Audio Window: 5,921 ms) • STFT (KissFFT 6144): %2$d ms • NN Inference (%3$s): %4$d ms • iSTFT Synthesis: %5$d ms</string>
     <string name="verdict_fast_enough">Your device is fast enough for real-time stem separation. Get ready to Sing!</string>
     <string name="verdict_too_slow">Inference is slower than real-time audio playback. Audio underruns may occur.</string>

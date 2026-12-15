@@ -3,6 +3,8 @@ package org.francasio.sing.provider
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import java.util.concurrent.Executors
 
@@ -14,9 +16,31 @@ class SettingsRequestReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * On Android 14+ the framework reports the sending app for a broadcast. Only the module
+     * itself, Apple Music, or a system component may trigger a settings reply.
+     */
+    private fun isTrustedRequestSender(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return true
+        val uid = sentFromUid
+        if (uid == Process.SYSTEM_UID || uid == context.applicationInfo.uid) return true
+        val senderPackage = sentFromPackage
+        if (senderPackage == "com.apple.android.music" || senderPackage == context.packageName) return true
+        val packages = try {
+            context.packageManager.getPackagesForUid(uid)
+        } catch (_: Throwable) {
+            null
+        }
+        return packages?.any { it == "com.apple.android.music" || it == context.packageName } == true
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action != Intent.ACTION_MY_PACKAGE_REPLACED && action != SingSettings.ACTION_REQUEST_SETTINGS) {
+            return
+        }
+        if (action == SingSettings.ACTION_REQUEST_SETTINGS && !isTrustedRequestSender(context)) {
+            Log.w("AppleSing_Settings", "Ignoring REQUEST_SETTINGS from untrusted sender")
             return
         }
         val appContext = context.applicationContext ?: context

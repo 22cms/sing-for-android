@@ -127,8 +127,8 @@ object LyricsFetcher {
     /** One Kuwo search hit: the id its lyric file is asked for by. */
     private data class KuwoSong(val rid: String)
 
-    /** Largest gap, in seconds, between the playing track and a Spicy Lyrics search hit. */
-    private const val SPICY_MAX_DELTA = 5.0
+    /** Largest gap, in seconds, between the playing track and a search hit. */
+    private const val MAX_DURATION_DELTA_SECONDS = 5.0
 
     /** Most search hits tried for a Spicy Lyrics community sync. */
     private const val SPICY_MAX_CANDIDATES = 6
@@ -251,10 +251,16 @@ object LyricsFetcher {
             if (isrc.isEmpty()) continue
             if (!sameTitle(hit.optString("title", ""), query.title)) continue
             if (!sameArtist(listOf(hit.optString("artist", "")), query.artist)) continue
+            val duration = hit.optDouble("duration", 0.0)
             val delta = if (query.durationSeconds > 0) {
-                kotlin.math.abs(hit.optDouble("duration", 0.0) - query.durationSeconds)
+                kotlin.math.abs(duration - query.durationSeconds)
             } else {
                 0.0
+            }
+            if (query.durationSeconds > 0 && duration > 0.0 &&
+                delta > MAX_DURATION_DELTA_SECONDS
+            ) {
+                continue
             }
             if (delta < bestDelta) {
                 bestDelta = delta
@@ -569,8 +575,11 @@ object LyricsFetcher {
         return -1
     }
 
-    /** A version suffix a title can carry: `(Album Version)`, `[Remastered]`, ` - Live`. */
-    private val titleSuffix = Regex("""\s*(?:\(.*?\)|\[.*?])$|\s+[-–—]\s+.*$""")
+    /**
+     * Version suffixes a title can carry: `(Album Version)`, `[Remastered]`, ` - Live`, including
+     * several trailing suffixes such as `(Album Version) [Remastered]`.
+     */
+    private val titleSuffix = Regex("""(?:\s*(?:\(.*?\)|\[.*?]))+$|\s+[-–—]\s+.*$""")
 
     /**
      * True when both names say the same thing. Services write the same title and artist with
@@ -589,7 +598,7 @@ object LyricsFetcher {
     }
 
     private fun stripTitleSuffix(value: String): String =
-        value.replace(titleSuffix, "").trim().ifEmpty { value }
+        value.replace(titleSuffix, "").trim().ifEmpty { value.trim() }
 
     internal fun sameArtist(candidates: List<String>, wanted: String): Boolean {
         if (wanted.isBlank()) return true
@@ -605,7 +614,10 @@ object LyricsFetcher {
     }
 
     /** The separators services put between the names of a track's artists. */
-    private val artistSeparator = Regex(""",|;|&|/| feat\.? | ft\.? | featuring | and """)
+    private val artistSeparator = Regex(
+        """,|;|&|/| feat\.? | ft\.? | featuring | and """,
+        RegexOption.IGNORE_CASE
+    )
 
     private fun artistParts(value: String): List<String> = value
         .split(artistSeparator)
@@ -753,7 +765,7 @@ object LyricsFetcher {
                 0.0
             }
             // A different song with a similar name is worse than Apple's own lyrics.
-            if (query.durationSeconds > 0 && delta > SPICY_MAX_DELTA) continue
+            if (query.durationSeconds > 0 && delta > MAX_DURATION_DELTA_SECONDS) continue
             hits.add(id to delta)
             // A community upload often hangs on a different release of the same recording
             // (single, album, compilation), which the search lists as a variant.
@@ -881,10 +893,16 @@ object LyricsFetcher {
         for (index in 0 until results.length()) {
             val item = results.optJSONObject(index) ?: continue
             if (item.optString("syncedLyrics", "").isNullOrBlank()) continue
+            val duration = item.optDouble("duration", 0.0)
             val delta = if (query.durationSeconds > 0) {
-                kotlin.math.abs(item.optDouble("duration", 0.0) - query.durationSeconds)
+                kotlin.math.abs(duration - query.durationSeconds)
             } else {
                 0.0
+            }
+            if (query.durationSeconds > 0 && duration > 0.0 &&
+                delta > MAX_DURATION_DELTA_SECONDS
+            ) {
+                continue
             }
             if (delta < bestDelta) {
                 bestDelta = delta
@@ -916,7 +934,9 @@ object LyricsFetcher {
             ?: lyricsPlusRequest(query, sources = LYRICS_PLUS_SOURCES)
 
     private fun lyricsPlusRequest(query: LyricsQuery, sources: String?): FetchedLyrics? {
-        for (withDuration in listOf(true, false)) {
+        // Without a known duration the two requests would be the same URL; don't ask twice.
+        val durationModes = if (query.durationSeconds > 0) listOf(true, false) else listOf(false)
+        for (withDuration in durationModes) {
             for (host in lyricsPlusHosts()) {
                 val body = requestLyricsPlus(host, query, withDuration, sources) ?: continue
                 if (body.has("error")) continue
@@ -955,15 +975,21 @@ object LyricsFetcher {
             if (sources != null) append("&source=").append(sources)
         }
         val url = "$host/v1/ttml/get?$params"
-        // A busy server answers 503 quickly; one short pause usually clears that.
-        return getJson(url, LYRICS_PLUS_TIMEOUT_MS) ?: run {
-            try {
-                Thread.sleep(700)
-            } catch (_: InterruptedException) {
-            }
-            getJson(url, LYRICS_PLUS_TIMEOUT_MS)
+        val first = fetchText(url, UA, emptyMap(), LYRICS_PLUS_TIMEOUT_MS)
+        first.body?.let { return parseJson(it) }
+        // Only a busy or temporarily failing server is worth one short pause and a retry;
+        // a 404 or another permanent refusal will not change.
+        if (!isRetryableLyricsPlusStatus(first.status)) return null
+        try {
+            Thread.sleep(700)
+        } catch (_: InterruptedException) {
         }
+        val second = fetchText(url, UA, emptyMap(), LYRICS_PLUS_TIMEOUT_MS)
+        return second.body?.let { parseJson(it) }
     }
+
+    private fun isRetryableLyricsPlusStatus(status: Int?): Boolean =
+        status == null || status == 408 || status == 425 || status == 429 || status in 500..599
 
     /**
      * The source that answered, as the server names it. The winner is often `apple`, which only
@@ -1016,11 +1042,13 @@ object LyricsFetcher {
         timeoutMs: Int = DEFAULT_TIMEOUT_MS
     ): JSONObject? {
         val text = getText(url, userAgent, headers, timeoutMs) ?: return null
-        return try {
-            JSONObject(text)
-        } catch (_: Throwable) {
-            null
-        }
+        return parseJson(text)
+    }
+
+    private fun parseJson(text: String): JSONObject? = try {
+        JSONObject(text)
+    } catch (_: Throwable) {
+        null
     }
 
     /** Raw bytes of a URL, for a provider that answers with a compressed or binary file. */
@@ -1049,12 +1077,21 @@ object LyricsFetcher {
         }
     }
 
+    private data class HttpText(val body: String?, val status: Int?)
+
     internal fun getText(
         url: String,
         userAgent: String = UA,
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = DEFAULT_TIMEOUT_MS
-    ): String? {
+    ): String? = fetchText(url, userAgent, headers, timeoutMs).body
+
+    private fun fetchText(
+        url: String,
+        userAgent: String,
+        headers: Map<String, String>,
+        timeoutMs: Int
+    ): HttpText {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -1065,10 +1102,15 @@ object LyricsFetcher {
                 setRequestProperty("Accept", "application/json")
                 headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                HttpText(null, status)
+            } else {
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                HttpText(body, status)
+            }
         } catch (_: Throwable) {
-            null
+            HttpText(null, null)
         } finally {
             try {
                 connection?.disconnect()

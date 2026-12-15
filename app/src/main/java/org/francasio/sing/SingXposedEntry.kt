@@ -3,10 +3,6 @@ package org.francasio.sing
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.Rect
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -27,36 +23,16 @@ import org.francasio.sing.hooks.LyricsHooks
 import org.francasio.sing.hooks.LyricsSourceHub
 import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
+import org.francasio.sing.hooks.VocalControlState
 import org.francasio.sing.update.UpdatePopupInjector
 import org.francasio.sing.util.ReflectionUtils
+import org.francasio.sing.util.SizedDrawable
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.util.zip.ZipFile
-
-private class ExactSizeDrawable(
-    private val delegate: Drawable,
-    private val intrinsicW: Int,
-    private val intrinsicH: Int
-) : Drawable() {
-    override fun getIntrinsicWidth(): Int = intrinsicW
-    override fun getIntrinsicHeight(): Int = intrinsicH
-    override fun draw(canvas: Canvas) {
-        delegate.bounds = bounds
-        delegate.draw(canvas)
-    }
-    override fun setAlpha(alpha: Int) { delegate.alpha = alpha }
-    override fun setColorFilter(colorFilter: ColorFilter?) { delegate.colorFilter = colorFilter }
-    @Deprecated("Deprecated in Java", ReplaceWith("PixelFormat.UNKNOWN", "android.graphics.PixelFormat"))
-    @Suppress("DEPRECATION")
-    override fun getOpacity(): Int = delegate.opacity
-    override fun onBoundsChange(bounds: Rect) {
-        super.onBoundsChange(bounds)
-        delegate.bounds = bounds
-    }
-}
 
 /**
  * Modern LibXposed API 102 module entry point for Apple Music Sing.
@@ -81,7 +57,6 @@ class SingXposedEntry : XposedModule() {
     private val updatePopupInjector by lazy {
         UpdatePopupInjector(
             mainHandler = mainHandler,
-            moduleApkPath = { resolvedModulePath },
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -107,7 +82,6 @@ class SingXposedEntry : XposedModule() {
 
     private val nowPlayingMenuHooks by lazy {
         NowPlayingMenuHooks(
-            resolveModuleApkPath = { resolvedModulePath },
             nowPlayingUi = { lyricsHooks.currentLyricsFragment?.get() },
             currentLyricsSource = { lyricsSourceHub.currentSourceLabel() },
             openLyricsSourceCard = { activity -> lyricsSourceHub.openCard(activity) },
@@ -124,6 +98,7 @@ class SingXposedEntry : XposedModule() {
             moduleApkPath = { resolvedModulePath },
             registerHook = { executable, hooker -> hookMethod(executable, hooker = hooker) },
             respawnLyricsPage = { songInfo -> lyricsHooks.refreshLyricsPage(songInfo) },
+            onExternalLoadReplaced = { lyricsHooks.onExternalLyricsLoadReplaced() },
             logInfo = ::logInfo,
             logError = ::logError
         )
@@ -402,18 +377,8 @@ class SingXposedEntry : XposedModule() {
             instance?.lyricsHooks?.onSettingsChanged()
         }
 
-        fun getVocalSliderFraction(vocalCtrl: View): Float {
-            try {
-                (ReflectionUtils.callMethod(vocalCtrl, "getSliderValue") as? Number)?.let { return it.toFloat() }
-            } catch (_: Throwable) {}
-            try {
-                return ReflectionUtils.getFloatField(vocalCtrl, "H")
-            } catch (_: Throwable) {}
-            try {
-                return ReflectionUtils.getFloatField(vocalCtrl, "sliderFraction")
-            } catch (_: Throwable) {}
-            return audioProcessor?.vocalLevel ?: 0f
-        }
+        fun getVocalSliderFraction(vocalCtrl: View): Float =
+            VocalControlState.readSliderFraction(vocalCtrl, audioProcessor?.vocalLevel ?: 0f)
 
         fun setVocalSliderFractionField(vocalCtrl: View, value: Float) {
             val safeValue = if (value.isNaN() || value.isInfinite()) 0.0f else value.coerceIn(0.0f, 1.0f)
@@ -504,15 +469,7 @@ class SingXposedEntry : XposedModule() {
                 }
                 if (vScroll == 0f) return
 
-                val isSingOn = (audioProcessor?.isEnabled == true) || try {
-                    val binding = ReflectionUtils.getObjectField(vocalCtrl, "e")
-                    val c0 = ReflectionUtils.getObjectField(binding, "c0") as? View
-                    c0?.isActivated == true
-                } catch (_: Throwable) {
-                    false
-                } || try {
-                    ReflectionUtils.getBooleanField(vocalCtrl, "l")
-                } catch (_: Throwable) { false }
+                val isSingOn = VocalControlState.isSingOn(vocalCtrl, audioProcessor)
 
                 if (!isSingOn) {
                     // Sing is disabled: scroll event is consumed so lyrics don't scroll, but slider is not moved
@@ -573,7 +530,7 @@ class SingXposedEntry : XposedModule() {
                             .setDuration(300L)
                             .start()
                     }
-                    Log.i(TAG, "Restored Lossless badge (alpha -> 1f) after 4.5s delay")
+                    Log.i(TAG, "Restored Lossless badge (alpha -> 1f) after 3.5s delay")
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Error restoring Lossless badge: ${t.message}")
@@ -662,7 +619,7 @@ class SingXposedEntry : XposedModule() {
                             ?: (36 * context.resources.displayMetrics.density).toInt()
                         val targetH = defaultMicDrawable?.intrinsicHeight?.takeIf { it > 0 }
                             ?: (36 * context.resources.displayMetrics.density).toInt()
-                        cachedInstrumentalDrawable = ExactSizeDrawable(rawDrawable, targetW, targetH)
+                        cachedInstrumentalDrawable = SizedDrawable(rawDrawable, targetW, targetH)
                         Log.i(TAG, "Loaded ic_slider_instrumental from module drawable (${targetW}x${targetH})")
                         return cachedInstrumentalDrawable
                     }
@@ -674,18 +631,8 @@ class SingXposedEntry : XposedModule() {
             return cachedInstrumentalDrawable
         }
 
-        fun readSliderFraction(ctrl: View): Float {
-            try {
-                (ReflectionUtils.callMethod(ctrl, "getSliderValue") as? Number)?.let { return it.toFloat() }
-            } catch (_: Throwable) {}
-            try {
-                return ReflectionUtils.getFloatField(ctrl, "H")
-            } catch (_: Throwable) {}
-            try {
-                return ReflectionUtils.getFloatField(ctrl, "sliderFraction")
-            } catch (_: Throwable) {}
-            return audioProcessor?.vocalLevel ?: 1.0f
-        }
+        fun readSliderFraction(ctrl: View): Float =
+            VocalControlState.readSliderFraction(ctrl, audioProcessor?.vocalLevel ?: 1.0f)
 
         fun updateSliderIcon(vocalCtrl: View, sliderFraction: Float? = null) {
             if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -717,9 +664,7 @@ class SingXposedEntry : XposedModule() {
                             instance?.hookMethod(setMaskMethod) { chain ->
                                 val incoming = chain.getArg(0) as? Drawable
                                 val ctrl = currentVocalCtrl?.get()
-                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
-                                    ReflectionUtils.getBooleanField(ctrl, "l")
-                                } catch (_: Throwable) { false })
+                                val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
                                     readSliderFraction(ctrl)
                                 } catch (_: Throwable) { 0f } else 0f
@@ -774,9 +719,7 @@ class SingXposedEntry : XposedModule() {
                                 if (chain.thisObject !== currentVocalOff?.get()) return@hookMethod chain.proceed()
                                 val incoming = chain.getArg(0) as? Drawable
                                 val ctrl = currentVocalCtrl?.get()
-                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
-                                    ReflectionUtils.getBooleanField(ctrl, "l")
-                                } catch (_: Throwable) { false })
+                                val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
                                     readSliderFraction(ctrl)
                                 } catch (_: Throwable) { 0f } else 0f
@@ -796,9 +739,7 @@ class SingXposedEntry : XposedModule() {
                             instance?.hookMethod(setImgRes) { chain ->
                                 if (chain.thisObject !== currentVocalOff?.get()) return@hookMethod chain.proceed()
                                 val ctrl = currentVocalCtrl?.get()
-                                val isSingOnNow = (audioProcessor?.isEnabled == true) || (ctrl != null && try {
-                                    ReflectionUtils.getBooleanField(ctrl, "l")
-                                } catch (_: Throwable) { false })
+                                val isSingOnNow = VocalControlState.isSingOn(ctrl, audioProcessor)
                                 val frac = if (ctrl != null) try {
                                     readSliderFraction(ctrl)
                                 } catch (_: Throwable) { 0f } else 0f
@@ -1140,7 +1081,7 @@ class SingXposedEntry : XposedModule() {
      *    - Force D2(true) on songs with lyrics so PlayerLyricsViewFragment reveals VocalAttenuationControl
      *    - Force Y0.b0 = true so the player ViewModel considers vocal attenuation supported
      *    - Un-hide vocal_ctrl during onCreateView
-     *    - Hide Lossless badge when Sing mode is ON, restore exactly 3s after turning Sing OFF
+     *    - Hide Lossless badge when Sing mode is ON, restore 3.5s after turning Sing OFF
      *    - Dynamic microphone / ic_instrumental icon swapping on the slider
      *    - Long-press / mouse right-click on VocalAttenuationControl to launch Sing settings
      */

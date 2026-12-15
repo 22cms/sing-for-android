@@ -12,9 +12,34 @@ import android.view.ViewConfiguration
 import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
+
+/** Shared host-state probes for the VocalAttenuationControl slider. */
+internal object VocalControlState {
+    fun isSingOn(vocalCtrl: View?, processor: SingAudioProcessor?): Boolean =
+        processor?.isEnabled == true || (vocalCtrl != null && (try {
+            val binding = ReflectionUtils.getObjectField(vocalCtrl, "e")
+            (ReflectionUtils.getObjectField(binding, "c0") as? View)?.isActivated == true
+        } catch (_: Throwable) { false } || try {
+            ReflectionUtils.getBooleanField(vocalCtrl, "l")
+        } catch (_: Throwable) { false }))
+
+    fun readSliderFraction(vocalCtrl: View, fallback: Float): Float {
+        try {
+            (ReflectionUtils.callMethod(vocalCtrl, "getSliderValue") as? Number)?.let { return it.toFloat() }
+        } catch (_: Throwable) {}
+        try {
+            return ReflectionUtils.getFloatField(vocalCtrl, "H")
+        } catch (_: Throwable) {}
+        try {
+            return ReflectionUtils.getFloatField(vocalCtrl, "sliderFraction")
+        } catch (_: Throwable) {}
+        return fallback
+    }
+}
 
 /** Hooks user interaction behavior belonging specifically to VocalAttenuationControl. */
 class VocalControlHooks(
@@ -393,7 +418,7 @@ class VocalControlHooks(
             }
         }
 
-        if (isSingOn(vocalCtrl)) {
+        if (VocalControlState.isSingOn(vocalCtrl, audioProcessor())) {
             longPressRunnable?.let { mainHandler.removeCallbacks(it) }
             longPressRunnable = null
             isLongPressed = false
@@ -505,8 +530,7 @@ class VocalControlHooks(
                     showToast(
                         vocalCtrl.context,
                         "msg_download_first_toast",
-                        fallbackEn = "Please download a neural model first",
-                        fallbackIt = "Scarica prima un modello neurale"
+                        fallbackEn = "Please download a neural model first"
                     )
                     launchSettings(vocalCtrl.context, "no models downloaded", screen = "model_selection")
                     resetScale(vocalCtrl)
@@ -517,8 +541,7 @@ class VocalControlHooks(
                     showToast(
                         vocalCtrl.context,
                         "msg_model_loading_toast",
-                        fallbackEn = "Neural model is loading…",
-                        fallbackIt = "Caricamento del modello neurale in corso…"
+                        fallbackEn = "Neural model is loading…"
                     )
                     resetScale(vocalCtrl)
                     return true
@@ -536,14 +559,6 @@ class VocalControlHooks(
         return proceed() == true
     }
 
-    private fun isSingOn(vocalCtrl: View): Boolean =
-        audioProcessor()?.isEnabled == true || try {
-            val binding = ReflectionUtils.getObjectField(vocalCtrl, "e")
-            (ReflectionUtils.getObjectField(binding, "c0") as? View)?.isActivated == true
-        } catch (_: Throwable) { false } || try {
-            ReflectionUtils.getBooleanField(vocalCtrl, "l")
-        } catch (_: Throwable) { false }
-
     private fun isRightClick(event: MotionEvent): Boolean =
         (event.buttonState and MotionEvent.BUTTON_SECONDARY) != 0 ||
             (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
@@ -560,19 +575,18 @@ class VocalControlHooks(
 
     private var lastToastTime = 0L
 
-    private fun showToast(context: Context, resIdName: String, fallbackEn: String, fallbackIt: String) {
+    private fun showToast(context: Context, resIdName: String, fallbackEn: String) {
         val now = SystemClock.uptimeMillis()
         if (now - lastToastTime < 2000L) return
         lastToastTime = now
         mainHandler.post {
             try {
-                val isItalian = java.util.Locale.getDefault().language == "it"
                 val text = try {
-                    val modCtx = context.createPackageContext("org.francasio.sing", Context.CONTEXT_IGNORE_SECURITY)
-                    val id = modCtx.resources.getIdentifier(resIdName, "string", "org.francasio.sing")
-                    if (id != 0) modCtx.getString(id) else if (isItalian) fallbackIt else fallbackEn
+                    val resources = ModuleResources.get(context)
+                    val id = resources?.getIdentifier(resIdName, "string", "org.francasio.sing") ?: 0
+                    if (resources != null && id != 0) resources.getString(id) else fallbackEn
                 } catch (_: Throwable) {
-                    if (isItalian) fallbackIt else fallbackEn
+                    fallbackEn
                 }
                 android.widget.Toast.makeText(context.applicationContext ?: context, text, android.widget.Toast.LENGTH_SHORT).show()
             } catch (t: Throwable) {

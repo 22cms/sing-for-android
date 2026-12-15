@@ -21,7 +21,13 @@ using OrtGetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
 std::mutex g_regMutex;
 std::map<std::string, std::string> g_registeredLibs;
 
+std::mutex g_ortApiMutex;
+const OrtApi* g_ortApi = nullptr;
+void* g_ortLibHandle = nullptr;  // retained for process lifetime
+
 const OrtApi* resolveOrtApi() {
+    std::lock_guard<std::mutex> lock(g_ortApiMutex);
+    if (g_ortApi) return g_ortApi;
     void* handle = dlopen("libonnxruntime.so", RTLD_NOLOAD | RTLD_LAZY);
     if (!handle) {
         handle = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_GLOBAL);
@@ -38,12 +44,19 @@ const OrtApi* resolveOrtApi() {
     }
     const OrtApiBase* base = getApiBase();
     if (!base) {
+        PERR("OrtGetApiBase returned null");
         dlclose(handle);
         return nullptr;
     }
     // Keep in sync with NativeLibDownloader.ORT_API_VERSION (ORT 1.31.0).
     const OrtApi* api = base->GetApi(31);
-    if (!api) dlclose(handle);
+    if (!api) {
+        PERR("OrtApiBase::GetApi(31) returned null");
+        dlclose(handle);
+        return nullptr;
+    }
+    g_ortLibHandle = handle;
+    g_ortApi = api;
     return api;
 }
 

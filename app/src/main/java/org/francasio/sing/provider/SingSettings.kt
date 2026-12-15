@@ -289,6 +289,10 @@ object SingSettings {
     private fun resolveTarget(prefs: SharedPreferences, fallbackCpu: Boolean): String =
         prefs.getString(KEY_HARDWARE_TARGET, null) ?: if (fallbackCpu) TARGET_CPU else TARGET_NPU
 
+    /** Keeps the legacy force_cpu boolean in sync whenever hardware_target is persisted. */
+    private fun SharedPreferences.Editor.putHardwareTarget(target: String): SharedPreferences.Editor =
+        putString(KEY_HARDWARE_TARGET, target).putBoolean(KEY_FORCE_CPU, target == TARGET_CPU)
+
     // Called by MainActivity (module app) & SingSettingsProvider
     fun loadLocal(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
@@ -458,11 +462,11 @@ object SingSettings {
 
     fun saveLocal(context: Context, key: String, value: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_MODULE, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(key, value).apply()
         if (key == KEY_FORCE_CPU) {
-            forceCpu = value
-            prefs.edit().putString(KEY_HARDWARE_TARGET, hardwareTarget).apply()
+            hardwareTarget = if (value) TARGET_CPU else TARGET_NPU
+            prefs.edit().putHardwareTarget(hardwareTarget).apply()
         } else {
+            prefs.edit().putBoolean(key, value).apply()
             (specsByKey[key] as? BoolSpec)?.value = value
         }
         onLocalSettingsChanged?.invoke()
@@ -489,7 +493,7 @@ object SingSettings {
                 }
             }
             KEY_HARDWARE_TARGET -> {
-                prefs.edit().putBoolean(KEY_FORCE_CPU, value == TARGET_CPU).apply()
+                prefs.edit().putHardwareTarget(value).apply()
             }
         }
         onLocalSettingsChanged?.invoke()
@@ -615,13 +619,29 @@ object SingSettings {
         onChangeCallback?.invoke()
     }
 
-    fun updateHasDownloadedModels(context: Context): Boolean {
+    @Volatile
+    private var downloadedModelsCheckedAt = 0L
+
+    /** Called after a model is downloaded or deleted so the next provider read rescans. */
+    fun invalidateDownloadedModelsCache() {
+        downloadedModelsCheckedAt = 0L
+    }
+
+    fun updateHasDownloadedModels(context: Context, force: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        if (context.packageName == MODULE_PACKAGE && !force &&
+            downloadedModelsCheckedAt > 0L &&
+            now - downloadedModelsCheckedAt < 2_000L
+        ) {
+            return hasDownloadedModels
+        }
         val has = if (context.packageName == MODULE_PACKAGE) {
             org.francasio.sing.util.ModelDownloader.hasAnyModelDownloaded(context)
         } else {
             hasDownloadedModels
         }
         hasDownloadedModels = has
+        if (context.packageName == MODULE_PACKAGE) downloadedModelsCheckedAt = now
         try {
             context.getSharedPreferences(prefsNameFor(context), Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_HAS_DOWNLOADED_MODELS, has).apply()

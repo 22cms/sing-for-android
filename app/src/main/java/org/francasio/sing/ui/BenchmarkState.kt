@@ -3,7 +3,8 @@ package org.francasio.sing.ui
 /** UI state of the inference benchmark. */
 data class BenchmarkUiState(
     val isRunning: Boolean = false,
-    val result: BenchmarkResult? = null
+    val result: BenchmarkResult? = null,
+    val error: String? = null
 )
 
 data class BenchmarkResult(

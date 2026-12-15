@@ -114,7 +114,7 @@ object DeviceHelper {
         "SM8550", "QCS8550", "SC8380XP", "SA8255", "QCS9100",
         "SM8650", "SA8620P", "QCS8300",
         "SM8750", "SXR2330P",
-        "SM8850"
+        "SM8850", "SM8975"
     )
 
     private val FP16_UNSUPPORTED_SOC_PREFIXES = listOf(

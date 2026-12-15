@@ -406,11 +406,29 @@ object ReflectionUtils {
         return best
     }
 
+    private data class MethodKey(
+        val clazz: Class<*>,
+        val name: String,
+        val argTypes: List<Class<*>?>
+    )
+
+    private val methodCache = java.util.concurrent.ConcurrentHashMap<MethodKey, Any>()
+    private val noMethod = Any()
+
     fun callMethod(obj: Any?, methodName: String, vararg args: Any?): Any? {
         if (obj == null) throw NullPointerException("callMethod called on null object for method $methodName")
         val clazz = obj.javaClass
-        val method = findBestMethod(clazz, methodName, args)
-            ?: throw NoSuchMethodException("Method $methodName with ${args.size} parameters not found on ${clazz.name}")
+        val key = MethodKey(clazz, methodName, args.map { it?.javaClass })
+        val cached = methodCache[key]
+        val method = when {
+            cached === noMethod -> null
+            cached is Method -> cached
+            else -> {
+                val resolved = findBestMethod(clazz, methodName, args)
+                methodCache[key] = resolved ?: noMethod
+                resolved
+            }
+        } ?: throw NoSuchMethodException("Method $methodName with ${args.size} parameters not found on ${clazz.name}")
         method.isAccessible = true
         return method.invoke(obj, *args)
     }

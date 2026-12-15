@@ -137,6 +137,7 @@
     <string name="tip_version_mismatch">Forcez la fermeture ou re-patche l\'app Apple Music pour mettre à jour le moteur intégré.</string>
     <string name="benchmark_rtf_format">%1$.2fx temps réel</string>
     <string name="benchmark_failed">Échec du benchmark</string>
+    <string name="benchmark_error_detail">Échec du benchmark : %1$s</string>
     <string name="verdict_fast_enough">Votre appareil est assez rapide pour la séparation des pistes en temps réel. Préparez-vous à chanter !</string>
     <string name="verdict_too_slow">L\'inférence est plus lente que la lecture audio en temps réel. Des coupures audio peuvent survenir.</string>
     <string name="status_not_loaded">Module non chargé</string>

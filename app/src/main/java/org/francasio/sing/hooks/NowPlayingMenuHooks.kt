@@ -4,13 +4,8 @@ import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.res.AssetManager
-import android.content.res.Resources
-import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.drawable.Drawable
 import android.text.TextUtils
-import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -18,7 +13,9 @@ import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
+import org.francasio.sing.util.SizedDrawable
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -40,7 +37,6 @@ import java.lang.reflect.Modifier
  * list like any other menu entry.
  */
 class NowPlayingMenuHooks(
-    private val resolveModuleApkPath: () -> String?,
     /** The player lyrics fragment captured by LyricsHooks; its presence means now playing. */
     private val nowPlayingUi: () -> Any?,
     /** Name of the lyrics source in use, for the "Lyrics from: ..." row. */
@@ -65,8 +61,6 @@ class NowPlayingMenuHooks(
             "PlayerSongViewFragment"
         )
     }
-
-    private var cachedModuleResources: Resources? = null
 
     private var hookMethodRef: ((Executable, (XposedInterface.Chain) -> Any?) -> Unit)? = null
     private val hookedDataSourceClasses = HashSet<String>()
@@ -291,7 +285,7 @@ class NowPlayingMenuHooks(
         // Sing Settings sits on top of the extra rows.
         val settingsTitle = moduleString(context, "title_sing_settings") ?: FALLBACK_TITLE
         val settingsIcon = moduleDrawable(context, "ic_sing", hostColor(context, "label_color"))
-            ?.let { FixedSizeDrawable(it, dp(context, ICON_SIZE_DP)) }
+            ?.let { SizedDrawable(it, dp(context, ICON_SIZE_DP), dp(context, ICON_SIZE_DP)) }
         buildRowModel(loader, settingsTitle, settingsIcon)?.let { model ->
             rows.add(InjectedRow(settingsTitle, model) {
                 dismissSheet(fragment)
@@ -313,7 +307,7 @@ class NowPlayingMenuHooks(
             // Same icon as SingIcons.lyricsPlusBadge (R.drawable.ic_lyrics_plus_badge).
             val lyricsIcon =
                 moduleDrawable(context, "ic_lyrics_plus_badge", hostColor(context, "label_color"))
-                ?.let { FixedSizeDrawable(it, dp(context, ICON_SIZE_DP)) }
+                ?.let { SizedDrawable(it, dp(context, ICON_SIZE_DP), dp(context, ICON_SIZE_DP)) }
             buildRowModel(loader, lyricsTitle, lyricsIcon)?.let { model ->
                 rows.add(InjectedRow(lyricsTitle, model) { openLyricsSourceSheet(fragment) })
             }
@@ -653,23 +647,7 @@ class NowPlayingMenuHooks(
         }
     }
 
-    private fun moduleResources(context: Context): Resources? {
-        cachedModuleResources?.let { return it }
-        val path = resolveModuleApkPath()
-        if (path.isNullOrEmpty()) return null
-        return try {
-            val assets = AssetManager::class.java.getDeclaredConstructor().newInstance() as AssetManager
-            val addAssetPath = assets.javaClass.getMethod("addAssetPath", String::class.java)
-            val cookie = addAssetPath.invoke(assets, path) as? Int ?: 0
-            if (cookie == 0) throw IllegalStateException("addAssetPath failed for $path")
-            Resources(assets, context.resources.displayMetrics, context.resources.configuration).also {
-                cachedModuleResources = it
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load module resources for menu row", t)
-            null
-        }
-    }
+    private fun moduleResources(context: Context) = ModuleResources.get(context)
 
     private fun launchSingSettings(context: Context) {
         try {
@@ -685,33 +663,4 @@ class NowPlayingMenuHooks(
             logError("Failed to launch Sing settings from menu: ${t.message}", t)
         }
     }
-}
-
-/**
- * Forces the icon to the host row icon size. The sheet sizes its icon view from the drawable's
- * intrinsic size, so a 36dp module icon would make the row taller and push the title right.
- */
-private class FixedSizeDrawable(
-    private val base: Drawable,
-    private val sizePx: Int
-) : Drawable() {
-    override fun draw(canvas: Canvas) {
-        base.setBounds(bounds)
-        base.draw(canvas)
-    }
-
-    override fun setAlpha(alpha: Int) {
-        base.alpha = alpha
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        base.colorFilter = colorFilter
-    }
-
-    @Deprecated("Deprecated in Drawable")
-    override fun getOpacity(): Int = base.opacity
-
-    override fun getIntrinsicWidth(): Int = sizePx
-
-    override fun getIntrinsicHeight(): Int = sizePx
 }

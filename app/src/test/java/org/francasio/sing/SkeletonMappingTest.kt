@@ -17,6 +17,9 @@ class SkeletonMappingTest {
         assertEquals("V73", NativeLibDownloader.mapSocToSkeleton("SM8735"))
         assertEquals("V79", NativeLibDownloader.mapSocToSkeleton("SM8750"))
         assertEquals("V81", NativeLibDownloader.mapSocToSkeleton("SM8850"))
+        assertEquals("V85", NativeLibDownloader.mapSocToSkeleton("SM8975"))
+        assertEquals("V73", NativeLibDownloader.mapSocToSkeleton("SM6650"))
+        assertEquals("V73", NativeLibDownloader.mapSocToSkeleton("QCM6690"))
     }
 
     @Test

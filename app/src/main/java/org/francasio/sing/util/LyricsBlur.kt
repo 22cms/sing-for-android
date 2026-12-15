@@ -18,7 +18,7 @@ object BlurRenderer {
     private val currentBlurRadii = java.util.WeakHashMap<View, Float>()
     private val targetBlurRadii = java.util.WeakHashMap<View, Float>()
     private val blurAnimators = java.util.WeakHashMap<View, android.animation.ValueAnimator>()
-    private val blurEffects = mutableMapOf<Int, RenderEffect>()
+    private val blurEffects = android.util.LruCache<Int, RenderEffect>(64)
 
     private fun renderBlur(view: View, radius: Float) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
@@ -32,9 +32,10 @@ object BlurRenderer {
             if (current != null && current > 0f) view.setRenderEffect(null)
         } else {
             currentBlurRadii[view] = effectiveRadius
-            view.setRenderEffect(blurEffects.getOrPut(step) {
-                RenderEffect.createBlurEffect(effectiveRadius, effectiveRadius, Shader.TileMode.CLAMP)
-            })
+            val effect = blurEffects[step] ?: RenderEffect.createBlurEffect(
+                effectiveRadius, effectiveRadius, Shader.TileMode.CLAMP
+            ).also { blurEffects.put(step, it) }
+            view.setRenderEffect(effect)
         }
     }
 
@@ -70,7 +71,8 @@ object BlurRenderer {
     fun zeroBlur(view: View) {
         blurAnimators.remove(view)?.cancel()
         targetBlurRadii[view] = 0f
-        currentBlurRadii[view] = 0f
+        val hadCurrent = currentBlurRadii.remove(view) != null
+        if (hadCurrent) currentBlurRadii[view] = 0f
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) view.setRenderEffect(null)
     }
 

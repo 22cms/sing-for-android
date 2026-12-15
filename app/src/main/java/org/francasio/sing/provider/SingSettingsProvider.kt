@@ -12,6 +12,9 @@ import java.io.FileNotFoundException
 
 class SingSettingsProvider : ContentProvider() {
 
+    @Volatile
+    private var localLoaded = false
+
     private fun enforceTrustedCaller() {
         val ctx = context ?: throw SecurityException("Provider unavailable")
         val uid = Binder.getCallingUid()
@@ -23,6 +26,7 @@ class SingSettingsProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         context?.let { ctx ->
             SingSettings.loadLocal(ctx)
+            localLoaded = true
         }
         return true
     }
@@ -32,7 +36,12 @@ class SingSettingsProvider : ContentProvider() {
         val ctx = context ?: return null
         return when (method) {
             SingSettings.METHOD_GET_SETTINGS -> {
-                SingSettings.loadLocal(ctx)
+                // The provider runs in the module process alongside MainActivity, whose writes
+                // update the in-memory specs and preferences directly. Only load once on startup.
+                if (!localLoaded) {
+                    SingSettings.loadLocal(ctx)
+                    localLoaded = true
+                }
                 val hasModels = SingSettings.updateHasDownloadedModels(ctx)
                 Bundle().apply {
                     SingSettings.writeToBundle(this, hasModels)

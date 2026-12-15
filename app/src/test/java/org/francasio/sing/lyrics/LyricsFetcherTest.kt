@@ -1,7 +1,11 @@
 package org.francasio.sing.lyrics
 
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,4 +79,48 @@ class LyricsFetcherTest {
         assertTrue(LyricsFetcher.sameArtist(listOf("Porch Light"), "porch light"))
         assertFalse(LyricsFetcher.sameArtist(listOf("Nature Birds"), "Porch Light"))
     }
+
+    @Test
+    fun artistSeparatorsIgnoreCase() {
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A AND Artist B"), "Artist B"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A FEAT. Artist B"), "Artist B"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A FT. Artist B"), "Artist B"))
+        assertTrue(LyricsFetcher.sameArtist(listOf("Artist A FEATURING Artist B"), "Artist B"))
+    }
+
+    @Test
+    fun titleSuffixStrippingKeepsParenthesizedTitlesAndStripsVersions() {
+        assertTrue(LyricsFetcher.sameTitle("(Ghost)", "(Ghost)"))
+        assertTrue(LyricsFetcher.sameTitle("(Ghost)", "Ghost"))
+        assertFalse(LyricsFetcher.sameTitle("(Ghost)", "Other"))
+        assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush (Album Version) [Remastered]", "Crushcrushcrush"))
+        assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush - Live", "Crushcrushcrush"))
+    }
+
+    @Test
+    fun lrcRedRejectsHitsBeyondDurationDelta() {
+        val query = LyricsQuery("key", "Song", "Artist", null, 200_000L, null)
+        val far = lrcRedHit("Song", 230.0, "FAR")
+        val close = lrcRedHit("Song", 202.0, "CLOSE")
+        val edge = lrcRedHit("Song", 205.0, "EDGE")
+
+        assertEquals("CLOSE", LyricsFetcher.pickLrcRedIsrc(lrcRedBody(far, close), query))
+        assertEquals("EDGE", LyricsFetcher.pickLrcRedIsrc(lrcRedBody(far, edge), query))
+        assertNull(LyricsFetcher.pickLrcRedIsrc(lrcRedBody(far), query))
+        // Without a known duration, the old closest-match behavior is unchanged.
+        assertEquals("FAR", LyricsFetcher.pickLrcRedIsrc(lrcRedBody(far), query.copy(durationMs = 0L)))
+    }
+
+    private fun lrcRedBody(vararg hits: JSONObject): JSONObject {
+        val array = JSONArray()
+        hits.forEach { array.put(it) }
+        return JSONObject().put("hits", array)
+    }
+
+    private fun lrcRedHit(title: String, duration: Double, isrc: String): JSONObject =
+        JSONObject()
+            .put("title", title)
+            .put("artist", "Artist")
+            .put("duration", duration)
+            .put("isrc", isrc)
 }

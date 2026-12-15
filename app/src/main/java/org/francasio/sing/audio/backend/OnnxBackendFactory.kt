@@ -460,6 +460,8 @@ object OnnxBackendFactory {
                 Log.w(TAG, "ONNX NNAPI unavailable for ${modelInfo.id} (${e.javaClass.simpleName}: ${e.message}) - falling back to CPU")
             }
             if (target == org.francasio.sing.provider.SingSettings.TARGET_GPU) {
+                // The GPU target intentionally falls back WebGPU -> NNAPI -> CPU.
+                // QNN is the NPU path and is not tried for an explicit GPU request.
                 return createCpuSession(env, modelPath, threads, modelInfo)
             }
         }

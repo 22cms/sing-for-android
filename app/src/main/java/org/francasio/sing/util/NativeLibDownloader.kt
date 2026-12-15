@@ -213,10 +213,12 @@ object NativeLibDownloader {
                     s.startsWith("SM7450") || s.startsWith("SM7425") || s.startsWith("SXR2230P") ||
                     s.startsWith("SXR2250P") -> "V69"
 
-            // V73: Snapdragon 8 Gen 2, 8s Gen 3, 8s Gen 4, 7+ Gen 3, 7 Gen 3, 7s Gen 2/3, 6 Gen 1, X Elite (PC)
+            // V73: Snapdragon 8 Gen 2, 8s Gen 3, 8s Gen 4, 7+ Gen 3, 7 Gen 3, 7s Gen 2/3,
+            // 6 Gen 1, X Elite (PC), and cut-down V73 variants (SM6650 / QCM6690)
             s.startsWith("SM8550") || s.startsWith("SM8635") || s.startsWith("SM8735") ||
                     s.startsWith("SM7675") || s.startsWith("SM7635") || s.startsWith("SM7550") ||
-                    s.startsWith("SM7435") || s.startsWith("SM6450") || s.startsWith("SC8380XP") ||
+                    s.startsWith("SM7435") || s.startsWith("SM6450") || s.startsWith("SM6650") ||
+                    s.startsWith("QCM6690") || s.startsWith("SC8380XP") ||
                     s.startsWith("SAR2130P") || s.startsWith("SA8255") || s.startsWith("QCS9100") -> "V73"
 
             // V75: Snapdragon 8 Gen 3 flagship & IoT equivalents
@@ -229,6 +231,9 @@ object NativeLibDownloader {
             // V81: Snapdragon 8 Elite Gen 5, 8s Elite, Snapdragon X2 Elite, Wear W6
             s.startsWith("SM8850") || s.startsWith("SM8845") || s.startsWith("SC8480XP") ||
                     s.startsWith("SW6100") || s.startsWith("SA8797") || s.startsWith("SAR2230P") -> "V81"
+
+            // V85: Snapdragon 8 Elite Gen 6 / Extreme
+            s.startsWith("SM8975") -> "V85"
 
             else -> null
         }

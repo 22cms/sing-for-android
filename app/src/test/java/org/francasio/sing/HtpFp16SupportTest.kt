@@ -23,6 +23,10 @@ class HtpFp16SupportTest {
             HtpFp16Support.SUPPORTED,
             DeviceHelper.classifyHtpFp16Support(null, listOf("SM8750"), "V79", 1)
         )
+        assertEquals(
+            HtpFp16Support.SUPPORTED,
+            DeviceHelper.classifyHtpFp16Support(null, listOf("SM8975"), "V85", 1)
+        )
     }
 
     @Test
@@ -38,6 +42,10 @@ class HtpFp16SupportTest {
         assertEquals(
             HtpFp16Support.UNSUPPORTED,
             DeviceHelper.classifyHtpFp16Support(null, listOf("SM8350"), "V68", 0)
+        )
+        assertEquals(
+            HtpFp16Support.UNSUPPORTED,
+            DeviceHelper.classifyHtpFp16Support(null, listOf("SM6650"), "V73", 1)
         )
         assertEquals(
             HtpFp16Support.UNSUPPORTED,

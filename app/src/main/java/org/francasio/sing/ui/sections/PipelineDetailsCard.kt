@@ -163,6 +163,18 @@ fun PipelineDetailsCard(
                     )
                 }
 
+                benchmarkState.error?.let { error ->
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = DividerDark.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(id = R.string.benchmark_error_detail, error),
+                        color = DefaultYellowError,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 benchmarkState.result?.let { result ->
                     Spacer(modifier = Modifier.height(16.dp))
                     HorizontalDivider(color = DividerDark.copy(alpha = 0.5f))

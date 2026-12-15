@@ -162,6 +162,25 @@ class LyricsTranslationFallback(
     }
 
     /**
+     * Another hook short-circuited the host's load (third-party lyrics were pushed directly).
+     * Drop the previous track's pending fallback/gate so a late parse cannot act on stale state.
+     */
+    fun cancelPendingLoad(reason: String) {
+        val state = synchronized(stateLock) {
+            activeLoad.also { activeLoad = null }
+        }
+        releaseGate()
+        if (state == null) return
+        val viewModel = state.viewModel.get() ?: return
+        try {
+            localeField?.set(viewModel, state.originalLocale)
+        } catch (t: Throwable) {
+            logError("Failed to restore lyrics locale after external load", t)
+        }
+        logInfo("Cancelled pending English lyrics fallback ($reason)")
+    }
+
+    /**
      * PlayerLyricsViewModel publishes its lyrics result with
      * ExtensionsKt.x(MutableLiveData, value). Hooking it keeps the first, still
      * untranslated result away from the fragment until the English one arrives.

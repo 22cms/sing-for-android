@@ -15,6 +15,13 @@ object FlexboxCentering {
     )
 
     private val originalLayouts = WeakHashMap<View, OriginalLayout>()
+    private val pendingPivot = WeakHashMap<View, Boolean>()
+
+    private fun applyPivot(view: View) {
+        if (originalLayouts.containsKey(view) && view.width > 0) {
+            view.pivotX = view.width * 0.5f
+        }
+    }
 
     fun center(view: View) {
         if (!originalLayouts.containsKey(view)) {
@@ -30,14 +37,20 @@ object FlexboxCentering {
             ReflectionUtils.callMethod(view, "setJustifyContent", 2)
         } catch (_: Throwable) {}
 
-        val applyPivot = {
-            if (originalLayouts.containsKey(view) && view.width > 0) {
-                view.pivotX = view.width * 0.5f
+        applyPivot(view)
+        // Layout/pivot can settle after the bind call. Schedule at most one deferred
+        // correction per view instead of posting twice on every rebind.
+        if (!pendingPivot.containsKey(view)) {
+            pendingPivot[view] = true
+            view.post {
+                pendingPivot.remove(view)
+                applyPivot(view)
+            }
+            android.view.Choreographer.getInstance().postFrameCallback { _ ->
+                pendingPivot.remove(view)
+                applyPivot(view)
             }
         }
-        applyPivot()
-        view.post { applyPivot() }
-        android.view.Choreographer.getInstance().postFrameCallback { _ -> applyPivot() }
 
         val lp = view.layoutParams
         if (lp != null) {
@@ -53,6 +66,7 @@ object FlexboxCentering {
     }
 
     fun restore(view: View) {
+        pendingPivot.remove(view)
         val original = originalLayouts.remove(view) ?: return
         original.justifyContent?.let {
             try { ReflectionUtils.callMethod(view, "setJustifyContent", it) } catch (_: Throwable) {}
@@ -94,34 +108,46 @@ object FlexboxCentering {
 }
 
 class KaraokeCentering {
-    private data class Listeners(
+    private class RowState(
         val preDraw: ViewTreeObserver.OnPreDrawListener,
         val attach: View.OnAttachStateChangeListener,
         val originalPivotX: Float
-    )
+    ) {
+        var translationView: TextView? = null
+        var bgTranslationView: TextView? = null
+    }
 
-    private val centeredRows = WeakHashMap<View, Listeners>()
+    private val centeredRows = WeakHashMap<View, RowState>()
     private val originalGravities = WeakHashMap<TextView, Int>()
 
+    private fun centerText(text: TextView?) {
+        if (text == null) return
+        if (!originalGravities.containsKey(text)) {
+            originalGravities[text] = text.gravity
+        }
+        val gravity = (text.gravity and android.view.Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK.inv()) or
+            android.view.Gravity.CENTER_HORIZONTAL
+        if (text.gravity != gravity) text.gravity = gravity
+    }
+
+    private fun restoreText(text: TextView?) {
+        if (text == null) return
+        originalGravities.remove(text)?.let { text.gravity = it }
+    }
+
     fun centerKaraokeRow(row: ViewGroup, translationId: Int, bgTranslationId: Int) {
-        if (centeredRows[row] == null) {
+        var state = centeredRows[row]
+        if (state == null) {
             val rowRef = WeakReference(row)
             val listener = ViewTreeObserver.OnPreDrawListener {
                 val view = rowRef.get() ?: return@OnPreDrawListener true
-                val center = view.width * 0.5f
-                if (view.width > 0) view.pivotX = center
-                view.post {
-                    if (centeredRows.containsKey(view) && view.width > 0) {
-                        view.pivotX = view.width * 0.5f
-                    }
+                val rowState = centeredRows[view] ?: return@OnPreDrawListener true
+                if (view.width > 0) {
+                    val center = view.width * 0.5f
+                    if (view.pivotX != center) view.pivotX = center
                 }
-                android.view.Choreographer.getInstance().postFrameCallback { _ ->
-                    val v = rowRef.get()
-                    if (v != null && centeredRows.containsKey(v) && v.width > 0) {
-                        v.pivotX = v.width * 0.5f
-                    }
-                }
-                centerKaraokeTranslations(view, translationId, bgTranslationId)
+                centerText(rowState.translationView)
+                centerText(rowState.bgTranslationView)
                 true
             }
             val attach = object : View.OnAttachStateChangeListener {
@@ -132,40 +158,37 @@ class KaraokeCentering {
                     view.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
                 }
             }
-            centeredRows[row] = Listeners(listener, attach, row.pivotX)
+            state = RowState(listener, attach, row.pivotX)
+            centeredRows[row] = state
             row.addOnAttachStateChangeListener(attach)
             if (row.isAttachedToWindow) row.viewTreeObserver.addOnPreDrawListener(listener)
         }
-        row.pivotX = row.width * 0.5f
-        centerKaraokeTranslations(row, translationId, bgTranslationId)
+        state.translationView = if (translationId != 0) row.findViewById<TextView>(translationId) else null
+        state.bgTranslationView = if (bgTranslationId != 0) row.findViewById<TextView>(bgTranslationId) else null
+        if (row.width > 0) row.pivotX = row.width * 0.5f
+        centerText(state.translationView)
+        centerText(state.bgTranslationView)
     }
 
     fun stopCenteringKaraokeRow(row: View, translationId: Int, bgTranslationId: Int) {
-        val listeners = centeredRows.remove(row)
-        if (listeners != null) {
-            row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listeners.preDraw)
-            row.removeOnAttachStateChangeListener(listeners.attach)
-            row.pivotX = listeners.originalPivotX
+        val state = centeredRows.remove(row)
+        if (state != null) {
+            row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(state.preDraw)
+            row.removeOnAttachStateChangeListener(state.attach)
+            row.pivotX = state.originalPivotX
+            restoreText(state.translationView)
+            restoreText(state.bgTranslationView)
         }
         if (row is ViewGroup) {
             for (id in intArrayOf(translationId, bgTranslationId)) {
                 if (id == 0) continue
-                val text = row.findViewById<TextView>(id) ?: continue
-                originalGravities.remove(text)?.let { text.gravity = it }
+                restoreText(row.findViewById<TextView>(id))
             }
         }
     }
 
     fun centerKaraokeTranslations(row: ViewGroup, translationId: Int, bgTranslationId: Int) {
-        for (id in intArrayOf(translationId, bgTranslationId)) {
-            if (id == 0) continue
-            val text = row.findViewById<TextView>(id) ?: continue
-            if (!originalGravities.containsKey(text)) {
-                originalGravities[text] = text.gravity
-            }
-            val gravity = (text.gravity and android.view.Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK.inv()) or
-                android.view.Gravity.CENTER_HORIZONTAL
-            if (text.gravity != gravity) text.gravity = gravity
-        }
+        centerText(if (translationId != 0) row.findViewById<TextView>(translationId) else null)
+        centerText(if (bgTranslationId != 0) row.findViewById<TextView>(bgTranslationId) else null)
     }
 }

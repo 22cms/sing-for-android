@@ -202,6 +202,7 @@ object ModelDownloader {
         val stillAvailable = getDownloadedModelFile(context, model.fileName) != null
         downloadStates[model.id] = if (stillAvailable) DownloadState.Completed else DownloadState.Idle
         Log.i(TAG, "Deleted model ${model.fileName}: deleted=$deletedAny, stillAvailable=$stillAvailable")
+        SingSettings.invalidateDownloadedModelsCache()
         SingSettings.broadcastSettings(context)
         return !stillAvailable
     }
@@ -396,6 +397,7 @@ object ModelDownloader {
                     mainHandler.post {
                         if (isCurrentJob()) {
                             downloadStates[model.id] = DownloadState.Completed
+                            SingSettings.invalidateDownloadedModelsCache()
                             SingSettings.broadcastSettings(appContext)
                             onComplete?.invoke()
                         }

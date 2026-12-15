@@ -116,6 +116,11 @@ class LyricsHooks(
         pitchController.refreshTranslateButton()
     }
 
+    /** Clears any pending English fallback state when another hook replaces a lyrics load. */
+    fun onExternalLyricsLoadReplaced() {
+        translationFallback.cancelPendingLoad("third-party lyrics pushed directly")
+    }
+
     /**
      * Rebuilds the lyrics page from [songInfo], a parsed SongInfo pointer.
      *

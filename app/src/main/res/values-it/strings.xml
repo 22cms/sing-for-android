@@ -94,6 +94,7 @@
     <string name="tip_version_mismatch">Chiudi forzatamente o riapplica la patch all\'app Apple Music per aggiornare il motore in-app.</string>
     <string name="benchmark_rtf_format">%1$.2fx tempo reale</string>
     <string name="benchmark_failed">Benchmark fallito</string>
+    <string name="benchmark_error_detail">Benchmark fallito: %1$s</string>
     <string name="downloading_onnx_runtime">Download ONNX Runtime in corso…</string>
     <string name="extracting_onnx_runtime">Estrazione ONNX Runtime in corso…</string>
     <string name="downloading_qnn_accelerator">Download acceleratore QNN in corso…</string>

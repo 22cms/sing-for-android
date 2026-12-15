@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 #include <memory>
-#include <functional>
 #include <atomic>
+#include <type_traits>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -41,7 +41,14 @@ static inline void cpu_relax() {
 #endif
 }
 
+static inline bool is_finite_float(float v) {
+  uint32_t bits;
+  memcpy(&bits, &v, sizeof(bits));
+  return (bits & 0x7f800000u) != 0x7f800000u;
+}
+
 struct Pool {
+  using JobFn = void (*)(void*, int, int);
   int nw = 0;
   std::vector<int> aff;
   std::vector<std::thread> th;
@@ -49,7 +56,8 @@ struct Pool {
   std::atomic<int> done{0};
   std::atomic<bool> stop{false};
   std::atomic<bool> failed{false};
-  const std::function<void(int,int)>* job = nullptr;
+  JobFn job = nullptr;
+  void* job_ctx = nullptr;
   std::mutex mx;
   std::condition_variable cv;
 
@@ -80,20 +88,30 @@ struct Pool {
     cv.notify_all();
     for (auto& t : th) t.join();
   }
-  void run(const std::function<void(int,int)>& f) {
-    if (nw == 0) { f(0, 1); return; }
+  template <typename Fn>
+  void run(Fn&& f) {
+    using F = typename std::remove_cv<typename std::remove_reference<Fn>::type>::type;
+    F* ctx = const_cast<F*>(&f);
+    run_impl(ctx, [](void* p, int tid, int tn) {
+      (*static_cast<F*>(p))(tid, tn);
+    });
+  }
+  void run_impl(void* ctx, JobFn fn) {
+    if (nw == 0) { fn(ctx, 0, 1); return; }
     failed.store(false, std::memory_order_relaxed);
-    job = &f;
+    job_ctx = ctx;
+    job = fn;
     done.store(0, std::memory_order_relaxed);
     { std::lock_guard<std::mutex> lk(mx); gen.fetch_add(1, std::memory_order_release); }
     cv.notify_all();
     try {
-      f(0, nw + 1);   // main thread takes split 0
+      fn(ctx, 0, nw + 1);   // main thread takes split 0
     } catch (...) {
       failed.store(true, std::memory_order_relaxed);
     }
     while (done.load(std::memory_order_acquire) != nw) cpu_relax();
     job = nullptr;
+    job_ctx = nullptr;
     if (failed.load(std::memory_order_relaxed)) {
       fprintf(stderr, "vinet: worker task failed\n");
     }
@@ -126,7 +144,7 @@ struct Pool {
       }
       last = g;
       try {
-        if (job) (*job)(tid + 1, nw + 1);   // main thread takes split 0
+        if (job) job(job_ctx, tid + 1, nw + 1);   // main thread takes split 0
       } catch (...) {
         failed.store(true, std::memory_order_relaxed);
       }
@@ -232,6 +250,10 @@ bool Vinet::load(const char* path) {
   memcpy(&nslots, p+12, 4); memcpy(&nops, p+16, 4);
   memcpy(&audio, p+20, 4); memcpy(&out, p+24, 4);
   if (magic != 0x54454e56) return fail("bad magic");  // 'VNET'
+  if (ver != 1) {
+    fprintf(stderr, "vinet: unsupported plan version %u (expected 1)\n", ver);
+    return false;
+  }
   if (nslots == 0 || nslots > 65536) return fail("unsupported slot count");
   size_t off = 28;
 
@@ -329,6 +351,8 @@ bool Vinet::load(const char* path) {
 
   for (uint32_t i = 0; i < nops; i++) {
     const Op& o = ops[i];
+    if (!is_finite_float(o.f0) || !is_finite_float(o.f1))
+      return op_fail(i, "non-finite float parameter");
     switch (o.type) {
       case 1: { // stem + stem state
         const uint64_t S = o.u0, stride = o.u1, B = o.d0, N = o.d3, K = 64;

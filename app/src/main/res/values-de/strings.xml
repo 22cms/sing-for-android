@@ -137,6 +137,7 @@
     <string name="tip_version_mismatch">Beende die Apple-Music-App gewaltsam oder patche sie erneut, um die integrierte Engine zu aktualisieren.</string>
     <string name="benchmark_rtf_format">%1$.2fx Echtzeit</string>
     <string name="benchmark_failed">Benchmark fehlgeschlagen</string>
+    <string name="benchmark_error_detail">Benchmark fehlgeschlagen: %1$s</string>
     <string name="verdict_fast_enough">Dein Gerät ist schnell genug für Echtzeit-Stieltrennung. Mach dich bereit zum Singen!</string>
     <string name="verdict_too_slow">Die Inferenz ist langsamer als die Echtzeit-Audiowiedergabe. Es kann zu Audiounterbrechungen kommen.</string>
     <string name="status_not_loaded">Modul nicht geladen</string>
