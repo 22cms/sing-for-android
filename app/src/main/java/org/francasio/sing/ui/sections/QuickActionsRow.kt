@@ -43,7 +43,7 @@ import org.francasio.sing.ui.theme.*
 @Composable
 fun QuickActionsRow(
     isBenchmarkEnabled: Boolean,
-    onOpenLyrics: () -> Unit,
+    onRandomTweak: () -> Unit,
     onRunBenchmark: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -122,12 +122,12 @@ fun QuickActionsRow(
             }
         )
 
-        // Lyrics settings action
+        // Random tweak action: opens a random settings page and highlights a row.
         customItem(
             buttonGroupContent = {
                 val interactionSource = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { onOpenLyrics() },
+                    onClick = { onRandomTweak() },
                     modifier = Modifier
                         .animateWidth(interactionSource)
                         .weight(1f)
@@ -144,14 +144,14 @@ fun QuickActionsRow(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            painter = SingIcons.lyricsBlur,
+                            painter = SingIcons.shuffle,
                             contentDescription = null,
                             tint = TextPrimary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = stringResource(id = R.string.title_lyrics),
+                            text = stringResource(id = R.string.action_random_tweak),
                             color = TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -163,9 +163,9 @@ fun QuickActionsRow(
             },
             menuContent = { menuState ->
                 DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.title_lyrics)) },
+                    text = { Text(stringResource(id = R.string.action_random_tweak)) },
                     onClick = {
-                        onOpenLyrics()
+                        onRandomTweak()
                         menuState.dismiss()
                     }
                 )
