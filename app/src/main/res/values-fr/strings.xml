@@ -182,6 +182,7 @@
     <string name="btn_qnn_try_all_skeletons">Essayer l\'accélération NPU</string>
     <string name="btn_qnn_standard_ort">Utiliser le CPU standard</string>
     <string name="btn_cancel">Annuler</string>
+    <string name="btn_save">Enregistrer</string>
 
     <!-- Debug Flags Screen -->
     <string name="title_flags">Drapeaux de débogage</string>
@@ -196,4 +197,49 @@
     <string name="flag_debug_model_fetching_desc">Dirige les requêtes de models.json, latest.json et des poids vers http://localhost:18200.</string>
     <string name="flag_pitch_single_row_title">Contrôles de hauteur sur une ligne</string>
     <string name="flag_pitch_single_row_desc">Étend les contrôles de changement de hauteur du lecteur sur une seule ligne horizontale au lieu d\'une grille 2×2.</string>
+
+    <!-- Lyrics source card -->
+    <string name="lyrics_source_row">Paroles de : %1$s</string>
+    <string name="lyrics_source_title">Source des paroles</string>
+    <string name="lyrics_source_refresh">Actualiser les paroles</string>
+    <string name="lyrics_source_desc_apple">Les paroles synchronisées d\'Apple. Déjà sur cet appareil.</string>
+    <string name="lyrics_source_desc_unison">Base de paroles communautaire. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_lrcred">Minutage par mot de lrc.red, un service de paroles gratuit. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_betterlyrics">Grande bibliothèque en cache avec un timing façon Apple.</string>
+    <string name="lyrics_source_desc_lyricsplus">Rassemble les paroles de QQ, Spotify, Deezer et Musixmatch.</string>
+    <string name="lyrics_source_desc_netease">Base de paroles chinoise avec minutage par mot. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_kuwo">Base de paroles chinoise avec minutage par mot issu de son LRCX. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_lrclib">Base de paroles ouverte avec timing par ligne. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_amll">Minutage par mot de la communauté, trouvé par l\'ID Apple.</string>
+    <string name="lyrics_source_desc_lrcmux">Rassemble le minutage par mot de Deezer et KuGou. Aucune clé nécessaire.</string>
+    <string name="lyrics_source_desc_spicy">Synchronisation mot à mot de la communauté. Demande ta propre clé API.</string>
+    <string name="lyrics_source_spicy_footer">Paroles de Spicy Lyrics</string>
+    <string name="lyrics_source_credit_uploaded_by">Téléversé par</string>
+    <string name="lyrics_source_credit_made_by">, créé par</string>
+    <string name="lyrics_source_desc_spicy_key_needed">Ajoute une clé API dans Réglages &gt; Améliorations des paroles.</string>
+    <string name="setting_third_party_lyrics_title">Activer les sources tierces</string>
+    <string name="desc_third_party_lyrics">Ajoute une ligne « Paroles de » au menu du lecteur. Choisis une source sur cette ligne.</string>
+    <string name="setting_spicy_key_title">Clé API Spicy Lyrics</string>
+    <string name="setting_spicy_key_field">Clé API</string>
+    <string name="desc_spicy_key_unset">Non définie. Disponible sur le tableau de bord développeur de Spicy Lyrics.</string>
+    <string name="desc_spicy_key_set">Enregistrée. Touche pour la modifier ou la vider.</string>
+    <string name="lyrics_source_unavailable">Paroles indisponibles</string>
+    <string name="lyrics_source_apple_fallback">Repli sur Apple</string>
+    <string name="settings_group_interface">Interface</string>
+    <string name="settings_group_lyrics_sources">Sources de paroles</string>
+    <string name="action_random_tweak">Réglage aléatoire</string>
+    <!-- Lyrics translation -->
+    <string name="lyrics_source_translate">Traduire les paroles</string>
+    <string name="lyrics_source_undo_translation">Annuler la traduction</string>
+    <string name="settings_group_translation">Traduction</string>
+    <string name="setting_lyrics_translation_title">Traduction en temps réel</string>
+    <string name="desc_lyrics_translation">Ajoute un bouton de traduction à la carte de la source des paroles. La traduction est enregistrée avec le titre.</string>
+    <string name="setting_gemini_translation_title">Traduction avec Gemini</string>
+    <string name="desc_gemini_translation">Gemini traduit tout le titre en une seule requête. Désactivé, Google Translate est utilisé et ne demande aucune clé.</string>
+    <string name="setting_gemini_key_title">Clé API Gemini</string>
+    <string name="setting_gemini_key_field">Clé API</string>
+    <string name="desc_gemini_key_unset">Non définie. Disponible dans Google AI Studio.</string>
+    <string name="desc_gemini_key_set">Enregistrée. Touche pour la modifier ou la vider.</string>
+    <string name="setting_gemini_model_title">Modèle Gemini</string>
+    <string name="desc_gemini_model">Modèle utilisé pour traduire le titre.</string>
 </resources>
