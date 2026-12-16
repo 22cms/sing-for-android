@@ -39,8 +39,20 @@ object TtmlBuilder {
          * Backing vocals sung with this line. Apple draws them inside the same `p`, smaller,
          * in a `span ttm:role="x-bg"`.
          */
-        val background: List<TimedLine> = emptyList()
+        val background: List<TimedLine> = emptyList(),
+        /**
+         * A backing vocal with no main line of its own. Apple has only one background line per
+         * paragraph and no way to show a standalone one, so it becomes a main line of the
+         * "other" agent, wrapped in brackets.
+         */
+        val standaloneBackground: Boolean = false
     )
+
+    /** The main singer. */
+    private const val MAIN_AGENT = "v1"
+
+    /** Standalone background lines, kept apart from the main singer. */
+    private const val OTHER_AGENT = "v1000"
 
     /** A last word shorter than this counts as broken timing, not as a short word. */
     private const val SHORT_WORD_MS = 100L
@@ -163,6 +175,7 @@ object TtmlBuilder {
         val wordTimed = kept.any { line ->
             line.words.isNotEmpty() || line.background.any { it.words.isNotEmpty() }
         }
+        val hasStandaloneBackground = kept.any { it.standaloneBackground }
 
         val builder = StringBuilder(4096)
         builder.append("<tt xmlns=\"http://www.w3.org/ns/ttml\"")
@@ -170,24 +183,32 @@ object TtmlBuilder {
             .append(" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"")
             .append(" itunes:timing=\"").append(if (wordTimed) "Word" else "Line").append('"')
             .append(" xml:lang=\"und\">")
-            .append("<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>")
+            .append("<head><metadata><ttm:agent type=\"person\" xml:id=\"")
+            .append(MAIN_AGENT).append("\"/>")
+        if (hasStandaloneBackground) {
+            builder.append("<ttm:agent type=\"other\" xml:id=\"")
+                .append(OTHER_AGENT).append("\"/>")
+        }
+        builder.append("</metadata></head>")
             .append("<body><div>")
 
         kept.forEachIndexed { index, line ->
             // A background vocal can end after its lead line, so the line holds both.
             val endMs = line.background.maxOfOrNull { it.endMs }
                 ?.let { maxOf(it, line.endMs) } ?: line.endMs
+            val agent = if (line.standaloneBackground) OTHER_AGENT else MAIN_AGENT
             builder.append("<p begin=\"").append(clock(line.startMs)).append('"')
                 .append(" end=\"").append(clock(endMs)).append('"')
                 .append(" itunes:key=\"L").append(index + 1).append('"')
-                .append(" ttm:agent=\"v1\">")
+                .append(" ttm:agent=\"").append(agent).append("\">")
             // Apple's guide: a background vocal that starts before the lead goes first.
             line.background.filter { it.startMs < line.startMs }
                 .forEach { appendBackground(builder, it) }
             if (line.words.isEmpty()) {
-                builder.append(escape(line.text.trim()))
+                val text = line.text.trim()
+                builder.append(escape(if (line.standaloneBackground) bracketed(text) else text))
             } else {
-                appendWords(builder, line.words, lead = true)
+                appendWords(builder, line.words, bracketed = line.standaloneBackground)
             }
             line.background.filter { it.startMs >= line.startMs }
                 .forEach { appendBackground(builder, it) }
@@ -264,21 +285,21 @@ object TtmlBuilder {
         if (line.words.isEmpty()) {
             builder.append(escape(bracketed(line.text.trim())))
         } else {
-            appendWords(builder, line.words, lead = false)
+            appendWords(builder, line.words, bracketed = true)
         }
         builder.append("</span>")
     }
 
     /**
-     * Writes words with their spaces. A background group is wrapped in brackets, which is how
-     * Apple's own files mark it in the text.
+     * Writes words with their spaces. A background group, or a standalone background line,
+     * is wrapped in brackets, which is how Apple's own files mark it in the text.
      */
-    private fun appendWords(builder: StringBuilder, words: List<TimedWord>, lead: Boolean) {
+    private fun appendWords(builder: StringBuilder, words: List<TimedWord>, bracketed: Boolean) {
         var firstWord = true
         words.forEachIndexed { index, word ->
             if (!firstWord && word.spaceBefore) builder.append(' ')
             var text = word.text.trim()
-            if (!lead) {
+            if (bracketed) {
                 if (index == 0 && !text.startsWith("(")) text = "($text"
                 if (index == words.lastIndex && !text.endsWith(")")) text = "$text)"
             }
@@ -292,6 +313,8 @@ object TtmlBuilder {
     private fun bracketed(text: String): String = when {
         text.isEmpty() -> text
         text.startsWith("(") && text.endsWith(")") -> text
+        text.startsWith("(") -> "$text)"
+        text.endsWith(")") -> "($text"
         else -> "($text)"
     }
 

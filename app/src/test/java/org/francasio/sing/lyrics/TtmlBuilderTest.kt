@@ -318,6 +318,108 @@ class TtmlBuilderTest {
     }
 
     @Test
+    fun spicyLonelyBackgroundVocalsBecomeBracketedOtherAgentLines() {
+        // Spicy allows a line of backing vocals with no lead line, as in an intro.
+        val body = org.json.JSONObject(
+            """{"Body":{"Type":"Syllable","source":"spicy_lyrics","Content":[{"Type":"Vocal",""" +
+                """"OppositeAligned":false,"Lead":{"Syllables":[],"StartTime":0.39,""" +
+                """"EndTime":5.131},"Background":[{"StartTime":0.39,"EndTime":2.564,""" +
+                """"Syllables":[{"Text":"Sei","IsPartOfWord":false,"StartTime":0.39,""" +
+                """"EndTime":0.683},{"Text":"musica","IsPartOfWord":false,"StartTime":0.683,""" +
+                """"EndTime":2.564}]},{"StartTime":2.889,"EndTime":5.131,""" +
+                """"Syllables":[{"Text":"Suona","IsPartOfWord":false,"StartTime":2.889,""" +
+                """"EndTime":4.0},{"Text":"ora","IsPartOfWord":false,"StartTime":4.0,""" +
+                """"EndTime":5.131}]}]}]}}"""
+        )
+
+        val ttml = LyricsFetcher.spicyTtml(body)!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v1000\"/>"))
+        assertFalse(ttml.contains("x-bg"))
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:00.390\" end=\"00:00:02.564\" itunes:key=\"L1\" " +
+                    "ttm:agent=\"v1000\">"
+            )
+        )
+        assertTrue(ttml.contains(">(Sei</span>"))
+        assertTrue(ttml.contains(">musica)</span>"))
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:02.889\" end=\"00:00:05.131\" itunes:key=\"L2\" " +
+                    "ttm:agent=\"v1000\">"
+            )
+        )
+        assertTrue(ttml.contains(">(Suona</span>"))
+        assertTrue(ttml.contains(">ora)</span>"))
+    }
+
+    @Test
+    fun spicyBackgroundAfterTheLeadStartsANewLine() {
+        val body = org.json.JSONObject(
+            """{"Body":{"Type":"Syllable","source":"spicy_lyrics","Content":[{"Type":"Vocal",""" +
+                """"Lead":{"StartTime":1.0,"EndTime":5.0,"Syllables":[""" +
+                """{"Text":"Hold","IsPartOfWord":false,"StartTime":1.0,"EndTime":2.0},""" +
+                """{"Text":"on","IsPartOfWord":false,"StartTime":2.0,"EndTime":3.0}]},""" +
+                """"Background":[{"StartTime":2.5,"EndTime":3.5,"Syllables":[""" +
+                """{"Text":"long","IsPartOfWord":false,"StartTime":2.5,"EndTime":3.5}]},""" +
+                """{"StartTime":3.5,"EndTime":5.0,"Syllables":[""" +
+                """{"Text":"after","IsPartOfWord":false,"StartTime":3.5,"EndTime":5.0}]}]}]}}"""
+        )
+
+        val ttml = LyricsFetcher.spicyTtml(body)!!
+
+        assertWellFormed(ttml)
+        // The overlapping backing vocal stays in the lead line, which ends with it.
+        assertTrue(ttml.contains("<span ttm:role=\"x-bg\" begin=\"00:00:02.500\""))
+        assertTrue(ttml.contains(">(long)</span>"))
+        assertTrue(ttml.contains("<p begin=\"00:00:01.000\" end=\"00:00:03.500\""))
+        // The backing vocal after the lead is a standalone bracketed line.
+        assertTrue(
+            ttml.contains(
+                "<p begin=\"00:00:03.500\" end=\"00:00:05.000\" itunes:key=\"L2\" " +
+                    "ttm:agent=\"v1000\">"
+            )
+        )
+        assertTrue(ttml.contains(">(after)</span>"))
+    }
+
+    @Test
+    fun spicyDuplicateAlignedLinesAreShownOnce() {
+        val line = """{"Type":"Vocal","OppositeAligned":%s,"Lead":{"StartTime":1.0,""" +
+            """"EndTime":2.0,"Syllables":[{"Text":"Sei","IsPartOfWord":false,""" +
+            """"StartTime":1.0,"EndTime":2.0}]}}"""
+        val body = org.json.JSONObject(
+            """{"Body":{"Type":"Syllable","source":"spicy_lyrics","Content":[""" +
+                line.format("true") + "," + line.format("false") + "]}}"
+        )
+
+        val ttml = LyricsFetcher.spicyTtml(body)!!
+
+        assertWellFormed(ttml)
+        assertEquals(1, Regex("<p ").findAll(ttml).count())
+        assertTrue(ttml.contains(">Sei</span>"))
+    }
+
+    @Test
+    fun standaloneBackgroundKeepsExistingParentheses() {
+        val line = TtmlBuilder.TimedLine(
+            text = "(ah)",
+            startMs = 1_000L,
+            endMs = 2_000L,
+            standaloneBackground = true
+        )
+
+        val ttml = TtmlBuilder.fromTimedLines(listOf(line))!!
+
+        assertWellFormed(ttml)
+        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v1000\"/>"))
+        assertTrue(ttml.contains("ttm:agent=\"v1000\">(ah)</p>"))
+        assertFalse(ttml.contains("((ah))"))
+    }
+
+    @Test
     fun wordPiecesWithoutSpaceStayGlued() {
         // Spicy Lyrics splits a word in pieces: the second piece has no space of its own.
         val lines = listOf(

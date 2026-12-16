@@ -816,8 +816,11 @@ object LyricsFetcher {
      * Turns a Spicy Lyrics answer into TTML. Kept apart from the network call so a test can
      * feed it a saved answer.
      *
-     * A line can carry backing vocals in a `Background` array. Apple draws those inside the
-     * lead line, so each group becomes a `ttm:role="x-bg"` span of the same paragraph.
+     * A line can carry backing vocals in a `Background` array. Apple draws one background
+     * vocal inside its lead line, so the first group becomes a `ttm:role="x-bg"` span of the
+     * same paragraph. Spicy also allows more background lines than a lead can hold, or a
+     * group of them with no lead at all. Apple has no standalone background line, so those
+     * become bracketed main lines for another agent.
      */
     internal fun spicyTtml(body: JSONObject): String? {
         val payload = body.optJSONObject("Body") ?: return null
@@ -826,8 +829,8 @@ object LyricsFetcher {
         val lines = ArrayList<TtmlBuilder.TimedLine>(content.length())
         for (index in 0 until content.length()) {
             val entry = content.optJSONObject(index) ?: continue
-            val lead = entry.optJSONObject("Lead")
-            if (lead == null) {
+            val leadGroup = entry.optJSONObject("Lead")
+            if (leadGroup == null) {
                 // Line timing: the line carries its text and its own times.
                 val text = entry.optString("Text", "")
                 val start = millisOfSeconds(entry.optDouble("StartTime", -1.0))
@@ -837,19 +840,46 @@ object LyricsFetcher {
                 continue
             }
 
-            val vocal = spicyVocal(lead) ?: continue
-            val background = ArrayList<TtmlBuilder.TimedLine>()
-            val groups = entry.optJSONArray("Background")
-            if (groups != null) {
-                for (groupIndex in 0 until groups.length()) {
-                    val group = groups.optJSONObject(groupIndex) ?: continue
-                    spicyVocal(group)?.let { background.add(it) }
+            val lead = spicyVocal(leadGroup)
+            val groups = ArrayList<TtmlBuilder.TimedLine>()
+            val backgroundArray = entry.optJSONArray("Background")
+            if (backgroundArray != null) {
+                for (groupIndex in 0 until backgroundArray.length()) {
+                    val group = backgroundArray.optJSONObject(groupIndex) ?: continue
+                    spicyVocal(group)?.let { groups.add(it) }
                 }
             }
-            lines.add(vocal.copy(background = background))
+
+            if (lead == null) {
+                // A background line with no lead of its own.
+                groups.forEach { lines.add(it.copy(standaloneBackground = true)) }
+                continue
+            }
+
+            val background = groups.firstOrNull()?.let { listOf(it) }.orEmpty()
+            val standalone = groups.drop(background.size)
+                .map { it.copy(standaloneBackground = true) }
+
+            // Spicy's paragraph end often stretches to the last backing vocal. Once those
+            // groups are moved out (or held by the paragraph), the lead ends at its own words.
+            val lastWordEnd = lead.words.lastOrNull()?.endMs ?: lead.endMs
+            val lastBackgroundEnd = groups.maxOfOrNull { it.endMs }
+            val trimmedLead = if (lead.endMs > lastWordEnd &&
+                lastBackgroundEnd != null && lastBackgroundEnd >= lead.endMs
+            ) {
+                lead.copy(endMs = lastWordEnd)
+            } else {
+                lead
+            }
+            val withBackground = trimmedLead.copy(background = background)
+
+            standalone.filter { it.startMs < withBackground.startMs }.forEach { lines.add(it) }
+            lines.add(withBackground)
+            standalone.filter { it.startMs >= withBackground.startMs }.forEach { lines.add(it) }
         }
 
-        return TtmlBuilder.fromTimedLines(lines, songwriters = spicyWriters(body))
+        // Spicy sometimes repeats a line on both sides (OppositeAligned true and false).
+        return TtmlBuilder.fromTimedLines(lines.distinct(), songwriters = spicyWriters(body))
     }
 
     /**
