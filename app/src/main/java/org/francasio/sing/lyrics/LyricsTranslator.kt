@@ -61,6 +61,12 @@ object LyricsTranslator {
     private const val USER_AGENT = "SingXposed/1.0 (Android)"
     private const val TIMEOUT_MS = 20_000
 
+    /** Enough for a whole song plus a little thinking, under Gemini 4's non-streaming cap. */
+    private const val GEMINI_MAX_OUTPUT_TOKENS = 16_384
+
+    /** Translation needs no deep reasoning; hidden thoughts otherwise eat the output budget. */
+    private const val GEMINI_THINKING_LEVEL = "low"
+
     /** Google is asked once per line; this many requests run at the same time. */
     private const val GOOGLE_LANES = 4
 
@@ -73,6 +79,8 @@ object LyricsTranslator {
     )
 
     private val whitespace = Regex("""\s+""")
+
+    private val GEMINI_SINGER_GENDERS = listOf("female", "male", "mixed", "unknown")
 
     /** Which service produced a translation. */
     enum class Provider { GEMINI, GOOGLE }
@@ -881,7 +889,56 @@ object LyricsTranslator {
     ): List<TranslationLine>? {
         val chosen = model.trim().ifEmpty { DEFAULT_MODEL }
         val prompt = translationPrompt(lines, language, title, artist, sourceLanguage)
-        val payload = JSONObject()
+        val payload = geminiRequestPayload(prompt)
+
+        val url = "$GEMINI_BASE/$chosen:generateContent?key=" + encode(key)
+        val body = readText(url, method = "POST", payload = payload.toString()) ?: return null
+        val reply = geminiReply(body) ?: return null
+        return geminiTranslation(reply, lines)
+    }
+
+    /**
+     * Gemini request body. Thinking models count hidden thoughts against the output budget and
+     * may stop with an empty or truncated candidate, so ask for the low level and leave room
+     * for both the thoughts and the whole song. A JSON schema keeps the reply parseable.
+     */
+    internal fun geminiRequestPayload(prompt: String): JSONObject {
+        val schema = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "singer_gender",
+                        JSONObject().put("type", "string")
+                            .put("enum", JSONArray(GEMINI_SINGER_GENDERS))
+                    )
+                    .put(
+                        "lines",
+                        JSONObject()
+                            .put("type", "array")
+                            .put(
+                                "items",
+                                JSONObject()
+                                    .put("type", "object")
+                                    .put(
+                                        "properties",
+                                        JSONObject()
+                                            .put("text", JSONObject().put("type", "string"))
+                                            .put(
+                                                "backing",
+                                                JSONObject().put("type", "array").put(
+                                                    "items",
+                                                    JSONObject().put("type", "string")
+                                                )
+                                            )
+                                    )
+                                    .put("required", JSONArray(listOf("text", "backing")))
+                            )
+                    )
+            )
+            .put("required", JSONArray(listOf("singer_gender", "lines")))
+        return JSONObject()
             .put(
                 "contents",
                 JSONArray().put(
@@ -892,8 +949,14 @@ object LyricsTranslator {
             )
             .put(
                 "generationConfig",
-                // Zero heat: the same song must not change its gender from one run to the next.
-                JSONObject().put("responseMimeType", "application/json").put("temperature", 0.0)
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseJsonSchema", schema)
+                    .put("maxOutputTokens", GEMINI_MAX_OUTPUT_TOKENS)
+                    .put(
+                        "thinkingConfig",
+                        JSONObject().put("thinkingLevel", GEMINI_THINKING_LEVEL)
+                    )
             )
             .put(
                 "safetySettings",
@@ -903,26 +966,62 @@ object LyricsTranslator {
                     }
                 }
             )
+    }
 
-        val url = "$GEMINI_BASE/$chosen:generateContent?key=" + encode(key)
-        val body = readText(url, method = "POST", payload = payload.toString()) ?: return null
+    /**
+     * The text of Gemini's first candidate. Thought summary parts are skipped, and a blocked
+     * prompt or empty candidate yields null so the caller can fall back to Google.
+     */
+    internal fun geminiReply(body: String): String? {
         val root = try {
             JSONObject(body)
         } catch (_: Throwable) {
             return null
         }
+        val blocked = root.optJSONObject("promptFeedback")
+            ?.optString("blockReason")
+            .orEmpty()
+        if (blocked.isNotBlank()) return null
         val parts = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts") ?: return null
         val reply = buildString {
             for (index in 0 until parts.length()) {
-                append(parts.optJSONObject(index)?.optString("text", "").orEmpty())
+                val part = parts.optJSONObject(index) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                append(part.optString("text", ""))
             }
         }
-        return geminiLines(reply, lines.size)?.mapIndexed { index, line ->
-            line.copy(backingFirst = lines[index].backingFirst)
+        return reply.trim().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Parses Gemini's reply and checks that every source line got its translation, including
+     * the backing vocals in the same slots. Empty lines are rejected instead of being saved as
+     * a partial or blank translation.
+     */
+    internal fun geminiTranslation(
+        reply: String,
+        lines: List<TranslationLine>
+    ): List<TranslationLine>? {
+        val parsed = geminiLines(reply, lines.size) ?: return null
+        val result = ArrayList<TranslationLine>(parsed.size)
+        for (index in lines.indices) {
+            val source = lines[index]
+            val translated = parsed[index]
+            val missingLead = source.text.isNotBlank() && translated.text.isBlank()
+            val addedLead = source.text.isBlank() && translated.text.isNotBlank()
+            if (missingLead || addedLead) return null
+            if (translated.backing.size != source.backing.size) return null
+            for (slot in source.backing.indices) {
+                val sourceBacking = source.backing[slot]
+                val translatedBacking = translated.backing[slot]
+                if (sourceBacking.isNotBlank() && translatedBacking.isBlank()) return null
+            }
+            result.add(translated.copy(backingFirst = source.backingFirst))
         }
+        return result
     }
 
     /**
@@ -932,11 +1031,11 @@ object LyricsTranslator {
      * context-free Google route takes over.
      */
     internal fun geminiLines(reply: String, expected: Int): List<TranslationLine>? {
-        val body = reply.trim()
-            .removePrefix("\u0060\u0060\u0060json")
-            .removePrefix("\u0060\u0060\u0060")
-            .removeSuffix("\u0060\u0060\u0060")
-            .trim()
+        val trimmed = reply.trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val body = trimmed.substring(start, end + 1)
         val linesJson = try {
             JSONObject(body)
         } catch (_: Throwable) {

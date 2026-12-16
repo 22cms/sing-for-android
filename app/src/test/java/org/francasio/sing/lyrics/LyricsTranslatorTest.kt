@@ -413,6 +413,93 @@ class LyricsTranslatorTest {
     }
 
     @Test
+    fun geminiRequestUsesLowThinkingAndLeavesRoomForTheWholeSong() {
+        val payload = LyricsTranslator.geminiRequestPayload("prompt")
+        val config = payload.getJSONObject("generationConfig")
+
+        assertEquals("application/json", config.getString("responseMimeType"))
+        assertEquals(16_384, config.getInt("maxOutputTokens"))
+        assertEquals("low", config.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        val schema = config.getJSONObject("responseJsonSchema")
+        assertTrue(schema.getJSONObject("properties").has("lines"))
+        assertFalse(config.has("temperature"))
+    }
+
+    @Test
+    fun geminiReplySkipsThoughtPartsAndKeepsTheJson() {
+        val body = "{\"candidates\":[{\"content\":{\"parts\":[" +
+            "{\"thought\":true,\"text\":\"hidden reasoning\"}," +
+            "{\"text\":\"{\\\"lines\\\":[\\\"Ciao\\\"]}\"}]}}]}"
+
+        assertEquals(
+            "{\"lines\":[\"Ciao\"]}",
+            LyricsTranslator.geminiReply(body)
+        )
+    }
+
+    @Test
+    fun geminiReplyRejectsABlockedPrompt() {
+        assertNull(
+            LyricsTranslator.geminiReply(
+                "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}"
+            )
+        )
+    }
+
+    @Test
+    fun geminiReplyRejectsAnEmptyCandidate() {
+        assertNull(
+            LyricsTranslator.geminiReply(
+                "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\",\"content\":{\"parts\":[{\"text\":\"\"}]}}]}"
+            )
+        )
+    }
+
+    @Test
+    fun anEmptyGeminiTranslationIsRejected() {
+        assertNull(
+            LyricsTranslator.geminiTranslation(
+                "{\"lines\":[{\"text\":\"\",\"backing\":[]}]}",
+                listOf(LyricsTranslator.TranslationLine("Hello"))
+            )
+        )
+    }
+
+    @Test
+    fun aGeminiTranslationMustKeepBackingVocals() {
+        assertNull(
+            LyricsTranslator.geminiTranslation(
+                "{\"lines\":[{\"text\":\"Ciao\",\"backing\":[]}]}",
+                listOf(
+                    LyricsTranslator.TranslationLine(
+                        "Hello",
+                        listOf("Hello again")
+                    )
+                )
+            )
+        )
+        assertEquals(
+            listOf(
+                LyricsTranslator.TranslationLine(
+                    "Ciao",
+                    listOf("Ciao ancora"),
+                    backingFirst = true
+                )
+            ),
+            LyricsTranslator.geminiTranslation(
+                "{\"lines\":[{\"text\":\"Ciao\",\"backing\":[\"Ciao ancora\"]}]}",
+                listOf(
+                    LyricsTranslator.TranslationLine(
+                        "Hello",
+                        listOf("Hello again"),
+                        backingFirst = true
+                    )
+                )
+            )
+        )
+    }
+
+    @Test
     fun timedLyricsAreDetectedFromTheParagraphs() {
         assertTrue(LyricsTranslator.hasSync(ttml))
 
