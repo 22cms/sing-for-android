@@ -170,18 +170,18 @@ object LyricsRowClassifier {
     }
 
     fun resolveKaraokeResourceIds(ids: LyricsResourceIds, res: android.content.res.Resources) {
-        if (ids.karaokeFlexId == 0) ids.karaokeFlexId = res.getIdentifier("karaoke_line_flexbox", "id", "com.apple.android.music")
-        if (ids.karaokeBgFlexId == 0) ids.karaokeBgFlexId = res.getIdentifier("bg_line_flexbox", "id", "com.apple.android.music")
-        if (ids.karaokeTranslationId == 0) ids.karaokeTranslationId = res.getIdentifier("lyrics_translation_line", "id", "com.apple.android.music")
-        if (ids.karaokeBgTranslationId == 0) ids.karaokeBgTranslationId = res.getIdentifier("lyrics_bg_translation_line", "id", "com.apple.android.music")
-        if (ids.songLyricsLineId == 0) ids.songLyricsLineId = res.getIdentifier("song_lyrics_line", "id", "com.apple.android.music")
-        if (ids.lyricsLineTextSizeId == 0) ids.lyricsLineTextSizeId = res.getIdentifier("lyrics_line_text_size", "dimen", "com.apple.android.music")
-        if (ids.songLyricsLineContainerId == 0) ids.songLyricsLineContainerId = res.getIdentifier("song_lyrics_line_container", "id", "com.apple.android.music")
-        if (ids.writersCreditsLineId == 0) ids.writersCreditsLineId = res.getIdentifier("writers_credits_line", "id", "com.apple.android.music")
-        if (ids.instrumentalRootId == 0) ids.instrumentalRootId = res.getIdentifier("lyrics_instrumental_root", "id", "com.apple.android.music")
-        if (ids.creditsBtnContainerId == 0) ids.creditsBtnContainerId = res.getIdentifier("credits_lyrics_button_container", "id", "com.apple.android.music")
-        if (ids.lyricsMainContentId == 0) ids.lyricsMainContentId = res.getIdentifier("lyrics_main_content", "id", "com.apple.android.music")
-        if (ids.staticLyricsLineId == 0) ids.staticLyricsLineId = res.getIdentifier("static_lyrics_line", "id", "com.apple.android.music")
+        if (ids.karaokeFlexId == 0) ids.karaokeFlexId = HostResources.id(res, "karaoke_line_flexbox")
+        if (ids.karaokeBgFlexId == 0) ids.karaokeBgFlexId = HostResources.id(res, "bg_line_flexbox")
+        if (ids.karaokeTranslationId == 0) ids.karaokeTranslationId = HostResources.id(res, "lyrics_translation_line")
+        if (ids.karaokeBgTranslationId == 0) ids.karaokeBgTranslationId = HostResources.id(res, "lyrics_bg_translation_line")
+        if (ids.songLyricsLineId == 0) ids.songLyricsLineId = HostResources.id(res, "song_lyrics_line")
+        if (ids.lyricsLineTextSizeId == 0) ids.lyricsLineTextSizeId = HostResources.id(res, "lyrics_line_text_size", "dimen")
+        if (ids.songLyricsLineContainerId == 0) ids.songLyricsLineContainerId = HostResources.id(res, "song_lyrics_line_container")
+        if (ids.writersCreditsLineId == 0) ids.writersCreditsLineId = HostResources.id(res, "writers_credits_line")
+        if (ids.instrumentalRootId == 0) ids.instrumentalRootId = HostResources.id(res, "lyrics_instrumental_root")
+        if (ids.creditsBtnContainerId == 0) ids.creditsBtnContainerId = HostResources.id(res, "credits_lyrics_button_container")
+        if (ids.lyricsMainContentId == 0) ids.lyricsMainContentId = HostResources.id(res, "lyrics_main_content")
+        if (ids.staticLyricsLineId == 0) ids.staticLyricsLineId = HostResources.id(res, "static_lyrics_line")
     }
 
     fun isStaticLyrics(ids: LyricsResourceIds, rv: ViewGroup): Boolean {

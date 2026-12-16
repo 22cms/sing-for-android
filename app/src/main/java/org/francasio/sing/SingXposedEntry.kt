@@ -25,6 +25,8 @@ import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
 import org.francasio.sing.hooks.VocalControlState
 import org.francasio.sing.update.UpdatePopupInjector
+import org.francasio.sing.util.HostReflection
+import org.francasio.sing.util.HostResources
 import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
 import org.francasio.sing.util.SizedDrawable
@@ -195,9 +197,9 @@ class SingXposedEntry : XposedModule() {
             if (loadingBlinkAnimator != null) return
             // Animate only the inner icon so we don't fight the app's own
             // alpha animations on the whole vocal_ctrl container.
-            val iconView = view.findViewById<View>(
-                view.resources.getIdentifier("vocal_off", "id", "com.apple.android.music")
-            ) ?: view
+            val iconView = HostResources.id(view.resources, "vocal_off").let { id ->
+                if (id != 0) view.findViewById<View>(id) else null
+            } ?: view
             loadingBlinkAnimator = android.animation.ValueAnimator.ofFloat(0.15f, 0.40f).apply {
                 duration = 900L
                 repeatMode = android.animation.ValueAnimator.REVERSE
@@ -219,7 +221,8 @@ class SingXposedEntry : XposedModule() {
             loadingBlinkAnimator?.cancel()
             loadingBlinkAnimator = null
             val target = view?.let {
-                it.findViewById<View>(it.resources.getIdentifier("vocal_off", "id", "com.apple.android.music")) ?: it
+                val iconId = HostResources.id(it.resources, "vocal_off")
+                if (iconId != 0) it.findViewById<View>(iconId) ?: it else it
             }
             val hasModels = org.francasio.sing.provider.SingSettings.hasDownloadedModels || (audioProcessor?.isEngineReady == true)
             target?.alpha = if (hasModels) 1.0f else 0.40f
@@ -230,9 +233,12 @@ class SingXposedEntry : XposedModule() {
                 mainHandler.post { updateVocalButtonState(vocalCtrl) }
                 return
             }
-            val iconView = vocalCtrl.findViewById<View>(
-                vocalCtrl.resources.getIdentifier("vocal_off", "id", "com.apple.android.music")
-            ) ?: vocalCtrl
+            val vocalOffIconId = HostResources.id(vocalCtrl.resources, "vocal_off")
+            val iconView = (if (vocalOffIconId != 0) {
+                vocalCtrl.findViewById<View>(vocalOffIconId)
+            } else {
+                null
+            }) ?: vocalCtrl
 
             val isReady = audioProcessor?.isEngineReady == true
             val failed = engineInitFailed || audioProcessor?.isEngineFailed == true
@@ -267,9 +273,7 @@ class SingXposedEntry : XposedModule() {
                     // Only force-reveal on tracks that are eligible for Sing;
                     // never override the host's own hide decision otherwise.
                     try {
-                        val targetMethod = ReflectionUtils.findMethod(frag.javaClass, "E2", java.lang.Boolean.TYPE)
-                            ?: ReflectionUtils.findMethod(frag.javaClass, "D2", java.lang.Boolean.TYPE)
-                        targetMethod?.invoke(frag, true)
+                        val targetMethod = HostReflection.invokeLyricsFragmentEligibility(frag, true)
                         Log.i(TAG, "Called ${targetMethod?.name ?: "D2/E2"}(true) on PlayerLyricsViewFragment (forceSongEligibility)")
                     } catch (t: Throwable) {
                         Log.e(TAG, "Failed to call D2(true) on lyrics fragment: ${t.message}")
@@ -420,7 +424,7 @@ class SingXposedEntry : XposedModule() {
                 val binding = ReflectionUtils.getObjectField(vocalCtrl, "e")
                 val maskingView = (ReflectionUtils.getObjectField(binding, "c0") as? View)
                     ?: run {
-                        val id = vocalCtrl.resources.getIdentifier("vocal_on", "id", TARGET_PACKAGE)
+                        val id = HostResources.id(vocalCtrl.resources, "vocal_on")
                         if (id != 0) vocalCtrl.findViewById<View>(id) else null
                     }
                 val gradient = ReflectionUtils.getObjectField(vocalCtrl, "f") as? GradientDrawable
@@ -510,7 +514,7 @@ class SingXposedEntry : XposedModule() {
         fun getLosslessBadge(): View? {
             instance?.lyricsHooks?.currentLosslessBadge?.get()?.let { return it }
             instance?.lyricsHooks?.currentLyricsView?.get()?.let { lyricsView ->
-                val badgeId = lyricsView.resources.getIdentifier("audio_badge_with_text", "id", TARGET_PACKAGE)
+                val badgeId = HostResources.id(lyricsView.resources, "audio_badge_with_text")
                 if (badgeId != 0) {
                     lyricsView.findViewById<View>(badgeId)?.let {
                         instance?.lyricsHooks?.rememberLosslessBadge(it)
@@ -634,7 +638,7 @@ class SingXposedEntry : XposedModule() {
                 val maskingView = try {
                     ReflectionUtils.getObjectField(binding, "c0") as? View
                 } catch (_: Throwable) { null } ?: run {
-                    val id = vocalCtrl.resources.getIdentifier("vocal_on", "id", TARGET_PACKAGE)
+                    val id = HostResources.id(vocalCtrl.resources, "vocal_on")
                     if (id != 0) vocalCtrl.findViewById<View>(id) else null
                 } ?: return
 
@@ -679,7 +683,7 @@ class SingXposedEntry : XposedModule() {
                     if (current != null && current !== cachedInstrumentalDrawable) {
                         defaultMicDrawable = current
                     } else {
-                        val resId = vocalCtrl.resources.getIdentifier("ic_nowplaying_vocal", "drawable", TARGET_PACKAGE)
+                        val resId = HostResources.id(vocalCtrl.resources, "ic_nowplaying_vocal", "drawable")
                         if (resId != 0) {
                             defaultMicDrawable = vocalCtrl.resources.getDrawable(resId, vocalCtrl.context.theme)
                         } else {
@@ -691,7 +695,7 @@ class SingXposedEntry : XposedModule() {
                 val vocalOff = try {
                     ReflectionUtils.getObjectField(binding, "b0") as? ImageView
                 } catch (_: Throwable) { null } ?: run {
-                    val id = vocalCtrl.resources.getIdentifier("vocal_off", "id", TARGET_PACKAGE)
+                    val id = HostResources.id(vocalCtrl.resources, "vocal_off")
                     if (id != 0) vocalCtrl.findViewById<ImageView>(id) else null
                 }
                 if (vocalOff != null) {
@@ -948,7 +952,7 @@ class SingXposedEntry : XposedModule() {
         }
 
         try {
-            val appClass = ReflectionUtils.findClass("com.apple.android.music.AppleMusicApplication", cl)
+            val appClass = HostReflection.appleMusicApplication(cl)
             if (appClass != null) {
                 ReflectionUtils.findMethod(appClass, "onCreate")?.let { m ->
                     hookMethod(m) { chain ->
@@ -1075,7 +1079,7 @@ class SingXposedEntry : XposedModule() {
      */
     private fun hookCrossFade(cl: ClassLoader) {
         try {
-            val fadeControlClass = ReflectionUtils.findClass(
+            val fadeControlClass = HostReflection.findClass(
                 "com.apple.android.music.playback.player.PlayerAudioFadeControl",
                 cl
             )

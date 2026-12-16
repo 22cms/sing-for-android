@@ -14,6 +14,8 @@ import android.widget.TextView
 import org.francasio.sing.audio.SingAudioProcessor
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.LyricsPitchControlView
+import org.francasio.sing.util.HostReflection
+import org.francasio.sing.util.HostResources
 import org.francasio.sing.util.MusicKeyHelper
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.ref.WeakReference
@@ -32,7 +34,6 @@ class LyricsPitchController(
     private val onGenerateTranslation: () -> Unit = {}
 ) {
     companion object {
-        private const val TARGET_PACKAGE = "com.apple.android.music"
         private const val MODULE_PACKAGE = "org.francasio.sing"
         private const val PITCH_VIEW_TAG = "apple_sing_pitch_ctrl"
 
@@ -66,19 +67,19 @@ class LyricsPitchController(
         fragmentRef = WeakReference(fragment)
 
         val res = rootView.resources
-        val translationsId = res.getIdentifier("translations_button", "id", TARGET_PACKAGE)
+        val translationsId = HostResources.id(res, "translations_button")
         val translationsBtn = if (translationsId != 0) rootView.findViewById<View>(translationsId) else null
         translationsButtonRef = translationsBtn?.let(::WeakReference)
 
-        val badgeId = res.getIdentifier("karaoke_badge", "id", TARGET_PACKAGE)
+        val badgeId = HostResources.id(res, "karaoke_badge")
         val badgeView = if (badgeId != 0) rootView.findViewById<View>(badgeId) else null
         karaokeBadgeRef = badgeView?.let(::WeakReference)
 
-        val badgeTextId = res.getIdentifier("karaoke_badge_text", "id", TARGET_PACKAGE)
+        val badgeTextId = HostResources.id(res, "karaoke_badge_text")
         val badgeTextView = if (badgeTextId != 0) rootView.findViewById<TextView>(badgeTextId) else null
         karaokeBadgeTextRef = badgeTextView?.let(::WeakReference)
 
-        val vocalId = res.getIdentifier("vocal_ctrl", "id", TARGET_PACKAGE)
+        val vocalId = HostResources.id(res, "vocal_ctrl")
         val vocalCtrl = if (vocalId != 0) rootView.findViewById<View>(vocalId) else null
         if (vocalCtrl != null) {
             controlsVisibility = if (vocalCtrl.visibility == View.INVISIBLE) View.INVISIBLE else View.VISIBLE
@@ -414,9 +415,9 @@ class LyricsPitchController(
 
     private fun controlsHideTimerMessage(context: Context?): Int {
         if (cachedHideTimerMessage == 0) {
-            val resolved = context?.resources?.getIdentifier(
-                CONTROLS_HIDE_TIMER_MESSAGE_NAME, "id", TARGET_PACKAGE
-            ) ?: 0
+            val resolved = context?.resources?.let {
+                HostResources.id(it, CONTROLS_HIDE_TIMER_MESSAGE_NAME)
+            } ?: 0
             cachedHideTimerMessage = if (resolved != 0) resolved else CONTROLS_HIDE_TIMER_MESSAGE_FALLBACK
             if (resolved == 0) {
                 logInfo("Controls auto-hide: resource '${CONTROLS_HIDE_TIMER_MESSAGE_NAME}' not found, using fallback id")
@@ -567,13 +568,7 @@ class LyricsPitchController(
         // 1. Prefer SongInfoPtr.get().getAdamId() — always the numeric catalog ID for AudioAnalysisDB
         if (cl != null) {
             try {
-                val ptrCls = ReflectionUtils.findClass(
-                    "com.apple.android.music.ttml.javanative.model.SongInfo\$SongInfoPtr",
-                    cl
-                ) ?: ReflectionUtils.findClass(
-                    "com.apple.android.music.ttml.SongInfo\$SongInfoPtr",
-                    cl
-                ) ?: ReflectionUtils.findReferencedType(fragment.javaClass, "SongInfo\$SongInfoPtr")
+                val ptrCls = HostReflection.songInfoPtr(cl, fragment.javaClass)
                 val ptr = ptrCls?.let { ReflectionUtils.findFieldByType(fragment.javaClass, it)?.get(fragment) }
                 val info = if (ptr != null) ReflectionUtils.callMethod(ptr, "get") else null
                 val adamId = if (info != null) {
@@ -588,10 +583,7 @@ class LyricsPitchController(
 
             // 2. PlayerLyricsViewModel.getCurrentLyricsAdamId()
             try {
-                val vmCls = ReflectionUtils.findClass(
-                    "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
-                    cl
-                )
+                val vmCls = HostReflection.playerLyricsViewModel(cl)
                 val vm = vmCls?.let { ReflectionUtils.findFieldByType(fragment.javaClass, it)?.get(fragment) }
                 val adamId = if (vm != null) ReflectionUtils.callMethod(vm, "getCurrentLyricsAdamId") as? String else null
                 if (!adamId.isNullOrBlank() && adamId.all { it.isDigit() }) {
@@ -602,7 +594,7 @@ class LyricsPitchController(
 
             // 3. BaseContentItem field (covers both 7.0.0 `.b`/`.c` and 7.0.3 `.c`)
             try {
-                val itemCls = ReflectionUtils.findClass("com.apple.android.music.model.BaseContentItem", cl)
+                val itemCls = HostReflection.baseContentItem(cl)
                 val contentItem = itemCls?.let { ReflectionUtils.findFieldByType(fragment.javaClass, it)?.get(fragment) }
                 if (contentItem != null) {
                     val id = ReflectionUtils.callMethod(contentItem, "getId") as? String
@@ -675,7 +667,7 @@ class LyricsPitchController(
 
     private fun resolveSingLabel(context: Context): String {
         return try {
-            val id = context.resources.getIdentifier("karaoke_badge_on", "string", TARGET_PACKAGE)
+            val id = HostResources.id(context.resources, "karaoke_badge_on", "string")
             if (id != 0) context.resources.getString(id) else "Sing"
         } catch (_: Throwable) {
             "Sing"

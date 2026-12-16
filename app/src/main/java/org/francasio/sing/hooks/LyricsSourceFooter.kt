@@ -265,7 +265,7 @@ object LyricsSourceFooter {
     }
 
     private fun disclaimerSizePx(view: TextView): Float? {
-        val id = view.resources.getIdentifier("disclaimer_text", "id", "com.apple.android.music")
+        val id = org.francasio.sing.util.HostResources.id(view.resources, "disclaimer_text")
         if (id == 0) return null
         val disclaimer = (view.parent as? ViewGroup)?.findViewById<TextView>(id) ?: return null
         return disclaimer.textSize.takeIf { it > 0f }

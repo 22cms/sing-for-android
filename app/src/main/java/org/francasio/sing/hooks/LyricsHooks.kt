@@ -39,8 +39,6 @@ class LyricsHooks(
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
-    companion object { private const val TARGET_PACKAGE = "com.apple.android.music" }
-
     var lyricsRecyclerView: WeakReference<ViewGroup>? = null
         private set
     var currentLyricsView: WeakReference<View>? = null
@@ -81,7 +79,7 @@ class LyricsHooks(
     private fun getLosslessBadge(): View? {
         currentLosslessBadge?.get()?.let { return it }
         currentLyricsView?.get()?.let { lyricsView ->
-            val id = lyricsView.resources.getIdentifier("audio_badge_with_text", "id", TARGET_PACKAGE)
+            val id = HostResources.id(lyricsView.resources, "audio_badge_with_text")
             if (id != 0) lyricsView.findViewById<View>(id)?.let {
                 currentLosslessBadge = WeakReference(it)
                 return it
@@ -137,21 +135,13 @@ class LyricsHooks(
     fun refreshLyricsPage(songInfo: Any): Boolean {
         val fragment = currentLyricsFragment?.get() ?: return false
         var refreshed = false
-        var cls: Class<*>? = fragment.javaClass
-        while (cls != null && cls != Any::class.java) {
-            for (method in cls.declaredMethods) {
-                if (method.returnType != Void.TYPE || method.parameterTypes.size != 1) continue
-                if (method.parameterTypes[0] != songInfo.javaClass) continue
-                if (java.lang.reflect.Modifier.isAbstract(method.modifiers)) continue
-                try {
-                    method.isAccessible = true
-                    method.invoke(fragment, songInfo)
-                    refreshed = true
-                } catch (t: Throwable) {
-                    logInfo("Lyrics page refresh ${method.name} failed: ${t.message}")
-                }
+        for (method in HostReflection.songInfoRefreshMethods(fragment.javaClass, songInfo.javaClass)) {
+            try {
+                method.invoke(fragment, songInfo)
+                refreshed = true
+            } catch (t: Throwable) {
+                logInfo("Lyrics page refresh ${method.name} failed: ${t.message}")
             }
-            cls = cls.superclass
         }
         if (!refreshed) {
             logInfo("Lyrics page refresh: no void(SongInfoPtr) method found on the lyrics fragment")
@@ -187,14 +177,9 @@ class LyricsHooks(
         }
 
         try {
-            val lyricsFragClass = ReflectionUtils.findClass(
-                "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
-                cl
-            )
+            val lyricsFragClass = HostReflection.playerLyricsFragment(cl)
             if (lyricsFragClass != null) {
-                val d2Method = ReflectionUtils.findMethod(lyricsFragClass, "E2", java.lang.Boolean.TYPE)
-                    ?: ReflectionUtils.findMethod(lyricsFragClass, "D2", java.lang.Boolean.TYPE)
-                    ?: ReflectionUtils.findMethodBySignature(lyricsFragClass, Void.TYPE, java.lang.Boolean.TYPE)
+                val d2Method = HostReflection.lyricsFragmentEligibilityMethod(lyricsFragClass)
                 d2Method?.let { m ->
                     hookMethod(m) { chain ->
                         currentLyricsFragment = WeakReference(chain.thisObject)
@@ -284,7 +269,7 @@ class LyricsHooks(
                                     logInfo("Failed to resolve lyrics adapter from RecyclerView: ${t.message}")
                                 }
                             }
-                            val vocalId = view.resources.getIdentifier("vocal_ctrl", "id", TARGET_PACKAGE)
+                            val vocalId = HostResources.id(view.resources, "vocal_ctrl")
                             if (vocalId != 0) {
                                 val vocalCtrl = view.findViewById<View>(vocalId)
                                 if (vocalCtrl != null) {
@@ -305,7 +290,7 @@ class LyricsHooks(
                                 }
                             }
 
-                            val badgeId = view.resources.getIdentifier("audio_badge_with_text", "id", TARGET_PACKAGE)
+                            val badgeId = HostResources.id(view.resources, "audio_badge_with_text")
                             val badge = if (badgeId != 0) view.findViewById<View>(badgeId) else null
                             if (badge != null) {
                                 currentLosslessBadge = WeakReference(badge)
@@ -325,10 +310,7 @@ class LyricsHooks(
                 }
 
                 try {
-                    val vacDClass = ReflectionUtils.findClass(
-                        "com.apple.android.music.common.views.VocalAttenuationControl\$d",
-                        cl
-                    )
+                    val vacDClass = HostReflection.vocalAttenuationControlState(cl)
                     if (vacDClass != null) {
                         // The host has exactly one `void(VocalAttenuationControl.d)` method: the
                         // karaoke-badge updater (C2 in 7.0/7.1). It rewrites the badge text and
@@ -390,22 +372,18 @@ class LyricsHooks(
                 //   fade end      -> an AnimatorListener on the fade animator; the animator's own
                 //                    end callback (Y1 in 7.0.x) does exactly the same thing
                 try {
-                    val songInfoPtrCls = ReflectionUtils.findClass(
-                        "com.apple.android.music.ttml.javanative.model.SongInfo\$SongInfoPtr",
-                        cl
-                    ) ?: ReflectionUtils.findClass(
-                        "com.apple.android.music.ttml.SongInfo\$SongInfoPtr",
-                        cl
-                    ) ?: ReflectionUtils.findReferencedType(lyricsFragClass, "SongInfo\$SongInfoPtr")
+                    val songInfoPtrCls = HostReflection.songInfoPtr(cl, lyricsFragClass)
                     if (songInfoPtrCls != null) {
-                        val songRefreshMethods = ReflectionUtils.findMethodsBySignature(
-                            lyricsFragClass, java.lang.Void.TYPE, songInfoPtrCls
+                        val songRefreshMethods = HostReflection.songInfoRefreshMethods(
+                            lyricsFragClass,
+                            songInfoPtrCls
                         )
                         for (method in songRefreshMethods) {
                             hookMethod(method) { chain ->
                                 val res = chain.proceed()
-                                val translationsId = currentLyricsView?.get()?.resources
-                                    ?.getIdentifier("translations_button", "id", TARGET_PACKAGE) ?: 0
+                                val translationsId = currentLyricsView?.get()?.let {
+                                    HostResources.id(it.resources, "translations_button")
+                                } ?: 0
                                 val visibleByApp = if (translationsId != 0) {
                                     currentLyricsView?.get()?.findViewById<View>(translationsId)?.visibility != View.GONE
                                 } else {
@@ -527,10 +505,7 @@ class LyricsHooks(
         }
 
         try {
-            val vacClass = ReflectionUtils.findClass(
-                "com.apple.android.music.common.views.VocalAttenuationControl",
-                cl
-            )
+            val vacClass = HostReflection.vocalAttenuationControl(cl)
             if (vacClass != null) {
                 updateVocalAttenuationFloor(vacClass)
 
@@ -608,9 +583,7 @@ class LyricsHooks(
 
     private fun findLyricsRecyclerView(v: View): View? {
         if (lyricsIds.lyricsMainContentId == 0) {
-            try {
-                lyricsIds.lyricsMainContentId = v.resources.getIdentifier("lyrics_main_content", "id", TARGET_PACKAGE)
-            } catch (_: Throwable) {}
+            lyricsIds.lyricsMainContentId = HostResources.id(v.resources, "lyrics_main_content")
         }
         if (lyricsIds.lyricsMainContentId != 0) {
             val found = v.findViewById<View>(lyricsIds.lyricsMainContentId)
@@ -631,9 +604,7 @@ class LyricsHooks(
         if (rv !is ViewGroup) return
 
         if (lyricsIds.lyricsMainContentId == 0) {
-            try {
-                lyricsIds.lyricsMainContentId = rv.resources.getIdentifier("lyrics_main_content", "id", TARGET_PACKAGE)
-            } catch (_: Throwable) {}
+            lyricsIds.lyricsMainContentId = HostResources.id(rv.resources, "lyrics_main_content")
         }
         if (lyricsIds.lyricsMainContentId != 0 && rv.id != lyricsIds.lyricsMainContentId) {
             logInfo("Ignoring non-lyrics RecyclerView: id=${rv.id}, target=$lyricsIds.lyricsMainContentId")
@@ -954,9 +925,7 @@ class LyricsHooks(
                 val rv = chain.getArg(0) as? ViewGroup
                 if (rv != null) {
                     if (lyricsIds.lyricsMainContentId == 0) {
-                        try {
-                            lyricsIds.lyricsMainContentId = rv.resources.getIdentifier("lyrics_main_content", "id", TARGET_PACKAGE)
-                        } catch (_: Throwable) {}
+                        lyricsIds.lyricsMainContentId = HostResources.id(rv.resources, "lyrics_main_content")
                     }
                     if (lyricsIds.lyricsMainContentId == 0 || rv.id == lyricsIds.lyricsMainContentId) {
                         lyricsRecyclerView = WeakReference(rv)

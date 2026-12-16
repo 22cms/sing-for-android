@@ -2,6 +2,7 @@ package org.francasio.sing.hooks
 
 import android.os.Handler
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.HostReflection
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
@@ -326,12 +327,7 @@ internal class LyricsTranslationFallback(
      * later is the only result the lyrics list will rebuild for.
      */
     private fun installGate(viewModel: Any, firstLyrics: Any) {
-        val liveData = try {
-            ReflectionUtils.callMethod(viewModel, "getLyricsResult")
-                ?: ReflectionUtils.getObjectField(viewModel, "mLyricsResult")
-        } catch (_: Throwable) {
-            ReflectionUtils.getObjectField(viewModel, "mLyricsResult")
-        }
+        val liveData = HostReflection.lyricsResultLiveData(viewModel)
         if (liveData == null) {
             logInfo("English translation fallback: lyrics result not reachable, the list may refresh twice")
             return
@@ -452,19 +448,8 @@ internal class LyricsTranslationFallback(
     }
 
     private fun resolveSystemLyricsLocale(classLoader: ClassLoader?): String? = try {
-        val localeUtil = classLoader?.let {
-            ReflectionUtils.findClass(
-                "com.apple.android.music.playback.util.LocaleUtil",
-                it
-            )
-        } ?: return null
-        val method = localeUtil.declaredMethods.firstOrNull {
-            Modifier.isStatic(it.modifiers) &&
-                it.returnType == String::class.java &&
-                it.parameterTypes.isEmpty() &&
-                it.name == "getSystemLyricsLanguage"
-        } ?: return null
-        method.isAccessible = true
+        val localeUtil = classLoader?.let(HostReflection::localeUtil) ?: return null
+        val method = HostReflection.systemLyricsLanguageMethod(localeUtil) ?: return null
         method.invoke(null) as? String
     } catch (_: Throwable) {
         null

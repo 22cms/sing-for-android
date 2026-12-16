@@ -6,6 +6,7 @@ import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.lyrics.LyricsQuery
 import org.francasio.sing.lyrics.LyricsSourceStore
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.HostReflection
 import org.francasio.sing.util.ReflectionUtils
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
@@ -98,42 +99,22 @@ internal class LyricsHostPipeline(
         synchronized(installLock) {
             if (installed) return
             try {
-                val vmClass = ReflectionUtils.findClass(
-                    "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
-                    classLoader
-                ) ?: return logError("Lyrics pipeline: PlayerLyricsViewModel not found", null)
-                val itemClass = ReflectionUtils.findClass(
-                    "com.apple.android.music.model.PlaybackItem",
-                    classLoader
-                ) ?: return logError("Lyrics pipeline: PlaybackItem not found", null)
-                val parser = ReflectionUtils.findClass(
-                    "com.apple.android.music.ttml.javanative.TTMLParser\$TTMLParserNative",
-                    classLoader
-                ) ?: return logError("Lyrics pipeline: TTMLParserNative not found", null)
-                val ptrClass = ReflectionUtils.findClass(
-                    "com.apple.android.music.ttml.javanative.model.SongInfo\$SongInfoPtr",
-                    classLoader
-                ) ?: ReflectionUtils.findClass(
-                    "com.apple.android.music.ttml.SongInfo\$SongInfoPtr",
-                    classLoader
-                ) ?: ReflectionUtils.findReferencedType(
-                    parser,
-                    "SongInfo\$SongInfoPtr"
-                ) ?: return logError("Lyrics pipeline: SongInfo\$SongInfoPtr not found", null)
+                val vmClass = HostReflection.playerLyricsViewModel(classLoader)
+                    ?: return logError("Lyrics pipeline: PlayerLyricsViewModel not found", null)
+                val itemClass = HostReflection.playbackItem(classLoader)
+                    ?: return logError("Lyrics pipeline: PlaybackItem not found", null)
+                val parser = HostReflection.ttmlParserNative(classLoader)
+                    ?: return logError("Lyrics pipeline: TTMLParserNative not found", null)
+                val ptrClass = HostReflection.songInfoPtr(classLoader, parser)
+                    ?: return logError("Lyrics pipeline: SongInfo\$SongInfoPtr not found", null)
 
                 // Both methods are found by signature, so a rename in the next build cannot
                 // break them: loadLyrics is the view model's only void(PlaybackItem) method,
                 // and the parser's only method that turns a String into SongInfoPtr.
-                val loadMethod = ReflectionUtils.findMethodBySignature(
-                    vmClass,
-                    Void.TYPE,
-                    itemClass
-                ) ?: return logError("Lyrics pipeline: loadLyrics(PlaybackItem) not found", null)
-                val parseMethod = ReflectionUtils.findMethodBySignature(
-                    parser,
-                    ptrClass,
-                    String::class.java
-                ) ?: return logError("Lyrics pipeline: songInfoFromTTML(String) not found", null)
+                val loadMethod = HostReflection.lyricsLoadMethod(vmClass, itemClass)
+                    ?: return logError("Lyrics pipeline: loadLyrics(PlaybackItem) not found", null)
+                val parseMethod = HostReflection.lyricsParseMethod(parser, ptrClass)
+                    ?: return logError("Lyrics pipeline: songInfoFromTTML(String) not found", null)
 
                 hostClassLoader = classLoader
                 loadLyricsMethod = loadMethod
@@ -293,16 +274,10 @@ internal class LyricsHostPipeline(
     }
 
     private fun hookLyricsPublisher(classLoader: ClassLoader) {
-        val extensionsClass = ReflectionUtils.findClass(
-            "com.apple.android.music.utils.ExtensionsKt",
-            classLoader
-        )
-        val mutableLiveDataClass = ReflectionUtils.findClass(
-            "androidx.lifecycle.MutableLiveData",
-            classLoader
-        )
+        val extensionsClass = HostReflection.extensionsKt(classLoader)
+        val mutableLiveDataClass = HostReflection.mutableLiveData(classLoader)
         val setValueMethod = if (extensionsClass != null && mutableLiveDataClass != null) {
-            ReflectionUtils.findMethod(extensionsClass, "x", mutableLiveDataClass, Any::class.java)
+            HostReflection.lyricsPublisherMethod(extensionsClass, mutableLiveDataClass)
         } else {
             null
         }
@@ -520,13 +495,7 @@ internal class LyricsHostPipeline(
         } ?: return false
 
         return try {
-            // Ask the public getter first; the field name is the only part of this path that
-            // could change in a later build.
-            val liveData = try {
-                ReflectionUtils.callMethod(viewModel, "getLyricsResult")
-            } catch (_: Throwable) {
-                null
-            } ?: ReflectionUtils.getObjectField(viewModel, "mLyricsResult") ?: return false
+            val liveData = HostReflection.lyricsResultLiveData(viewModel) ?: return false
             val current = try {
                 ReflectionUtils.callMethod(liveData, "getValue")
             } catch (_: Throwable) {

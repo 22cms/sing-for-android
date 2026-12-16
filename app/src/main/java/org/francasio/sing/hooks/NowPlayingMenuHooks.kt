@@ -12,6 +12,8 @@ import android.view.ViewTreeObserver
 import android.widget.TextView
 import io.github.libxposed.api.XposedInterface
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.HostReflection
+import org.francasio.sing.util.HostResources
 import org.francasio.sing.util.ModuleResources
 import org.francasio.sing.util.ReflectionUtils
 import org.francasio.sing.util.SizedDrawable
@@ -47,7 +49,6 @@ class NowPlayingMenuHooks(
 ) {
     private companion object {
         const val TAG = "AppleMusicSing"
-        const val HOST_PACKAGE = "com.apple.android.music"
         const val MODULE_PACKAGE = "org.francasio.sing"
         const val FALLBACK_TITLE = "Sing Settings"
         const val FALLBACK_LYRICS_SOURCE_TITLE = "Lyrics from: %1\$s"
@@ -81,10 +82,7 @@ class NowPlayingMenuHooks(
     fun install(cl: ClassLoader, hookMethod: (Executable, (XposedInterface.Chain) -> Any?) -> Unit) {
         hookMethodRef = hookMethod
 
-        val sheetClass = ReflectionUtils.findClass(
-            "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
-            cl
-        )
+        val sheetClass = HostReflection.actionSheetDialogFragment(cl)
         if (sheetClass == null) {
             logError("ActionSheetDialogFragment not found; Sing Settings menu row disabled", null)
             return
@@ -219,8 +217,7 @@ class NowPlayingMenuHooks(
         val screenHeight = decor.height
         if (screenHeight <= 0) return false
 
-        val sheetId = activity.resources
-            .getIdentifier("player_sheet_container", "id", HOST_PACKAGE)
+        val sheetId = HostResources.id(activity.resources, "player_sheet_container")
         if (sheetId == 0) return false
         val sheet = decor.findViewById<View>(sheetId) ?: return false
         if (!sheet.isShown) {
@@ -231,8 +228,7 @@ class NowPlayingMenuHooks(
         val location = IntArray(2)
         sheet.getLocationOnScreen(location)
         val topFraction = location[1].toFloat() / screenHeight
-        val coordinatorId = activity.resources
-            .getIdentifier("player_coordinator", "id", HOST_PACKAGE)
+        val coordinatorId = HostResources.id(activity.resources, "player_coordinator")
         val coordinator = if (coordinatorId != 0) {
             decor.findViewById<View>(coordinatorId)
         } else {
@@ -317,7 +313,7 @@ class NowPlayingMenuHooks(
             return
         }
 
-        val listId = sheetView.resources.getIdentifier("action_sheet_list", "id", HOST_PACKAGE)
+        val listId = HostResources.id(sheetView.resources, "action_sheet_list")
         val list = if (listId != 0) sheetView.findViewById<View>(listId) else null
 
         // The sheet's own view model exposes getDataSource(), a Kotlin getter whose name does
@@ -614,7 +610,7 @@ class NowPlayingMenuHooks(
 
     private fun hostColor(context: Context, name: String): Int? {
         return try {
-            val id = context.resources.getIdentifier(name, "color", HOST_PACKAGE)
+            val id = HostResources.id(context.resources, name, "color")
             if (id == 0) null else context.getColor(id)
         } catch (_: Throwable) {
             null
