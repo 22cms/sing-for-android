@@ -52,7 +52,7 @@ object TtmlBuilder {
     private const val MAIN_AGENT = "v1"
 
     /** Standalone background lines, kept apart from the main singer. */
-    private const val OTHER_AGENT = "v1000"
+    private const val OTHER_AGENT = "v2000"
 
     /** A last word shorter than this counts as broken timing, not as a short word. */
     private const val SHORT_WORD_MS = 100L

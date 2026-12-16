@@ -335,12 +335,12 @@ class TtmlBuilderTest {
         val ttml = LyricsFetcher.spicyTtml(body)!!
 
         assertWellFormed(ttml)
-        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v1000\"/>"))
+        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v2000\"/>"))
         assertFalse(ttml.contains("x-bg"))
         assertTrue(
             ttml.contains(
                 "<p begin=\"00:00:00.390\" end=\"00:00:02.564\" itunes:key=\"L1\" " +
-                    "ttm:agent=\"v1000\">"
+                    "ttm:agent=\"v2000\">"
             )
         )
         assertTrue(ttml.contains(">(Sei</span>"))
@@ -348,7 +348,7 @@ class TtmlBuilderTest {
         assertTrue(
             ttml.contains(
                 "<p begin=\"00:00:02.889\" end=\"00:00:05.131\" itunes:key=\"L2\" " +
-                    "ttm:agent=\"v1000\">"
+                    "ttm:agent=\"v2000\">"
             )
         )
         assertTrue(ttml.contains(">(Suona</span>"))
@@ -379,7 +379,7 @@ class TtmlBuilderTest {
         assertTrue(
             ttml.contains(
                 "<p begin=\"00:00:03.500\" end=\"00:00:05.000\" itunes:key=\"L2\" " +
-                    "ttm:agent=\"v1000\">"
+                    "ttm:agent=\"v2000\">"
             )
         )
         assertTrue(ttml.contains(">(after)</span>"))
@@ -414,8 +414,8 @@ class TtmlBuilderTest {
         val ttml = TtmlBuilder.fromTimedLines(listOf(line))!!
 
         assertWellFormed(ttml)
-        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v1000\"/>"))
-        assertTrue(ttml.contains("ttm:agent=\"v1000\">(ah)</p>"))
+        assertTrue(ttml.contains("<ttm:agent type=\"other\" xml:id=\"v2000\"/>"))
+        assertTrue(ttml.contains("ttm:agent=\"v2000\">(ah)</p>"))
         assertFalse(ttml.contains("((ah))"))
     }
 
