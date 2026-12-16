@@ -298,6 +298,16 @@ object LyricsFetcher {
             append("&format=json&level=word")
         }
         val body = getJson(LRC_MUX_CLIENT, "$LRC_MUX_BASE/get?$params") ?: return null
+        return lrcMuxAnswer(body)
+    }
+
+    /**
+     * Turns an LRCMux word-timed answer into TTML. Its sources write spaces differently:
+     * KuGou leaves a trailing space on Latin words, but splits CJK into single characters
+     * with no spaces between them and uses a whitespace-only word where a real space belongs.
+     * Only the spaces the provider sent are kept, so CJK characters do not gain spaces.
+     */
+    internal fun lrcMuxAnswer(body: JSONObject): FetchedLyrics? {
         val lines = body.optJSONArray("lines") ?: return null
         val parsed = ArrayList<TtmlBuilder.TimedLine>(lines.length())
         for (index in 0 until lines.length()) {
@@ -309,15 +319,26 @@ object LyricsFetcher {
             if (start < 0L || end <= start) continue
             val words = line.optJSONArray("words")
             val parsedWords = ArrayList<TtmlBuilder.TimedWord>()
+            var spaceAfterPrevious = false
             if (words != null) {
                 for (wordIndex in 0 until words.length()) {
                     val word = words.optJSONObject(wordIndex) ?: continue
-                    val wordText = word.optString("text", "")
-                    if (wordText.isBlank()) continue
+                    val rawWordText = word.optString("text", "")
+                    val wordText = rawWordText.trim()
+                    if (wordText.isEmpty()) {
+                        // A whitespace-only token marks a real space between CJK characters.
+                        if (rawWordText.isNotEmpty()) spaceAfterPrevious = true
+                        continue
+                    }
                     val wordStart = word.optLong("start", -1L)
                     val wordEnd = word.optLong("end", -1L)
                     if (wordStart < 0L || wordEnd <= wordStart) continue
-                    parsedWords.add(TtmlBuilder.TimedWord(wordText, wordStart, wordEnd))
+                    val spaceBefore = parsedWords.isNotEmpty() &&
+                        (spaceAfterPrevious || rawWordText.firstOrNull()?.isWhitespace() == true)
+                    parsedWords.add(
+                        TtmlBuilder.TimedWord(wordText, wordStart, wordEnd, spaceBefore)
+                    )
+                    spaceAfterPrevious = rawWordText.lastOrNull()?.isWhitespace() == true
                 }
             }
             parsed.add(TtmlBuilder.TimedLine(text, start, end, parsedWords))

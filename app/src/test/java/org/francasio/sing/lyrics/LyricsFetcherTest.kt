@@ -69,6 +69,83 @@ class LyricsFetcherTest {
     }
 
     @Test
+    fun lrcMuxKeepsCjkCharactersTogetherButKeepsProviderSpaces() {
+        val body = JSONObject(
+            """
+            {
+              "meta": {"source": {"name": "KuGou"}},
+              "lines": [
+                {
+                  "text": "流れてく",
+                  "start": 56256,
+                  "end": 58647,
+                  "words": [
+                    {"text": "流", "start": 56256, "end": 56435},
+                    {"text": "れ", "start": 56435, "end": 56636},
+                    {"text": "て", "start": 56636, "end": 56829},
+                    {"text": "く", "start": 56829, "end": 58647}
+                  ]
+                },
+                {
+                  "text": "すべて 変える",
+                  "start": 108203,
+                  "end": 111301,
+                  "words": [
+                    {"text": "す", "start": 108203, "end": 108393},
+                    {"text": "べ", "start": 108393, "end": 108625},
+                    {"text": "て", "start": 108625, "end": 108801},
+                    {"text": " ", "start": 108801, "end": 108811},
+                    {"text": "変", "start": 108811, "end": 108980},
+                    {"text": "え", "start": 108980, "end": 109303},
+                    {"text": "る", "start": 109303, "end": 111301}
+                  ]
+                },
+                {
+                  "text": "We're no strangers",
+                  "start": 19311,
+                  "end": 22362,
+                  "words": [
+                    {"text": "We're ", "start": 19311, "end": 19539},
+                    {"text": "no ", "start": 19539, "end": 19715},
+                    {"text": "strangers", "start": 19715, "end": 22362}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val answer = LyricsFetcher.lrcMuxAnswer(body)
+        assertNotNull(answer)
+        val ttml = answer!!.ttml
+        assertEquals("KuGou", answer.detail)
+        // Single-character CJK words stay glued together with no inserted spaces.
+        assertTrue(
+            ttml.contains(
+                ">流</span><span begin=\"00:00:56.435\" end=\"00:00:56.636\">れ</span>"
+            )
+        )
+        assertTrue(
+            ttml.contains(
+                ">て</span><span begin=\"00:00:56.829\" end=\"00:00:58.647\">く</span>"
+            )
+        )
+        // A whitespace-only word still separates the two CJK phrases.
+        assertTrue(
+            ttml.contains(
+                ">て</span> <span begin=\"00:01:48.811\" end=\"00:01:48.980\">変</span>"
+            )
+        )
+        // Trailing spaces on Latin words become one space between spans, not two.
+        assertTrue(
+            ttml.contains(
+                ">We're</span> <span begin=\"00:00:19.539\" end=\"00:00:19.715\">no</span>"
+            )
+        )
+        assertFalse(ttml.contains("</span>  <span"))
+    }
+
+    @Test
     fun titlesMatchAcrossPunctuationAndSuffixes() {
         assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush", "crushcrushcrush"))
         assertTrue(LyricsFetcher.sameTitle("Crushcrushcrush (Album Version)", "crushcrushcrush"))
