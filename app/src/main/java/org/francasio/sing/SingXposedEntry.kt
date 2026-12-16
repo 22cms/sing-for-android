@@ -25,6 +25,7 @@ import org.francasio.sing.hooks.NowPlayingMenuHooks
 import org.francasio.sing.hooks.VocalControlHooks
 import org.francasio.sing.hooks.VocalControlState
 import org.francasio.sing.update.UpdatePopupInjector
+import org.francasio.sing.util.DeviceHelper
 import org.francasio.sing.util.HostReflection
 import org.francasio.sing.util.HostResources
 import org.francasio.sing.util.ModuleResources
@@ -1149,7 +1150,7 @@ class SingXposedEntry : XposedModule() {
             "persist.sys.lsposed.version"
         )
         for (prop in lspProps) {
-            val value = getSystemProp(prop)
+            val value = DeviceHelper.getSystemProperty(prop)
             if (value.isNotEmpty()) {
                 return if (value.startsWith("LSPosed", ignoreCase = true)) value else "LSPosed $value"
             }
@@ -1157,7 +1158,7 @@ class SingXposedEntry : XposedModule() {
 
         val edProps = listOf("ro.edxposed.version", "edxposed.version")
         for (prop in edProps) {
-            val value = getSystemProp(prop)
+            val value = DeviceHelper.getSystemProperty(prop)
             if (value.isNotEmpty()) {
                 return if (value.startsWith("EdXposed", ignoreCase = true)) value else "EdXposed $value"
             }
@@ -1165,16 +1166,5 @@ class SingXposedEntry : XposedModule() {
 
         return "LibXposed API 102"
     }
-
-    private fun getSystemProp(key: String): String {
-        return try {
-            val spClass = Class.forName("android.os.SystemProperties")
-            val getMethod = spClass.getMethod("get", String::class.java)
-            (getMethod.invoke(null, key) as? String)?.trim() ?: ""
-        } catch (_: Throwable) {
-            ""
-        }
-    }
-
 
 }

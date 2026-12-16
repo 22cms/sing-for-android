@@ -77,23 +77,14 @@ class SingAudioProcessor(
         private const val BURST_STEP_LIMIT = 32
 
         // ExoPlayer Encoding Constants
-        const val ENCODING_PCM_16BIT = 2
-        const val ENCODING_PCM_FLOAT = 4
-        const val ENCODING_PCM_24BIT = 0x20000000 // 536,870,912
-        const val ENCODING_PCM_32BIT = 0x30000000 // 805,306,368
+        const val ENCODING_PCM_16BIT = PcmEncoding.ENCODING_PCM_16BIT
+        const val ENCODING_PCM_FLOAT = PcmEncoding.ENCODING_PCM_FLOAT
+        const val ENCODING_PCM_24BIT = PcmEncoding.ENCODING_PCM_24BIT
+        const val ENCODING_PCM_32BIT = PcmEncoding.ENCODING_PCM_32BIT
 
-        private fun isSupportedEncoding(encoding: Int): Boolean = when (encoding) {
-            ENCODING_PCM_16BIT, ENCODING_PCM_FLOAT, ENCODING_PCM_24BIT, ENCODING_PCM_32BIT -> true
-            else -> false
-        }
+        private fun isSupportedEncoding(encoding: Int): Boolean = PcmEncoding.isSupported(encoding)
 
-        fun getBytesPerSample(encoding: Int): Int = when (encoding) {
-            ENCODING_PCM_16BIT -> 2
-            ENCODING_PCM_FLOAT -> 4
-            ENCODING_PCM_24BIT -> 3
-            ENCODING_PCM_32BIT -> 4
-            else -> 2
-        }
+        fun getBytesPerSample(encoding: Int): Int = PcmEncoding.bytesPerSample(encoding)
 
         /**
          * Safe fallback pass-through supporting 16-bit, 24-bit, 32-bit int, and float PCM.

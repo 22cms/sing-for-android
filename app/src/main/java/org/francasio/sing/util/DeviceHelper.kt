@@ -42,13 +42,28 @@ object DeviceHelper {
         return packageInfo.versionName
     }
 
+    /** Raw version name for [packageName], or null when unavailable. */
+    internal fun getRawVersionName(context: Context, packageName: String = context.packageName): String? =
+        try {
+            getVersionName(context, packageName)
+        } catch (_: Throwable) {
+            null
+        }
+
+    /**
+     * Raw module version name: the module package first, falling back to the
+     * context package only when the module package lookup fails.
+     */
+    internal fun getModuleRawVersionName(context: Context): String? =
+        try {
+            getVersionName(context, "org.francasio.sing")
+        } catch (_: Throwable) {
+            getRawVersionName(context)
+        }
+
     /** Display form with the legacy leading `v`, e.g. `v1.3`. */
     fun getAppVersion(context: Context): String {
-        return try {
-            "v${getVersionName(context, context.packageName) ?: "1.0"}"
-        } catch (_: Throwable) {
-            "v1.0"
-        }
+        return "v${getRawVersionName(context) ?: "1.0"}"
     }
 
     fun getSocCandidates(): List<String> = listOfNotNull(

@@ -6,9 +6,9 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.Log
 import java.io.File
-import java.security.MessageDigest
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.util.AtomicFiles
+import org.francasio.sing.util.Hashing
 import org.francasio.sing.util.ModelLoader
 import org.francasio.sing.util.NativeLibDownloader
 import org.francasio.sing.util.NativeEnv
@@ -935,7 +935,7 @@ object OnnxBackendFactory {
             modeTag,
             timeFrames.toString()
         ).joinToString("|")
-        val hash = sha256Hex(keyInput).take(16)
+        val hash = Hashing.sha256Hex(keyInput).take(16)
         val stalePrefix = "qnn_ctx_${safeModelId}_${modeTag}_"
         val baseName = "${stalePrefix}${hash}"
         return QnnContextCacheFiles(
@@ -981,11 +981,6 @@ object OnnxBackendFactory {
         } catch (_: Throwable) {
             QnnPlacement.Kind.UNVERIFIED
         }
-    }
-
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun verifyQnnPlacement(env: OrtEnvironment, session: OrtSession, modelFile: File): QnnPlacement.Kind {

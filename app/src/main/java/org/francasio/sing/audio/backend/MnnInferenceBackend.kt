@@ -3,9 +3,9 @@ package org.francasio.sing.audio.backend
 import android.os.Build
 import android.util.Log
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.util.Hashing
 import org.francasio.sing.util.ModelLoader
 import java.io.File
-import java.security.MessageDigest
 
 internal object MnnCachePaths {
     fun buildPrefix(
@@ -24,8 +24,7 @@ internal object MnnCachePaths {
             lowPrecision.toString(),
             buildFingerprint
         ).joinToString("|")
-        val digest = MessageDigest.getInstance("SHA-256").digest(keyInput.toByteArray(Charsets.UTF_8))
-        val hash = digest.joinToString("") { "%02x".format(it) }.take(16)
+        val hash = Hashing.sha256Hex(keyInput).take(16)
         val prefixName = "mnn_${safeModelId}_"
         val currentPrefix = "${prefixName}${hash}"
         cacheDir.listFiles()?.forEach { existing ->

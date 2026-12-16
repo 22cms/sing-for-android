@@ -110,15 +110,7 @@ object XposedStatus {
 
     /** Raw version name without a `v` prefix; `?` when unavailable. */
     fun getAppVersion(context: Context): String {
-        return try {
-            DeviceHelper.getVersionName(context, "org.francasio.sing") ?: "?"
-        } catch (_: Throwable) {
-            try {
-                DeviceHelper.getVersionName(context, context.packageName) ?: "?"
-            } catch (_: Throwable) {
-                "?"
-            }
-        }
+        return DeviceHelper.getModuleRawVersionName(context) ?: "?"
     }
 
     fun getModuleVersion(context: Context): String {

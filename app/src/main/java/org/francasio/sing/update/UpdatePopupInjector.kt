@@ -8,27 +8,18 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.view.ViewGroup
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.findViewTreeLifecycleOwner
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import org.francasio.sing.R
 import org.francasio.sing.provider.ENGINE_DEBUGGABLE
 import org.francasio.sing.provider.ENGINE_VERSION
 import org.francasio.sing.provider.SingSettings
-import org.francasio.sing.ui.HostLifecycleOwner
+import org.francasio.sing.ui.HostComposeOverlay
 import org.francasio.sing.ui.ReleaseHighlightsSheet
 import org.francasio.sing.ui.ReleaseSheetMode
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
-import org.francasio.sing.util.ModuleResourceContext
 import org.francasio.sing.util.ModuleResources
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -65,8 +56,7 @@ class UpdatePopupInjector(
     private var debugMode = false
 
     private var hostActivity: WeakReference<Activity>? = null
-    private var composeView: WeakReference<ComposeView>? = null
-    private var injectedOwner: HostLifecycleOwner? = null
+    private val overlay = HostComposeOverlay()
 
     fun install(context: Context) {
         if (!installed.compareAndSet(false, true)) return
@@ -152,7 +142,7 @@ class UpdatePopupInjector(
 
     private fun show(activity: Activity, update: UpdateInfo): Boolean {
         if (activity.isFinishing || activity.isDestroyed) return false
-        if (composeView?.get() != null) return true
+        if (overlay.isMounted()) return true
 
         val decor = activity.window?.decorView as? ViewGroup ?: return false
         val moduleResources = ModuleResources.get(activity)
@@ -161,59 +151,35 @@ class UpdatePopupInjector(
             return false
         }
 
-        val moduleContext = ModuleResourceContext(activity, moduleResources)
         val headingRes = ModuleResources
             .getIdentifier(moduleResources, "update_available_heading_sing", "string")
             .takeIf { it != 0 }
             ?: R.string.update_available_heading_sing
-        // Compose's Dialog (used by ModalBottomSheet) derives its window context
-        // from LocalView.current.context, so the ComposeView itself must carry
-        // module resources, not just the LocalContext below.
-        val view = ComposeView(moduleContext)
-        // Compose resolves the lifecycle owner from the window's root view, not
-        // from the ComposeView we add. Tag the decor too, otherwise composition
-        // creation throws "ViewTreeLifecycleOwner not found". Ignore a destroyed
-        // fallback owner left behind by an earlier popup.
-        val existingOwner = decor.findViewTreeLifecycleOwner()
-        if (existingOwner == null || existingOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
-            HostLifecycleOwner().also {
-                injectedOwner = it
-                decor.setViewTreeLifecycleOwner(it)
-                view.setViewTreeLifecycleOwner(it)
-                decor.setViewTreeSavedStateRegistryOwner(it)
-                view.setViewTreeSavedStateRegistryOwner(it)
-            }
-        } else {
-            view.setViewTreeLifecycleOwner(existingOwner)
-            (existingOwner as? SavedStateRegistryOwner)?.let { view.setViewTreeSavedStateRegistryOwner(it) }
-        }
 
-        view.setContent {
-            CompositionLocalProvider(LocalContext provides moduleContext) {
-                AppleMusicSingTheme(
-                    darkTheme = true,
-                    dynamicColor = false
-                ) {
-                    var visible by remember { mutableStateOf(true) }
-                    if (visible) {
-                        ReleaseHighlightsSheet(
-                            mode = ReleaseSheetMode.UpdateAvailable(update),
-                            updateHeadingRes = headingRes,
-                            onDismiss = {
-                                visible = false
-                                dismiss(defer = true, update = update)
-                            },
-                            onPrimaryAction = {
-                                visible = false
-                                dismiss(defer = false, update = update)
-                                openRelease(activity, update.releaseUrl)
-                            },
-                            onSecondaryAction = {
-                                visible = false
-                                dismiss(defer = true, update = update)
-                            }
-                        )
-                    }
+        overlay.mount(activity, decor, moduleResources) {
+            AppleMusicSingTheme(
+                darkTheme = true,
+                dynamicColor = false
+            ) {
+                var visible by remember { mutableStateOf(true) }
+                if (visible) {
+                    ReleaseHighlightsSheet(
+                        mode = ReleaseSheetMode.UpdateAvailable(update),
+                        updateHeadingRes = headingRes,
+                        onDismiss = {
+                            visible = false
+                            dismiss(defer = true, update = update)
+                        },
+                        onPrimaryAction = {
+                            visible = false
+                            dismiss(defer = false, update = update)
+                            openRelease(activity, update.releaseUrl)
+                        },
+                        onSecondaryAction = {
+                            visible = false
+                            dismiss(defer = true, update = update)
+                        }
+                    )
                 }
             }
         }
@@ -221,8 +187,6 @@ class UpdatePopupInjector(
         // The card itself is drawn by ModalBottomSheet in its own dialog window.
         // A tiny host view is enough to keep the composition alive without
         // covering or intercepting touches on Apple Music.
-        decor.addView(view, ViewGroup.LayoutParams(1, 1))
-        composeView = WeakReference(view)
         hostActivity = WeakReference(activity)
         logInfo("Showing update popup inside Apple Music")
         return true
@@ -239,14 +203,8 @@ class UpdatePopupInjector(
     }
 
     private fun removeInjectedView() {
-        composeView?.get()?.let { view ->
-            (view.parent as? ViewGroup)?.removeView(view)
-            runCatching { view.disposeComposition() }
-        }
-        composeView = null
+        overlay.unmount()
         hostActivity = null
-        injectedOwner?.destroy()
-        injectedOwner = null
     }
 
     private fun openRelease(activity: Activity, url: String) {
