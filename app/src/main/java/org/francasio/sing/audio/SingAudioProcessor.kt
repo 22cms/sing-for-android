@@ -1,6 +1,7 @@
 package org.francasio.sing.audio
 
 import android.content.Context
+import android.os.Handler
 import android.util.Log
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.util.ModelLoader
@@ -8,6 +9,8 @@ import org.francasio.sing.util.NativeLibDownloader
 import org.francasio.sing.util.ReflectionUtils
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -70,8 +73,8 @@ class SingAudioProcessor(
 ) {
     companion object {
         private const val TAG = "AppleSing_Processor"
-        private const val BURST_BUDGET_NS = 300_000_000L
         private const val BURST_IDLE_TIMEOUT_NS = 50_000_000L
+        private const val BURST_STEP_LIMIT = 32
 
         // ExoPlayer Encoding Constants
         const val ENCODING_PCM_16BIT = 2
@@ -631,48 +634,183 @@ class SingAudioProcessor(
     val needsBurst: Boolean
         get() = isEnabled && (aiEngine?.needsBurst == true)
 
+    private class BurstDrive {
+        var scheduled = false
+        var buffers = 0
+        var pumps = 0
+        var startNs = 0L
+        var lastProgressNs = 0L
+    }
+
+    private val burstDrives = Collections.synchronizedMap(WeakHashMap<Any, BurstDrive>())
+
     /**
      * Bounded burst decoding on SVAudioRendererV2 to prime initial chunks quickly
      * and maintain a healthy cushion of processed audio.
+     *
+     * Initial priming is driven through the renderer's own Handler rather than a
+     * blocking loop inside render(): SVAudioRendererV2's native decoder frees its
+     * five input buffers through Handler messages on that same looper, so blocking
+     * here stalls decoding after five packets.
      */
     fun maybeBurstDecode(rendererObj: Any) {
         val engine = aiEngine ?: return
         if (!isEnabled || !engine.needsBurst) return
 
-        val startNs = System.nanoTime()
-        val deadlineNs = startNs + BURST_BUDGET_NS
-        var lastProgressNs = startNs
-        var burstCount = 0
+        if (engine.isReady) {
+            // Steady-state burst (time-domain / VR cushion refill). Keep the
+            // original single non-blocking pass per render tick.
+            runImmediateBurst(rendererObj, engine)
+            return
+        }
+
+        val handler = try {
+            ReflectionUtils.getObjectField(rendererObj, "handler") as? Handler
+        } catch (_: Throwable) {
+            null
+        }
+        if (handler == null || handler.looper != android.os.Looper.myLooper()) {
+            runImmediateBurst(rendererObj, engine)
+            return
+        }
+
+        val state = synchronized(burstDrives) {
+            val existing = burstDrives[rendererObj]
+            if (existing != null) {
+                existing
+            } else {
+                BurstDrive().also { burstDrives[rendererObj] = it }
+            }
+        }
+        if (state.scheduled) return
+        state.scheduled = true
+        val now = System.nanoTime()
+        if (state.startNs == 0L) {
+            state.startNs = now
+            state.buffers = 0
+            state.pumps = 0
+        }
+        state.lastProgressNs = now
+        postBurstPump(handler, rendererObj, engine, state, 0L)
+    }
+
+    private fun postBurstPump(
+        handler: Handler,
+        rendererObj: Any,
+        engine: AiStemSeparationEngine,
+        state: BurstDrive,
+        delayMs: Long
+    ) {
+        val run = Runnable { pumpBurst(handler, rendererObj, engine, state) }
+        val posted = if (delayMs > 0L) handler.postDelayed(run, delayMs) else handler.post(run)
+        if (!posted) {
+            clearBurstDrive(rendererObj, state, engine, false)
+        }
+    }
+
+    private fun clearBurstDrive(
+        rendererObj: Any,
+        state: BurstDrive,
+        engine: AiStemSeparationEngine,
+        logSummary: Boolean
+    ) {
+        state.scheduled = false
+        if (logSummary && state.buffers > 0) {
+            val elapsedMs = (System.nanoTime() - state.startNs) / 1_000_000L
+            Log.d(
+                TAG,
+                "Burst-decoded ${state.buffers} audio buffers for Chunk 0 priming " +
+                    "(${elapsedMs} ms, ${state.pumps} handler steps)"
+            )
+        }
+        state.startNs = 0L
+        state.buffers = 0
+        state.pumps = 0
+        synchronized(burstDrives) {
+            if (burstDrives[rendererObj] === state) burstDrives.remove(rendererObj)
+        }
+    }
+
+    private fun pumpBurst(
+        handler: Handler,
+        rendererObj: Any,
+        engine: AiStemSeparationEngine,
+        state: BurstDrive
+    ) {
+        state.pumps++
+        var progressed = false
+        var rescheduleDelayMs = -1L
         try {
-            while (isEnabled && engine.needsBurst && System.nanoTime() < deadlineNs) {
+            if (!isEnabled || aiEngine !== engine || !engine.needsBurst ||
+                ReflectionUtils.getObjectField(rendererObj, "handler") !== handler
+            ) {
+                clearBurstDrive(rendererObj, state, engine, true)
+                return
+            }
+            var iterations = 0
+            while (iterations < BURST_STEP_LIMIT && isEnabled && aiEngine === engine && engine.needsBurst) {
                 val beforeInput = engine.inputFramesWritten
                 val hasOutput = ReflectionUtils.callMethod(rendererObj, "consumeDecoderOutputBuffers") as? Boolean ?: false
                 ReflectionUtils.callMethod(rendererObj, "consumeFromInputStream")
                 val afterInput = engine.inputFramesWritten
+                iterations++
                 if (afterInput > beforeInput) {
-                    burstCount++
-                    lastProgressNs = System.nanoTime()
+                    state.buffers++
+                    state.lastProgressNs = System.nanoTime()
+                    progressed = true
                 } else if (hasOutput) {
-                    // The sink rejected the buffer (AudioTrack full) or the engine
-                    // cannot accept input yet; retrying in this loop cannot help.
-                    break
-                } else if (System.nanoTime() - lastProgressNs > BURST_IDLE_TIMEOUT_NS) {
+                    // Sink rejected the buffer (AudioTrack full) or engine cannot
+                    // accept input yet; let the next render retry later.
                     break
                 } else {
-                    // The native decoder produces buffers asynchronously. Poll briefly
-                    // instead of waiting for the next render tick, which can be tens of
-                    // milliseconds away during an audio underrun.
-                    try {
-                        Thread.sleep(1L)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
+                    // Native decoder has not produced the next output buffer yet.
+                    if (System.nanoTime() - state.lastProgressNs < BURST_IDLE_TIMEOUT_NS) {
+                        rescheduleDelayMs = 1L
                     }
+                    break
+                }
+            }
+            if (isEnabled && aiEngine === engine && engine.needsBurst && rescheduleDelayMs < 0L) {
+                if (iterations >= BURST_STEP_LIMIT && progressed) {
+                    rescheduleDelayMs = 1L
+                } else if (progressed) {
+                    // Yield to decoder bufferToBeFilled messages before continuing.
+                    rescheduleDelayMs = 1L
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error during burst decode: ${t.message}")
+        }
+
+        val stillPriming = isEnabled && aiEngine === engine && engine.needsBurst
+        if (!stillPriming) {
+            clearBurstDrive(rendererObj, state, engine, true)
+        } else if (rescheduleDelayMs >= 0L) {
+            postBurstPump(handler, rendererObj, engine, state, rescheduleDelayMs)
+        } else {
+            clearBurstDrive(rendererObj, state, engine, false)
+        }
+    }
+
+    private fun runImmediateBurst(rendererObj: Any, engine: AiStemSeparationEngine) {
+        try {
+            var burstCount = 0
+            var iterations = 0
+            while (iterations < BURST_STEP_LIMIT && isEnabled && aiEngine === engine && engine.needsBurst) {
+                val beforeInput = engine.inputFramesWritten
+                val hasOutput = ReflectionUtils.callMethod(rendererObj, "consumeDecoderOutputBuffers") as? Boolean ?: false
+                ReflectionUtils.callMethod(rendererObj, "consumeFromInputStream")
+                iterations++
+                if (engine.inputFramesWritten > beforeInput) {
+                    burstCount++
+                } else if (hasOutput) {
+                    break
+                } else {
+                    break
                 }
             }
             if (burstCount > 0) {
-                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                Log.d(TAG, "Burst-decoded $burstCount audio buffers for Chunk 0 priming (${elapsedMs} ms)")
+                Log.d(TAG, "Burst-decoded $burstCount audio buffers for cushion refill")
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Error during burst decode: ${t.message}")
