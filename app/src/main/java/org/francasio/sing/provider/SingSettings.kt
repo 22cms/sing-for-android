@@ -1,6 +1,5 @@
 package org.francasio.sing.provider
 
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -65,7 +64,6 @@ object SingSettings {
     const val KEY_ACTIVE_PROVIDER = "active_provider"
 
     const val ENGINE_ONNX = "onnx"
-    const val ENGINE_LITERT = "litert"
     const val ENGINE_NATIVE = "native"
     const val ENGINE_MNN = "mnn"
 
@@ -893,7 +891,6 @@ object SingSettings {
     }
 
     // Called by SingAudioProcessor (inside Apple Music process)
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun initInAppleMusic(context: Context, managerInfo: String? = null, onChanged: () -> Unit) {
         onChangeCallback = onChanged
 

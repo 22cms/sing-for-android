@@ -23,6 +23,8 @@ import androidx.compose.runtime.setValue
 
 object ModelLoader {
     private const val TAG = "AppleSing_ModelLoader"
+    // Legacy engine id from the removed LiteRT/GPU path; stale catalogs may still list it.
+    private const val LEGACY_LITERT_ENGINE = "litert"
     internal const val MIN_MODEL_BYTES = 1024L * 1024L
     private const val HUGGINGFACE_MODELS_JSON_URL =
         "https://huggingface.co/Francasio/sing-android-weights-db/resolve/main/models.json"
@@ -574,7 +576,7 @@ object ModelLoader {
                     // massively (>1.1 GB OpenCL heap on the measured device) and isn't
                     // faster than the CPU ONNX path. Drop any lingering LiteRT variant
                     // here so stale catalogs also stop surfacing it in the picker.
-                    if (engine.equals(SingSettings.ENGINE_LITERT, ignoreCase = true)) continue
+                    if (engine.equals(LEGACY_LITERT_ENGINE, ignoreCase = true)) continue
                     if (!isEngineCompatible(engine, networkType)) {
                         Log.w(TAG, "Skipping version $vId of model $mId: engine $engine does not support network $networkType")
                         continue
