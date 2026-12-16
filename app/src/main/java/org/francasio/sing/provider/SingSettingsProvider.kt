@@ -63,6 +63,24 @@ class SingSettingsProvider : ContentProvider() {
                 SingSettings.saveHeartbeat(ctx, ts, manager, activeProvider, engineVersion)
                 Bundle().apply { putBoolean("success", true) }
             }
+            SingSettings.METHOD_GET_WHATS_NEW -> {
+                val shouldShow = runCatching {
+                    WhatsNewStore.evaluateLaunch(ctx).shouldShow
+                }.getOrElse { t ->
+                    android.util.Log.w(
+                        "AppleSing_Provider",
+                        "Could not evaluate what's new state: ${t.message}"
+                    )
+                    false
+                }
+                Bundle().apply {
+                    putBoolean(SingSettings.KEY_WHATS_NEW_SHOULD_SHOW, shouldShow)
+                }
+            }
+            SingSettings.METHOD_MARK_WHATS_NEW_SEEN -> {
+                WhatsNewStore.markSeen(ctx)
+                Bundle().apply { putBoolean("success", true) }
+            }
             SingSettings.METHOD_SET_SETTING -> {
                 if (extras != null) {
                     val key = extras.getString("key")

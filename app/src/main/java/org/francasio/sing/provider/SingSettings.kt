@@ -74,6 +74,9 @@ object SingSettings {
     const val METHOD_GET_SETTINGS = "getSettings"
     const val METHOD_SET_SETTING = "setSetting"
     const val METHOD_HEARTBEAT = "heartbeat"
+    const val METHOD_GET_WHATS_NEW = "getWhatsNew"
+    const val METHOD_MARK_WHATS_NEW_SEEN = "markWhatsNewSeen"
+    const val KEY_WHATS_NEW_SHOULD_SHOW = "whats_new_should_show"
 
     const val DEFAULT_MODEL_ID = ""
     private const val MODULE_PACKAGE = "org.francasio.sing"

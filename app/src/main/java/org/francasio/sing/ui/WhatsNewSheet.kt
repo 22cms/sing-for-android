@@ -88,11 +88,14 @@ fun ReleaseHighlightsSheet(
     onDismiss: () -> Unit,
     onPrimaryAction: () -> Unit,
     onSecondaryAction: () -> Unit = onDismiss,
-    updateHeadingRes: Int = R.string.update_available_heading
+    updateHeadingRes: Int = R.string.update_available_heading,
+    whatsNewVersion: String? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
-    val appVersion = remember(context) { XposedStatus.getAppVersion(context) }
+    val appVersion = remember(context, whatsNewVersion) {
+        whatsNewVersion ?: XposedStatus.getAppVersion(context)
+    }
     val buttonTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
     var isConfirming by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()

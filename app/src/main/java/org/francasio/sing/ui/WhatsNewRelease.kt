@@ -27,4 +27,14 @@ internal object WhatsNewRelease {
         lastUpdateTime: Long,
         isMinorUpdate: Boolean = false
     ): Boolean = !isMinorUpdate && isAppUpdated(lastSeenRelease, firstInstallTime, lastUpdateTime)
+
+    /**
+     * Fresh installs and minor updates never show the sheet; record the current
+     * marker anyway so a later major update compares against this release.
+     */
+    fun shouldMarkSeenOnLaunch(
+        shouldShow: Boolean,
+        isUpdated: Boolean,
+        lastSeenRelease: String?
+    ): Boolean = !shouldShow && (isUpdated || lastSeenRelease == null)
 }

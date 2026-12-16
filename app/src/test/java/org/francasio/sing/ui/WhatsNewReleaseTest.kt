@@ -27,4 +27,11 @@ class WhatsNewReleaseTest {
         assertTrue(WhatsNewRelease.isAppUpdated("previous-release", 100, 200))
         assertTrue(WhatsNewRelease.shouldShow("previous-release", 100, 200, isMinorUpdate = false))
     }
+
+    @Test fun marksCurrentReleaseSeenOnFreshInstallAndMinorUpdate() {
+        assertTrue(WhatsNewRelease.shouldMarkSeenOnLaunch(false, false, null))
+        assertTrue(WhatsNewRelease.shouldMarkSeenOnLaunch(false, true, "previous-release"))
+        assertFalse(WhatsNewRelease.shouldMarkSeenOnLaunch(true, true, "previous-release"))
+        assertFalse(WhatsNewRelease.shouldMarkSeenOnLaunch(false, false, WhatsNewRelease.RELEASE_MARKER))
+    }
 }

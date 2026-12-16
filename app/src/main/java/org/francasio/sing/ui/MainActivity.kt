@@ -1,6 +1,7 @@
 package org.francasio.sing.ui
 
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.BackEventCompat
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.francasio.sing.provider.SingSettings
+import org.francasio.sing.provider.WhatsNewStore
 import org.francasio.sing.ui.components.BottomTabBar
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
 import org.francasio.sing.ui.theme.BackgroundDark
@@ -118,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private val runtimeDownloadProgressState = mutableFloatStateOf(0f)
     private var runtimeDownloadStarted = false
     private val showWhatsNewState = mutableStateOf(false)
+    private var whatsNewSeenListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private val availableUpdateState = mutableStateOf<UpdateInfo?>(null)
     private val npuUpgradeSuggestionState = mutableStateOf<ModelLoader.ModelInfo?>(null)
 
@@ -161,21 +164,11 @@ class MainActivity : ComponentActivity() {
         handleScreenIntent(intent)
 
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
-        val whatsNewPrefs = getSharedPreferences(WhatsNewRelease.PREFS_NAME, MODE_PRIVATE)
-        val lastSeenRelease = whatsNewPrefs.getString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, null)
-        val isUpdated = WhatsNewRelease.isAppUpdated(
-            lastSeenRelease,
-            packageInfo.firstInstallTime,
-            packageInfo.lastUpdateTime
-        )
-        showWhatsNewState.value = WhatsNewRelease.shouldShow(
-            lastSeenRelease,
-            packageInfo.firstInstallTime,
-            packageInfo.lastUpdateTime,
-            isMinorUpdate = org.francasio.sing.provider.IS_MINOR_UPDATE
-        )
-        if (!showWhatsNewState.value && (isUpdated || lastSeenRelease == null)) {
-            whatsNewPrefs.edit().putString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, WhatsNewRelease.RELEASE_MARKER).apply()
+        val whatsNewLaunch = WhatsNewStore.evaluateLaunch(this)
+        val isUpdated = whatsNewLaunch.isUpdated
+        showWhatsNewState.value = whatsNewLaunch.shouldShow
+        whatsNewSeenListener = WhatsNewStore.registerSeenListener(this) {
+            runOnUiThread { showWhatsNewState.value = false }
         }
 
         SingSettings.loadLocal(this)
@@ -736,15 +729,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (showWhatsNewState.value) {
+                    val dismissWhatsNew = {
+                        WhatsNewStore.markSeen(this@MainActivity)
+                        showWhatsNewState.value = false
+                    }
                     ReleaseHighlightsSheet(
                         mode = ReleaseSheetMode.WhatsNew,
-                        onDismiss = { showWhatsNewState.value = false },
-                        onPrimaryAction = {
-                            whatsNewPrefs.edit()
-                                .putString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, WhatsNewRelease.RELEASE_MARKER)
-                                .apply()
-                            showWhatsNewState.value = false
-                        }
+                        onDismiss = dismissWhatsNew,
+                        onPrimaryAction = dismissWhatsNew
                     )
                 } else if (availableUpdateState.value != null) {
                     availableUpdateState.value?.let { update ->
@@ -1005,6 +997,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (showWhatsNewState.value && WhatsNewStore.isSeen(this)) {
+            showWhatsNewState.value = false
+        }
         SingSettings.loadLocal(this)
         syncUiStatesWithSettings()
         // On upgrade, an ONNX model may already be selected while its runtime
@@ -1125,6 +1120,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         XposedStatus.clearServiceListener()
+        whatsNewSeenListener?.let {
+            WhatsNewStore.unregisterSeenListener(this, it)
+            whatsNewSeenListener = null
+        }
         synchronized(SingSettings) {
             if (SingSettings.onLocalSettingsChanged === localSettingsChangedCallback) {
                 SingSettings.onLocalSettingsChanged = null
