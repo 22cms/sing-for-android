@@ -70,6 +70,8 @@ class SingAudioProcessor(
 ) {
     companion object {
         private const val TAG = "AppleSing_Processor"
+        private const val BURST_BUDGET_NS = 300_000_000L
+        private const val BURST_IDLE_TIMEOUT_NS = 50_000_000L
 
         // ExoPlayer Encoding Constants
         const val ENCODING_PCM_16BIT = 2
@@ -630,23 +632,47 @@ class SingAudioProcessor(
         get() = isEnabled && (aiEngine?.needsBurst == true)
 
     /**
-     * Bounded burst decoding on SVAudioRendererV2 to prime initial chunks in ~50-100ms
+     * Bounded burst decoding on SVAudioRendererV2 to prime initial chunks quickly
      * and maintain a healthy cushion of processed audio.
      */
     fun maybeBurstDecode(rendererObj: Any) {
         val engine = aiEngine ?: return
         if (!isEnabled || !engine.needsBurst) return
 
+        val startNs = System.nanoTime()
+        val deadlineNs = startNs + BURST_BUDGET_NS
+        var lastProgressNs = startNs
+        var burstCount = 0
         try {
-            var burstCount = 0
-            while (burstCount < 32 && engine.needsBurst) {
+            while (isEnabled && engine.needsBurst && System.nanoTime() < deadlineNs) {
+                val beforeInput = engine.inputFramesWritten
                 val hasOutput = ReflectionUtils.callMethod(rendererObj, "consumeDecoderOutputBuffers") as? Boolean ?: false
                 ReflectionUtils.callMethod(rendererObj, "consumeFromInputStream")
-                if (!hasOutput) break
-                burstCount++
+                val afterInput = engine.inputFramesWritten
+                if (afterInput > beforeInput) {
+                    burstCount++
+                    lastProgressNs = System.nanoTime()
+                } else if (hasOutput) {
+                    // The sink rejected the buffer (AudioTrack full) or the engine
+                    // cannot accept input yet; retrying in this loop cannot help.
+                    break
+                } else if (System.nanoTime() - lastProgressNs > BURST_IDLE_TIMEOUT_NS) {
+                    break
+                } else {
+                    // The native decoder produces buffers asynchronously. Poll briefly
+                    // instead of waiting for the next render tick, which can be tens of
+                    // milliseconds away during an audio underrun.
+                    try {
+                        Thread.sleep(1L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
             }
             if (burstCount > 0) {
-                Log.d(TAG, "Burst-decoded $burstCount audio buffers for Chunk 0 priming")
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                Log.d(TAG, "Burst-decoded $burstCount audio buffers for Chunk 0 priming (${elapsedMs} ms)")
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Error during burst decode: ${t.message}")

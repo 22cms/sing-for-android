@@ -407,6 +407,10 @@ class AiStemSeparationEngine(
     val cushionFrames: Long
         get() = if (active) maxOf(0L, inWriteFrames - vocalReadFrames) else 0L
 
+    /** Total input frames pushed into the ring; used to detect burst-decode progress. */
+    val inputFramesWritten: Long
+        get() = inWriteFrames
+
     val targetCushionFrames: Long
         get() = when {
             isTimeDomain -> 88200L // ~2.0s
@@ -420,7 +424,20 @@ class AiStemSeparationEngine(
         }
 
     val needsBurst: Boolean
-        get() = active && !endOfStreamSignaled && (cushionFrames < targetCushionFrames)
+        get() = active && !endOfStreamSignaled && run {
+            val cushion = cushionFrames
+            if (isTimeDomain || isBandScnet || isVr3Band) {
+                cushion < targetCushionFrames
+            } else {
+                // STFT needs the initial burst to fill Chunk 0's window, but after the
+                // first chunk is published each push/pop keeps the cushion constant,
+                // so a PRE_ROLL_FRAMES target can never be reached and would burst on
+                // every render forever. Only burst again if the cushion actually falls
+                // below one chunk.
+                cushion < targetCushionFrames &&
+                    (vocalWriteFrames == 0L || cushion < ECO_TARGET_CUSHION_FRAMES)
+            }
+        }
 
     /**
      * Flow control check called before accepting new audio frames into the pipeline.
