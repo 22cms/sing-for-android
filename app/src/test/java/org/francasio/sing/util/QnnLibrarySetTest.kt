@@ -12,22 +12,22 @@ class QnnLibrarySetTest {
     val tempFolder = TemporaryFolder()
 
     private val coreLibs = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
-    private val vendorLibs = listOf(
-        "libc++.so", "ld-android.so", "libbase.so", "libdmabufheap.so", "libcutils.so",
-        "libvndksupport.so", "libutils.so", "libhardware.so", "libhidlbase.so", "libvmmem.so",
-        "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so"
-    )
 
-    private fun createBaseSet(dir: File, plugin: Boolean = true, includeDl: Boolean = true) {
-        (coreLibs + vendorLibs).forEach { File(dir, it).writeBytes(byteArrayOf(1)) }
-        if (includeDl) File(dir, "libdl_android.so").writeBytes(byteArrayOf(1))
-        if (plugin) File(dir, NativeLibDownloader.QNN_PLUGIN_LIB).writeBytes(byteArrayOf(1))
+    private fun writeFakeElf(file: File) {
+        val header = byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())
+        file.writeBytes(header + ByteArray(4096))
+    }
+
+    private fun createBaseSet(dir: File, plugin: Boolean = true) {
+        coreLibs.forEach { writeFakeElf(File(dir, it)) }
+        if (plugin) writeFakeElf(File(dir, NativeLibDownloader.QNN_PLUGIN_LIB))
     }
 
     @Test
-    fun requiresAllCoreVendorDlAndPluginLibs() {
+    fun requiresCoreAndPluginLibsButNotPlatformVendorLibs() {
         val dir = tempFolder.newFolder("qnn")
         createBaseSet(dir)
+        // Vendor DSP libs come from the platform/APK, not the QNN AAR cache.
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = false))
 
@@ -39,21 +39,25 @@ class QnnLibrarySetTest {
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
 
         val cdsprpc = File(dir, "libcdsprpc.so")
-        val cdsprpcBytes = cdsprpc.readBytes()
+        writeFakeElf(cdsprpc)
         cdsprpc.delete()
-        assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
-        cdsprpc.writeBytes(cdsprpcBytes)
+        assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
 
         val plugin = File(dir, NativeLibDownloader.QNN_PLUGIN_LIB)
         plugin.delete()
         assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = false))
-        plugin.writeBytes(byteArrayOf(1))
+        writeFakeElf(plugin)
+        assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
+    }
 
-        val dl = File(dir, "libdl_android.so")
-        dl.delete()
+    @Test
+    fun rejectsNonElfCachedLibraries() {
+        val dir = tempFolder.newFolder("qnn-invalid")
+        createBaseSet(dir)
+        File(dir, "libQnnHtp.so").writeBytes(ByteArray(8192))
         assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
-        File(dir, "libdl_android_stub.so").writeBytes(byteArrayOf(1))
+        writeFakeElf(File(dir, "libQnnHtp.so"))
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, false, requirePlugin = true))
     }
 
@@ -62,9 +66,9 @@ class QnnLibrarySetTest {
         val dir = tempFolder.newFolder("qnn-skel")
         createBaseSet(dir)
         assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, "V73", false, requirePlugin = true))
-        File(dir, "libQnnHtpV73Stub.so").writeBytes(byteArrayOf(1))
+        writeFakeElf(File(dir, "libQnnHtpV73Stub.so"))
         assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, "V73", false, requirePlugin = true))
-        File(dir, "libQnnHtpV73Skel.so").writeBytes(byteArrayOf(1))
+        writeFakeElf(File(dir, "libQnnHtpV73Skel.so"))
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, "V73", false, requirePlugin = true))
 
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, allSkeletons = true, requirePlugin = true))
@@ -73,8 +77,8 @@ class QnnLibrarySetTest {
         stub.delete()
         skel.delete()
         assertFalse(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, allSkeletons = true, requirePlugin = true))
-        File(dir, "libQnnHtpV68Stub.so").writeBytes(byteArrayOf(1))
-        File(dir, "libQnnHtpV68Skel.so").writeBytes(byteArrayOf(1))
+        writeFakeElf(File(dir, "libQnnHtpV68Stub.so"))
+        writeFakeElf(File(dir, "libQnnHtpV68Skel.so"))
         assertTrue(NativeLibDownloader.isCompleteQnnLibrarySet(dir, null, allSkeletons = true, requirePlugin = true))
     }
 }

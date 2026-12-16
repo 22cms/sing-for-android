@@ -20,12 +20,6 @@ object NativeLibDownloader {
     private const val QNN_CACHE_ID_FILE = "qnn-runtime-id"
     internal const val QNN_PLUGIN_LIB = "libonnxruntime_providers_qnn.so"
     private val QNN_CORE_REQUIRED = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so")
-    private val QNN_VENDOR_REQUIRED = listOf(
-        "libc++.so", "ld-android.so", "libbase.so", "libdmabufheap.so", "libcutils.so",
-        "libvndksupport.so", "libutils.so", "libhardware.so", "libhidlbase.so", "libvmmem.so",
-        "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so"
-    )
-    private val QNN_DL_LIBS = listOf("libdl_android.so", "libdl_android_stub.so")
     private const val WEBGPU_PLUGIN_LIB = "libonnxruntime_providers_webgpu.so"
     private const val WEBGPU_CACHE_ID_FILE = "webgpu-ep-id"
     private const val WEBGPU_PLUGIN_VERSION = "ort$ONNX_RUNTIME_VERSION-r1"
@@ -181,8 +175,11 @@ object NativeLibDownloader {
     }
 
     /**
-     * True only when every shared QNN/vendor library needed by the QNN runtime
-     * (plus the QNN EP plugin when [requirePlugin] is true) is present and non-empty.
+     * True only when every QNN library shipped by the Maven QNN archives is present
+     * and is a valid ELF: core runtime libs, skeleton stub/skel for the device, and
+     * (when [requirePlugin] is true) the ORT QNN EP plugin. Vendor DSP libraries
+     * such as libcdsprpc.so/libvmmem.so come from the platform (or the module APK's
+     * native lib dir), not from the downloaded AAR, so they are not checked here.
      */
     internal fun isCompleteQnnLibrarySet(
         dir: File,
@@ -190,19 +187,21 @@ object NativeLibDownloader {
         allSkeletons: Boolean,
         requirePlugin: Boolean = true
     ): Boolean {
-        if ((QNN_CORE_REQUIRED + QNN_VENDOR_REQUIRED).any { File(dir, it).length() <= 0L }) {
+        if (QNN_CORE_REQUIRED.any { !hasElfHeader(File(dir, it)) }) {
             return false
         }
-        if (QNN_DL_LIBS.none { File(dir, it).length() > 0L }) return false
-        if (requirePlugin && File(dir, QNN_PLUGIN_LIB).length() <= 0L) return false
+        if (requirePlugin && !hasElfHeader(File(dir, QNN_PLUGIN_LIB))) return false
         if (skeleton != null) {
-            return File(dir, "libQnnHtp${skeleton}Stub.so").length() > 0L &&
-                File(dir, "libQnnHtp${skeleton}Skel.so").length() > 0L
+            return hasElfHeader(File(dir, "libQnnHtp${skeleton}Stub.so")) &&
+                hasElfHeader(File(dir, "libQnnHtp${skeleton}Skel.so"))
         }
         if (allSkeletons) {
             val files = dir.listFiles() ?: return false
-            return files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && it.length() > 0L } &&
-                files.any { it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && it.length() > 0L }
+            return files.any {
+                it.name.startsWith("libQnnHtpV") && it.name.endsWith("Stub.so") && hasElfHeader(it)
+            } && files.any {
+                it.name.startsWith("libQnnHtpV") && it.name.endsWith("Skel.so") && hasElfHeader(it)
+            }
         }
         return true
     }
@@ -596,13 +595,9 @@ object NativeLibDownloader {
             onProgress(currentLabel, currentProgress)
 
             val wanted = mutableSetOf(
-                "libc++.so", "ld-android.so", "libdl_android.so", "libdl_android_stub.so", "libbase.so",
-                "libdmabufheap.so", "libcutils.so", "libvndksupport.so", "libutils.so",
-                "libhardware.so", "libhidlbase.so", "libvmmem.so",
-                "vendor.qti.hardware.dsp@1.0.so", "libcdsprpc.so",
                 "libQnnSystem.so", "libQnnHtp.so", "libQnnHtpPrepare.so"
             )
-            val required = (QNN_CORE_REQUIRED + QNN_VENDOR_REQUIRED).toMutableSet()
+            val required = QNN_CORE_REQUIRED.toMutableSet()
             if (skeleton != null) {
                 val stub = "libQnnHtp${skeleton}Stub.so"
                 val skel = "libQnnHtp${skeleton}Skel.so"
