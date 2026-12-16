@@ -133,7 +133,7 @@ class SingXposedEntry : XposedModule() {
             onSingModeChanged = ::onSingModeChanged,
             losslessBadgeSuppressed = { isLosslessBadgeSuppressed },
             canOfferTranslation = { lyricsSourceHub.canOfferTranslation() },
-            currentSpicyCredit = { lyricsSourceHub.currentSpicyCredit() },
+            currentLyricsSourceFooter = { lyricsSourceHub.currentLyricsSourceFooter() },
             onGenerateTranslation = {
                 lyricsSourceHub.translateShown {
                     // Always clear the loading state: on success the host reloads the

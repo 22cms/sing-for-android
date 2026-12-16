@@ -162,15 +162,19 @@ class LyricsSourceHub(
     }
 
     /**
-     * Uploader and maker of the Spicy Lyrics community sync now on screen, for its footer.
-     * Null for every other source and when third-party lyrics are off.
+     * Source label (and Spicy Lyrics uploader credit, when there is one) for the footer shown
+     * under the lyrics. Null for Apple's own lyrics and when third-party lyrics are off.
      */
-    fun currentSpicyCredit(): org.francasio.sing.lyrics.SpicyCredit? {
+    fun currentLyricsSourceFooter(): LyricsSourceFooter.Footer? {
         val context = pipeline.appContext()
         if (!SingSettings.isThirdPartyLyricsEnabled(context)) return null
         val query = pipeline.currentQuery ?: return null
         val saved = LyricsSourceStore.saved(query.key) ?: return null
-        return if (saved.source == LyricsSource.SPICY_LYRICS) saved.credit else null
+        if (saved.source == LyricsSource.APPLE_MUSIC) return null
+        return LyricsSourceFooter.Footer(
+            source = labelWithDetail(saved.source, saved.detail),
+            credit = if (saved.source == LyricsSource.SPICY_LYRICS) saved.credit else null
+        )
     }
 
     fun openCard(activity: Activity) {

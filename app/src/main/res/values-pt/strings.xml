@@ -201,7 +201,6 @@
     <string name="lyrics_source_desc_amll">Tempos por palavra da comunidade, buscados pelo ID da Apple.</string>
     <string name="lyrics_source_desc_lrcmux">Reúne tempos por palavra do Deezer e do KuGou. Não precisa de chave.</string>
     <string name="lyrics_source_desc_spicy">Tempos palavra a palavra da comunidade. Precisa da tua chave API.</string>
-    <string name="lyrics_source_spicy_footer">Letras do Spicy Lyrics</string>
     <string name="lyrics_source_credit_uploaded_by">Carregado por</string>
     <string name="lyrics_source_credit_made_by">, criado por</string>
     <string name="lyrics_source_desc_spicy_key_needed">Adiciona uma chave API em Definições &gt; Melhorias de letras.</string>

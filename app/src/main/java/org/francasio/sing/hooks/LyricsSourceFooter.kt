@@ -25,18 +25,26 @@ import org.francasio.sing.util.ModuleResources
 import java.util.WeakHashMap
 
 /**
- * The Spicy Lyrics credit, drawn right below Apple Music's own "Written by:" footer.
+ * The third-party lyrics source footer, drawn right below Apple Music's own "Written by:"
+ * footer.
  *
  * The footer is part of the same TextView, so it takes the same font, size, colour and alpha.
- * The credit line below it uses the smaller size of Apple's disclaimer line. Names that link
- * to a profile keep the text colour and are underlined only.
+ * Only the "Lyrics from:" label is bold; the source name stays in the normal weight. For
+ * Spicy Lyrics, the uploader and maker credit line below it uses the smaller size of Apple's
+ * disclaimer line. Names that link to a profile keep the text colour and are underlined only.
  *
  * Apple Music binds the row through a deferred data binding, so the text is set after the
  * bind call returns. A text watcher puts the footer back whenever the host writes the row,
  * also for rows without "Written by:" names.
  */
-object SpicyLyricsFooter {
-    private val credits = WeakHashMap<TextView, SpicyCredit?>()
+object LyricsSourceFooter {
+    /** What the footer shows: the source label and, for Spicy Lyrics, its uploader credit. */
+    data class Footer(
+        val source: String,
+        val credit: SpicyCredit? = null
+    )
+
+    private val footers = WeakHashMap<TextView, Footer?>()
     private val watched = WeakHashMap<TextView, Boolean>()
     private val visibilityWatched = WeakHashMap<TextView, Boolean>()
     private val updating = WeakHashMap<TextView, Boolean>()
@@ -45,8 +53,8 @@ object SpicyLyricsFooter {
     private val originalDirections = WeakHashMap<TextView, Int>()
     private val originalHighlights = WeakHashMap<TextView, Int>()
 
-    fun apply(view: TextView, credit: SpicyCredit?) {
-        credits[view] = credit
+    fun apply(view: TextView, footer: Footer?) {
+        footers[view] = footer
         if (watched[view] != true) {
             watched[view] = true
             view.addTextChangedListener(object : TextWatcher {
@@ -54,25 +62,25 @@ object SpicyLyricsFooter {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     if (updating[view] == true) return
-                    render(view, credits[view])
+                    render(view, footers[view])
                 }
             })
         }
-        if (credit != null) watchVisibility(view)
-        render(view, credit)
+        if (footer != null) watchVisibility(view)
+        render(view, footer)
     }
 
     /**
      * Apple's binding first decides that the writers line is empty and hides it. Keep the
-     * line visible while a Spicy credit is shown, including after the deferred binding and
+     * line visible while a source footer is shown, including after the deferred binding and
      * row reuse.
      */
     private fun watchVisibility(view: TextView) {
         if (visibilityWatched[view] == true) return
         visibilityWatched[view] = true
         val preDraw = ViewTreeObserver.OnPreDrawListener {
-            val credit = credits[view]
-            if (credit != null) {
+            val footer = footers[view]
+            if (footer != null) {
                 if (view.visibility != View.VISIBLE) {
                     // The host hid the writers line: its text belongs to an earlier row.
                     updating[view] = true
@@ -84,11 +92,11 @@ object SpicyLyricsFooter {
                     originals[view] = ""
                     rendered.remove(view)
                     view.visibility = View.VISIBLE
-                    render(view, credit)
+                    render(view, footer)
                 } else {
                     val expected = rendered[view]
                     if (expected == null || view.text?.toString() != expected.toString()) {
-                        render(view, credit)
+                        render(view, footer)
                     }
                 }
             }
@@ -118,14 +126,14 @@ object SpicyLyricsFooter {
         }
     }
 
-    private fun render(view: TextView, credit: SpicyCredit?) {
+    private fun render(view: TextView, footer: Footer?) {
         if (updating[view] == true) return
         val current = view.text ?: ""
         val previous = rendered[view]
         val showsFooter = previous != null && current.toString() == previous.toString()
         val base = if (showsFooter) originals[view] ?: current else current
 
-        if (credit == null) {
+        if (footer == null) {
             if (showsFooter) {
                 updating[view] = true
                 try {
@@ -154,37 +162,62 @@ object SpicyLyricsFooter {
         originals[view] = base
         val builder = SpannableStringBuilder(base)
         val context = view.context
-        builder.append('\n')
+        // Leave a blank line between Apple's "Written by:" line and the source footer.
+        if (base.isNotEmpty()) builder.append("\n\n")
+
         val footerStart = builder.length
-        builder.append(moduleString(context, "lyrics_source_spicy_footer", "Lyrics from Spicy Lyrics"))
-        val footerEnd = builder.length
-        builder.append('\n')
-        val creditStart = builder.length
-        builder.append(moduleString(context, "lyrics_source_credit_uploaded_by", "Uploaded by"))
-        builder.append(' ')
-        appendName(builder, context, credit.uploaderName, credit.uploaderUrl, view.currentTextColor)
-        if (credit.makerName != null) {
-            builder.append(moduleString(context, "lyrics_source_credit_made_by", ", made by"))
-            builder.append(' ')
-            appendName(builder, context, credit.makerName, credit.makerUrl, view.currentTextColor)
+        val template = moduleString(context, "lyrics_source_row", "Lyrics from: %1\$s")
+        val placeholder = "%1\$s"
+        val placeholderAt = template.indexOf(placeholder)
+        val prefix = if (placeholderAt >= 0) {
+            template.substring(0, placeholderAt)
+        } else {
+            "$template "
         }
-        val secondaryPx = disclaimerSizePx(view) ?: TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP,
-            15f,
-            view.resources.displayMetrics
-        )
+        val suffix = if (placeholderAt >= 0) {
+            template.substring(placeholderAt + placeholder.length)
+        } else {
+            ""
+        }
+        builder.append(prefix)
+        val labelEnd = footerStart + prefix.trimEnd().length
+        builder.append(footer.source)
+        builder.append(suffix)
+
+        val credit = footer.credit
+        var creditStart = 0
+        if (credit != null) {
+            builder.append('\n')
+            creditStart = builder.length
+            builder.append(moduleString(context, "lyrics_source_credit_uploaded_by", "Uploaded by"))
+            builder.append(' ')
+            appendName(builder, context, credit.uploaderName, credit.uploaderUrl, view.currentTextColor)
+            if (credit.makerName != null) {
+                builder.append(moduleString(context, "lyrics_source_credit_made_by", ", made by"))
+                builder.append(' ')
+                appendName(builder, context, credit.makerName, credit.makerUrl, view.currentTextColor)
+            }
+        }
+
         builder.setSpan(
             StyleSpan(Typeface.BOLD),
             footerStart,
-            footerEnd,
+            labelEnd,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
-        builder.setSpan(
-            AbsoluteSizeSpan(secondaryPx.toInt()),
-            creditStart,
-            builder.length,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
+        if (credit != null) {
+            val secondaryPx = disclaimerSizePx(view) ?: TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                15f,
+                view.resources.displayMetrics
+            )
+            builder.setSpan(
+                AbsoluteSizeSpan(secondaryPx.toInt()),
+                creditStart,
+                builder.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
         updating[view] = true
         try {
             view.text = builder

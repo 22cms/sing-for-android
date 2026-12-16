@@ -32,8 +32,8 @@ class LyricsHooks(
     private val losslessBadgeSuppressed: () -> Boolean,
     /** True when the words on screen can be translated into the system language. */
     private val canOfferTranslation: () -> Boolean,
-    /** Uploader and maker of the Spicy Lyrics sync on screen, for its lyrics footer. */
-    private val currentSpicyCredit: () -> org.francasio.sing.lyrics.SpicyCredit?,
+    /** Source label and Spicy credit for the third-party lyrics on screen, for their footer. */
+    private val currentLyricsSourceFooter: () -> LyricsSourceFooter.Footer?,
     /** Starts the translation of the words on screen. */
     private val onGenerateTranslation: () -> Unit,
     private val logInfo: (String) -> Unit,
@@ -876,7 +876,7 @@ class LyricsHooks(
                     }
                     lyricsRecyclerView?.get()?.let { scheduleBlurUpdate(it) }
 
-                    // Apple's "Written by:" footer row carries the Spicy Lyrics credit below it.
+                    // Apple's "Written by:" footer row carries the lyrics source footer below it.
                     LyricsRowClassifier.resolveKaraokeResourceIds(lyricsIds, itemView.resources)
                     val writersLineId = lyricsIds.writersCreditsLineId
                     val writersLine = if (writersLineId != 0) {
@@ -885,7 +885,7 @@ class LyricsHooks(
                         null
                     }
                     if (writersLine != null) {
-                        SpicyLyricsFooter.apply(writersLine, currentSpicyCredit())
+                        LyricsSourceFooter.apply(writersLine, currentLyricsSourceFooter())
                     }
 
                     applyGroupCentering(adapter, position, itemView)

@@ -201,7 +201,6 @@
     <string name="lyrics_source_desc_amll">Timing pro Wort aus der Community, über die Apple-Titel-ID gefunden.</string>
     <string name="lyrics_source_desc_lrcmux">Sammelt Timing pro Wort von Deezer und KuGou. Kein Schlüssel nötig.</string>
     <string name="lyrics_source_desc_spicy">Worttakt von der Community. Braucht einen eigenen API-Schlüssel.</string>
-    <string name="lyrics_source_spicy_footer">Songtext von Spicy Lyrics</string>
     <string name="lyrics_source_credit_uploaded_by">Hochgeladen von</string>
     <string name="lyrics_source_credit_made_by">, erstellt von</string>
     <string name="lyrics_source_desc_spicy_key_needed">Füge einen API-Schlüssel unter Einstellungen &gt; Songtext-Verbesserungen hinzu.</string>

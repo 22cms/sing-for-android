@@ -201,7 +201,6 @@
     <string name="lyrics_source_desc_amll">Minutage par mot de la communauté, trouvé par l\'ID Apple.</string>
     <string name="lyrics_source_desc_lrcmux">Rassemble le minutage par mot de Deezer et KuGou. Aucune clé nécessaire.</string>
     <string name="lyrics_source_desc_spicy">Synchronisation mot à mot de la communauté. Demande ta propre clé API.</string>
-    <string name="lyrics_source_spicy_footer">Paroles de Spicy Lyrics</string>
     <string name="lyrics_source_credit_uploaded_by">Téléversé par</string>
     <string name="lyrics_source_credit_made_by">, créé par</string>
     <string name="lyrics_source_desc_spicy_key_needed">Ajoute une clé API dans Réglages &gt; Améliorations des paroles.</string>

@@ -224,7 +224,6 @@
     <string name="lyrics_source_desc_amll">Community word timing, found by Apple song ID.</string>
     <string name="lyrics_source_desc_lrcmux">Collects word timing from Deezer and KuGou. Needs no key.</string>
     <string name="lyrics_source_desc_spicy">Community word timing. Needs your own API key.</string>
-    <string name="lyrics_source_spicy_footer">Lyrics from Spicy Lyrics</string>
     <string name="lyrics_source_credit_uploaded_by">Uploaded by</string>
     <string name="lyrics_source_credit_made_by">, made by</string>
     <string name="lyrics_source_desc_spicy_key_needed">Add an API key in Settings &gt; Lyrics enhancements.</string>
