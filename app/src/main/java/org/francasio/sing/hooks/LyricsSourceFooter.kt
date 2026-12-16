@@ -22,6 +22,7 @@ import android.view.ViewTreeObserver
 import android.widget.TextView
 import org.francasio.sing.lyrics.SpicyCredit
 import org.francasio.sing.util.ModuleResources
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /**
@@ -44,29 +45,45 @@ object LyricsSourceFooter {
         val credit: SpicyCredit? = null
     )
 
-    private val footers = WeakHashMap<TextView, Footer?>()
-    private val watched = WeakHashMap<TextView, Boolean>()
-    private val visibilityWatched = WeakHashMap<TextView, Boolean>()
-    private val updating = WeakHashMap<TextView, Boolean>()
-    private val rendered = WeakHashMap<TextView, CharSequence>()
-    private val originals = WeakHashMap<TextView, CharSequence>()
-    private val originalDirections = WeakHashMap<TextView, Int>()
-    private val originalHighlights = WeakHashMap<TextView, Int>()
+    private val states = WeakHashMap<TextView, ViewState>()
+
+    /** All per-row state for one host TextView. Never holds the view strongly. */
+    private class ViewState {
+        var footer: Footer? = null
+        var watcherInstalled = false
+        var visibilityWatched = false
+        var updating = false
+        var rendered: CharSequence? = null
+        var original: CharSequence? = null
+        var originalDirection: Int? = null
+        var originalHighlight: Int? = null
+        var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+        var preDrawObserver: WeakReference<ViewTreeObserver>? = null
+        var preDrawRegistered = false
+        var attachListener: View.OnAttachStateChangeListener? = null
+    }
+
+    private fun stateOf(view: TextView): ViewState =
+        states.getOrPut(view) { ViewState() }
 
     fun apply(view: TextView, footer: Footer?) {
-        footers[view] = footer
-        if (watched[view] != true) {
-            watched[view] = true
+        val state = stateOf(view)
+        state.footer = footer
+        if (!state.watcherInstalled) {
+            state.watcherInstalled = true
+            val viewRef = WeakReference(view)
             view.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
-                    if (updating[view] == true) return
-                    render(view, footers[view])
+                    val target = viewRef.get() ?: return
+                    val currentState = states[target] ?: return
+                    if (currentState.updating) return
+                    render(target, currentState.footer)
                 }
             })
         }
-        if (footer != null) watchVisibility(view)
+        if (footer != null) watchVisibility(view, state)
         render(view, footer)
     }
 
@@ -75,91 +92,120 @@ object LyricsSourceFooter {
      * line visible while a source footer is shown, including after the deferred binding and
      * row reuse.
      */
-    private fun watchVisibility(view: TextView) {
-        if (visibilityWatched[view] == true) return
-        visibilityWatched[view] = true
-        val preDraw = ViewTreeObserver.OnPreDrawListener {
-            val footer = footers[view]
-            if (footer != null) {
-                if (view.visibility != View.VISIBLE) {
-                    // The host hid the writers line: its text belongs to an earlier row.
-                    updating[view] = true
-                    try {
-                        view.text = ""
-                    } finally {
-                        updating[view] = false
-                    }
-                    originals[view] = ""
-                    rendered.remove(view)
-                    view.visibility = View.VISIBLE
-                    render(view, footer)
-                } else {
-                    val expected = rendered[view]
-                    if (expected == null || view.text?.toString() != expected.toString()) {
-                        render(view, footer)
+    private fun watchVisibility(view: TextView, state: ViewState) {
+        if (!state.visibilityWatched) {
+            state.visibilityWatched = true
+            val viewRef = WeakReference(view)
+            val preDraw = ViewTreeObserver.OnPreDrawListener {
+                val target = viewRef.get()
+                if (target != null) {
+                    val currentState = states[target]
+                    val footer = currentState?.footer
+                    if (currentState != null && footer != null) {
+                        if (target.visibility != View.VISIBLE) {
+                            // The host hid the writers line: its text belongs to an earlier row.
+                            currentState.updating = true
+                            try {
+                                target.text = ""
+                            } finally {
+                                currentState.updating = false
+                            }
+                            currentState.original = ""
+                            currentState.rendered = null
+                            target.visibility = View.VISIBLE
+                            render(target, footer)
+                        } else {
+                            val expected = currentState.rendered
+                            if (expected == null || target.text?.toString() != expected.toString()) {
+                                render(target, footer)
+                            }
+                        }
                     }
                 }
+                true
             }
-            true
-        }
-        val attach = object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                try {
-                    v.viewTreeObserver.addOnPreDrawListener(preDraw)
-                } catch (_: Throwable) {
+            state.preDrawListener = preDraw
+            val attach = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    val target = v as? TextView ?: return
+                    val currentState = states[target] ?: return
+                    registerPreDraw(target, currentState)
                 }
-            }
 
-            override fun onViewDetachedFromWindow(v: View) {
-                try {
-                    v.viewTreeObserver.removeOnPreDrawListener(preDraw)
-                } catch (_: Throwable) {
+                override fun onViewDetachedFromWindow(v: View) {
+                    val target = v as? TextView ?: return
+                    val currentState = states[target] ?: return
+                    unregisterPreDraw(target, currentState)
                 }
             }
+            state.attachListener = attach
+            view.addOnAttachStateChangeListener(attach)
         }
-        view.addOnAttachStateChangeListener(attach)
-        if (view.isAttachedToWindow) {
-            try {
-                view.viewTreeObserver.addOnPreDrawListener(preDraw)
-            } catch (_: Throwable) {
-            }
+        if (view.isAttachedToWindow) registerPreDraw(view, state)
+    }
+
+    private fun registerPreDraw(view: TextView, state: ViewState) {
+        if (state.preDrawRegistered) return
+        val listener = state.preDrawListener ?: return
+        try {
+            val observer = view.viewTreeObserver
+            observer.addOnPreDrawListener(listener)
+            state.preDrawObserver = WeakReference(observer)
+            state.preDrawRegistered = true
+        } catch (_: Throwable) {
         }
     }
 
+    private fun unregisterPreDraw(view: TextView, state: ViewState) {
+        val listener = state.preDrawListener
+        if (state.preDrawRegistered && listener != null) {
+            try {
+                val observer = state.preDrawObserver?.get() ?: view.viewTreeObserver
+                observer.removeOnPreDrawListener(listener)
+            } catch (_: Throwable) {
+            }
+        }
+        state.preDrawObserver = null
+        state.preDrawRegistered = false
+    }
+
     private fun render(view: TextView, footer: Footer?) {
-        if (updating[view] == true) return
+        val state = stateOf(view)
+        if (state.updating) return
         val current = view.text ?: ""
-        val previous = rendered[view]
+        val previous = state.rendered
         val showsFooter = previous != null && current.toString() == previous.toString()
-        val base = if (showsFooter) originals[view] ?: current else current
+        val base = if (showsFooter) state.original ?: current else current
 
         if (footer == null) {
             if (showsFooter) {
-                updating[view] = true
+                state.updating = true
                 try {
                     view.text = base
                 } finally {
-                    updating[view] = false
+                    state.updating = false
                 }
             }
             view.movementMethod = null
-            originalHighlights.remove(view)?.let { color -> view.highlightColor = color }
-            originalDirections.remove(view)?.let { direction ->
+            state.originalHighlight?.let { color -> view.highlightColor = color }
+            state.originalHighlight = null
+            state.originalDirection?.let { direction ->
                 if (view.textDirection != direction) view.textDirection = direction
             }
-            rendered.remove(view)
-            originals.remove(view)
+            state.originalDirection = null
+            state.rendered = null
+            state.original = null
             return
         }
 
         // Apple's layout uses any-RTL direction. One RTL character in a name would flip the
         // whole paragraph and scramble the labels, so force LTR while the footer is shown.
-        if (originalDirections[view] == null) originalDirections[view] = view.textDirection
+        if (state.originalDirection == null) state.originalDirection = view.textDirection
         if (view.textDirection != View.TEXT_DIRECTION_LTR) {
             view.textDirection = View.TEXT_DIRECTION_LTR
         }
 
-        originals[view] = base
+        state.original = base
         val builder = SpannableStringBuilder(base)
         val context = view.context
         // Leave a blank line between Apple's "Written by:" line and the source footer.
@@ -218,19 +264,19 @@ object LyricsSourceFooter {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
         }
-        updating[view] = true
+        state.updating = true
         try {
             view.text = builder
         } finally {
-            updating[view] = false
+            state.updating = false
         }
         if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
-        if (!originalHighlights.containsKey(view)) {
-            originalHighlights[view] = view.highlightColor
+        if (state.originalHighlight == null) {
+            state.originalHighlight = view.highlightColor
         }
         view.movementMethod = LinkMovementMethod.getInstance()
         view.highlightColor = Color.TRANSPARENT
-        rendered[view] = builder
+        state.rendered = builder
     }
 
     private fun appendName(
