@@ -207,6 +207,8 @@
     <string name="flag_force_htp_fp16_supported_desc" translatable="false">Forces hardware detection to treat Hexagon HTP FP16 as supported, overriding unknown/QDQ16-only detection.</string>
     <string name="flag_debug_model_fetching_title" translatable="false">Route model and update fetching to localhost</string>
     <string name="flag_debug_model_fetching_desc" translatable="false">Directs requests for models.json, latest.json, and weights to http://localhost:18200.</string>
+    <string name="flag_force_whats_new_sheet_title" translatable="false">Force What\'s New sheet on launch</string>
+    <string name="flag_force_whats_new_sheet_desc" translatable="false">Shows the What\'s New card every time the Sing app or Apple Music is launched.</string>
     <string name="flag_pitch_single_row_title" translatable="false">Single-row pitch controls</string>
     <string name="flag_pitch_single_row_desc" translatable="false">Expands the in-player pitch shift controls into a single horizontal row instead of a 2x2 grid.</string>
     <!-- Lyrics source card -->

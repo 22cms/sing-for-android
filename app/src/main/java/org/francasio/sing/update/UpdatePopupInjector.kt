@@ -66,6 +66,7 @@ class UpdatePopupInjector(
 
     private var appContext: Context? = null
     private var resumedActivity: WeakReference<Activity>? = null
+    private var startedActivityCount = 0
     @Volatile
     private var pendingUpdate: UpdateInfo? = null
     @Volatile
@@ -119,7 +120,15 @@ class UpdatePopupInjector(
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
-    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityStarted(activity: Activity) {
+        if (activity.packageName != TARGET_PACKAGE) return
+        startedActivityCount++
+        if (startedActivityCount == 1) {
+            // A fresh foreground launch can show the sheet again when the debug
+            // force flag is on, while internal activity changes stay silent.
+            whatsNewDismissedLocally = false
+        }
+    }
 
     override fun onActivityResumed(activity: Activity) {
         if (activity.packageName != TARGET_PACKAGE) return
@@ -224,7 +233,10 @@ class UpdatePopupInjector(
 
     override fun onActivityPaused(activity: Activity) = Unit
 
-    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) {
+        if (activity.packageName != TARGET_PACKAGE) return
+        if (startedActivityCount > 0) startedActivityCount--
+    }
 
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 

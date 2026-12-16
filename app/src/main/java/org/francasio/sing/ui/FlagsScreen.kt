@@ -84,6 +84,9 @@ fun FlagsScreen(
     var debugModelFetching by remember {
         mutableStateOf(SingSettings.getDebugModelFetching(context))
     }
+    var forceWhatsNewSheet by remember {
+        mutableStateOf(SingSettings.getForceWhatsNewSheet(context))
+    }
 
     PageSurface {
         Column(
@@ -112,6 +115,18 @@ fun FlagsScreen(
                             onCheckedChange = { isChecked ->
                                 debugModelFetching = isChecked
                                 SingSettings.setDebugModelFetching(context, isChecked)
+                            }
+                        )
+                    }
+                    item {
+                        FlagSwitchRow(
+                            title = stringResource(id = R.string.flag_force_whats_new_sheet_title),
+                            codeName = SingSettings.KEY_FORCE_WHATS_NEW_SHEET,
+                            description = stringResource(id = R.string.flag_force_whats_new_sheet_desc),
+                            checked = forceWhatsNewSheet,
+                            onCheckedChange = { isChecked ->
+                                forceWhatsNewSheet = isChecked
+                                SingSettings.setForceWhatsNewSheet(context, isChecked)
                             }
                         )
                     }

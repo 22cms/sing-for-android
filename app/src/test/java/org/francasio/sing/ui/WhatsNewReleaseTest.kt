@@ -1,5 +1,7 @@
 package org.francasio.sing.ui
 
+import org.francasio.sing.provider.SettingsValidation
+import org.francasio.sing.provider.SingSettings
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,5 +35,25 @@ class WhatsNewReleaseTest {
         assertTrue(WhatsNewRelease.shouldMarkSeenOnLaunch(false, true, "previous-release"))
         assertFalse(WhatsNewRelease.shouldMarkSeenOnLaunch(true, true, "previous-release"))
         assertFalse(WhatsNewRelease.shouldMarkSeenOnLaunch(false, false, WhatsNewRelease.RELEASE_MARKER))
+    }
+
+    @Test fun forceFlagShowsSheetOnEveryLaunch() {
+        assertTrue(WhatsNewRelease.shouldShow(null, 100, 100, force = true))
+        assertTrue(
+            WhatsNewRelease.shouldShow(
+                WhatsNewRelease.RELEASE_MARKER,
+                100,
+                100,
+                isMinorUpdate = true,
+                force = true
+            )
+        )
+        assertFalse(WhatsNewRelease.shouldShow(WhatsNewRelease.RELEASE_MARKER, 100, 100))
+    }
+
+    @Test fun forceWhatsNewSheetFlagIsBooleanSetting() {
+        assertTrue(SingSettings.KEY_FORCE_WHATS_NEW_SHEET in SingSettings.booleanKeys)
+        assertTrue(SettingsValidation.isValidSetting(SingSettings.KEY_FORCE_WHATS_NEW_SHEET, true))
+        assertFalse(SettingsValidation.isValidSetting(SingSettings.KEY_FORCE_WHATS_NEW_SHEET, "true"))
     }
 }

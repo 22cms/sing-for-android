@@ -61,6 +61,7 @@ object SingSettings {
     const val KEY_FORCE_HTP_FP16_SUPPORTED = "force_htp_fp16_supported"
     const val KEY_HTP_FP16_RUNTIME_SUPPORTED = "htp_fp16_runtime_supported"
     const val KEY_DEBUG_MODEL_FETCHING = "debug_model_fetching"
+    const val KEY_FORCE_WHATS_NEW_SHEET = "force_whats_new_sheet"
     const val KEY_ACTIVE_PROVIDER = "active_provider"
 
     const val ENGINE_ONNX = "onnx"
@@ -329,6 +330,7 @@ object SingSettings {
         default = false,
         dynamicDefault = { ctx -> (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 }
     )
+    var forceWhatsNewSheet: Boolean by boolSetting(KEY_FORCE_WHATS_NEW_SHEET, false)
 
     val booleanKeys: Set<String> by lazy {
         specs.filterIsInstance<BoolSpec>().mapTo(linkedSetOf()) { it.key }
@@ -444,6 +446,12 @@ object SingSettings {
 
     fun setDebugModelFetching(context: Context, enabled: Boolean) =
         writeBoolFlag(context, specsByKey[KEY_DEBUG_MODEL_FETCHING] as BoolSpec, enabled)
+
+    fun getForceWhatsNewSheet(context: Context?): Boolean =
+        readBoolFlag(context, specsByKey[KEY_FORCE_WHATS_NEW_SHEET] as BoolSpec)
+
+    fun setForceWhatsNewSheet(context: Context, enabled: Boolean) =
+        writeBoolFlag(context, specsByKey[KEY_FORCE_WHATS_NEW_SHEET] as BoolSpec, enabled)
 
     fun getHtpFp16RuntimeSupported(context: Context?): Boolean? {
         if (htpFp16RuntimeSupported.isEmpty() && context != null) {

@@ -25,8 +25,9 @@ internal object WhatsNewRelease {
         lastSeenRelease: String?,
         firstInstallTime: Long,
         lastUpdateTime: Long,
-        isMinorUpdate: Boolean = false
-    ): Boolean = !isMinorUpdate && isAppUpdated(lastSeenRelease, firstInstallTime, lastUpdateTime)
+        isMinorUpdate: Boolean = false,
+        force: Boolean = false
+    ): Boolean = force || (!isMinorUpdate && isAppUpdated(lastSeenRelease, firstInstallTime, lastUpdateTime))
 
     /**
      * Fresh installs and minor updates never show the sheet; record the current

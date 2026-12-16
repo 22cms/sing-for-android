@@ -65,7 +65,8 @@ class SingSettingsProvider : ContentProvider() {
             }
             SingSettings.METHOD_GET_WHATS_NEW -> {
                 val shouldShow = runCatching {
-                    WhatsNewStore.evaluateLaunch(ctx).shouldShow
+                    val force = SingSettings.getForceWhatsNewSheet(ctx)
+                    WhatsNewStore.evaluateLaunch(ctx, force = force).shouldShow
                 }.getOrElse { t ->
                     android.util.Log.w(
                         "AppleSing_Provider",

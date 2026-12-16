@@ -164,7 +164,10 @@ class MainActivity : ComponentActivity() {
         handleScreenIntent(intent)
 
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
-        val whatsNewLaunch = WhatsNewStore.evaluateLaunch(this)
+        val whatsNewLaunch = WhatsNewStore.evaluateLaunch(
+            this,
+            force = SingSettings.getForceWhatsNewSheet(this)
+        )
         val isUpdated = whatsNewLaunch.isUpdated
         showWhatsNewState.value = whatsNewLaunch.shouldShow
         whatsNewSeenListener = WhatsNewStore.registerSeenListener(this) {
@@ -995,9 +998,19 @@ class MainActivity : ComponentActivity() {
         checkRunBenchmarkIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (SingSettings.getForceWhatsNewSheet(this) && !showWhatsNewState.value) {
+            showWhatsNewState.value = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        if (showWhatsNewState.value && WhatsNewStore.isSeen(this)) {
+        if (showWhatsNewState.value &&
+            !SingSettings.getForceWhatsNewSheet(this) &&
+            WhatsNewStore.isSeen(this)
+        ) {
             showWhatsNewState.value = false
         }
         SingSettings.loadLocal(this)

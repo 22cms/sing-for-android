@@ -28,7 +28,7 @@ internal object WhatsNewStore {
             WhatsNewRelease.RELEASE_MARKER
 
     /** Mirrors the Sing app's launch check and advances the marker for fresh/minor installs. */
-    fun evaluateLaunch(context: Context): LaunchState {
+    fun evaluateLaunch(context: Context, force: Boolean): LaunchState {
         val packageInfo = try {
             context.packageManager.getPackageInfo(context.packageName, 0)
         } catch (_: Throwable) {
@@ -43,30 +43,36 @@ internal object WhatsNewStore {
             firstInstallTime,
             lastUpdateTime
         )
-        val shouldShow = WhatsNewRelease.shouldShow(
+        val shouldShowNormally = WhatsNewRelease.shouldShow(
             lastSeenRelease,
             firstInstallTime,
             lastUpdateTime,
             isMinorUpdate = IS_MINOR_UPDATE
         )
-        if (WhatsNewRelease.shouldMarkSeenOnLaunch(shouldShow, isUpdated, lastSeenRelease)) {
+        if (WhatsNewRelease.shouldMarkSeenOnLaunch(shouldShowNormally, isUpdated, lastSeenRelease)) {
             prefs.edit()
                 .putString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, WhatsNewRelease.RELEASE_MARKER)
                 .apply()
         }
+        val shouldShow = WhatsNewRelease.shouldShow(
+            lastSeenRelease,
+            firstInstallTime,
+            lastUpdateTime,
+            isMinorUpdate = IS_MINOR_UPDATE,
+            force = force
+        )
         return LaunchState(isUpdated = isUpdated, shouldShow = shouldShow)
     }
 
     fun markSeen(context: Context) {
         val prefs = prefs(context)
-        if (prefs.getString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, null) ==
+        if (prefs.getString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, null) !=
             WhatsNewRelease.RELEASE_MARKER
         ) {
-            return
+            prefs.edit()
+                .putString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, WhatsNewRelease.RELEASE_MARKER)
+                .apply()
         }
-        prefs.edit()
-            .putString(WhatsNewRelease.KEY_LAST_SEEN_RELEASE, WhatsNewRelease.RELEASE_MARKER)
-            .apply()
         try {
             context.sendBroadcast(
                 Intent(ACTION_WHATS_NEW_DISMISSED).setPackage(TARGET_PACKAGE)
