@@ -90,7 +90,7 @@
     <string name="desc_enable_pitch_shifting">Sustituye el botón Traducir de las letras por un control de cambio de tono en el reproductor mientras el modo Sing está activo.</string>
     <string name="setting_preserve_vocal_formants_title">Conservar formantes vocales</string>
     <string name="setting_preserve_vocal_formants_desc">Mantiene el timbre natural de la voz al cambiar el tono para que no suene como ardillas o gigantes.</string>
-    <string name="setting_preserve_vocal_formants_kara_warning">El modelo neuronal que usas mezcla los coros en su salida instrumental, por lo que no se verán afectados por la conservación de formantes.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">\nEl modelo neuronal que usas mezcla los coros en su salida instrumental, por lo que no se verán afectados por la conservación de formantes.</string>
     <string name="setting_pitch_shift_eco_title">Modo ecológico de cambio de tono</string>
     <string name="setting_pitch_shift_eco_desc">Usa Rubberband R2 (más rápido) en lugar de R3 (más fino) para reducir la carga de la CPU durante el cambio de tono.</string>
     <string name="setting_use_latin_notation_title">Usar notación latina</string>

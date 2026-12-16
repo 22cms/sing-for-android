@@ -90,7 +90,7 @@
     <string name="desc_enable_pitch_shifting">Remplace le bouton Traduire des paroles par un contrôle de changement de hauteur dans le lecteur lorsque le mode Sing est actif.</string>
     <string name="setting_preserve_vocal_formants_title">Préserver les formants vocaux</string>
     <string name="setting_preserve_vocal_formants_desc">Conserve le timbre naturel de la voix lors du changement de hauteur pour éviter les effets « tamia » ou « géant ».</string>
-    <string name="setting_preserve_vocal_formants_kara_warning">Le modèle neuronal que vous utilisez fusionne les chœurs dans sa sortie instrumentale ; ils ne seront donc pas affectés par la préservation des formants.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">\nLe modèle neuronal que vous utilisez fusionne les chœurs dans sa sortie instrumentale ; ils ne seront donc pas affectés par la préservation des formants.</string>
     <string name="setting_pitch_shift_eco_title">Mode éco du changement de hauteur</string>
     <string name="setting_pitch_shift_eco_desc">Utilise Rubberband R2 (plus rapide) au lieu de R3 (plus fin) pour réduire la charge CPU pendant le changement de hauteur.</string>
     <string name="setting_use_latin_notation_title">Utiliser la notation latine</string>

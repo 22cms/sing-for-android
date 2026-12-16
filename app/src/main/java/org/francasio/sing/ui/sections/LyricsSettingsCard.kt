@@ -143,7 +143,7 @@ fun LyricsSettingsCard(
         // The key and the model only matter while Gemini is the provider.
         item(key = "gemini_key", visible = { translationOn.value && geminiOn.value }) {
             SettingActionRow(
-                icon = SingIcons.code,
+                icon = SingIcons.geminiApiKey,
                 title = stringResource(id = R.string.setting_gemini_key_title),
                 description = if (geminiApiKey.isBlank()) {
                     stringResource(id = R.string.desc_gemini_key_unset)
@@ -182,7 +182,7 @@ fun LyricsSettingsCard(
         // The key is only used by the community source, so it hides with it.
         item(key = "spicy_key", visible = { thirdPartyOn.value }) {
             SettingActionRow(
-                icon = SingIcons.code,
+                icon = SingIcons.spicyLyricsApiKey,
                 title = stringResource(id = R.string.setting_spicy_key_title),
                 description = if (spicyLyricsKey.isBlank()) {
                     stringResource(id = R.string.desc_spicy_key_unset)

@@ -90,7 +90,7 @@
     <string name="desc_enable_pitch_shifting">Ersetzt die Schaltfläche „Übersetzen“ im Songtext durch einen Tonhöhenregler im Player, solange der Sing-Modus aktiv ist.</string>
     <string name="setting_preserve_vocal_formants_title">Stimmformanten erhalten</string>
     <string name="setting_preserve_vocal_formants_desc">Bewahrt den natürlichen Stimmklang beim Verschieben der Tonhöhe, damit Stimmen nicht wie Eichhörnchen oder Riesen klingen.</string>
-    <string name="setting_preserve_vocal_formants_kara_warning">Das verwendete neuronale Modell mischt Begleitgesang in seine Instrumentalausgabe, daher wird dieser von der Formantenerhaltung nicht beeinflusst.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">\nDas verwendete neuronale Modell mischt Begleitgesang in seine Instrumentalausgabe, daher wird dieser von der Formantenerhaltung nicht beeinflusst.</string>
     <string name="setting_pitch_shift_eco_title">Tonhöhen-Ökomodus</string>
     <string name="setting_pitch_shift_eco_desc">Verwendet Rubberband R2 (schneller) statt R3 (feiner), um die CPU-Last beim Tonhöhenverschieben zu senken.</string>
     <string name="setting_use_latin_notation_title">Lateinische Notation verwenden</string>

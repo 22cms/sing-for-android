@@ -90,7 +90,7 @@
     <string name="desc_enable_pitch_shifting">Substitui o botão Traduzir das letras por um controle de mudança de tom no player enquanto o Modo Sing está ativo.</string>
     <string name="setting_preserve_vocal_formants_title">Preservar formantes vocais</string>
     <string name="setting_preserve_vocal_formants_desc">Mantém o timbre natural da voz ao mudar o tom, para que as vozes não soem como esquilos ou gigantes.</string>
-    <string name="setting_preserve_vocal_formants_kara_warning">O modelo neural que você está usando mistura os vocais de apoio na saída instrumental, então eles não serão afetados pela preservação de formantes.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">\nO modelo neural que você está usando mistura os vocais de apoio na saída instrumental, então eles não serão afetados pela preservação de formantes.</string>
     <string name="setting_pitch_shift_eco_title">Modo econômico de mudança de tom</string>
     <string name="setting_pitch_shift_eco_desc">Usa o Rubberband R2 (mais rápido) em vez do R3 (mais refinado) para reduzir a carga da CPU durante a mudança de tom.</string>
     <string name="setting_use_latin_notation_title">Usar notação latina</string>

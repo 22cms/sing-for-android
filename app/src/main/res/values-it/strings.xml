@@ -59,7 +59,7 @@
     <string name="desc_enable_pitch_shifting">Sostituisce il pulsante Traduci nella schermata dei testi con i controlli di trasposizione quando la modalità Sing è attiva.</string>
     <string name="setting_preserve_vocal_formants_title">Preserva formanti vocali</string>
     <string name="setting_preserve_vocal_formants_desc">Mantiene naturale il timbro della voce durante il pitch shift ed evita effetti "scoiattolo" o "gigante".</string>
-    <string name="setting_preserve_vocal_formants_kara_warning">Il modello neurale che stai utilizzando unisce i cori di accompagnamento all\'output strumentale, quindi non saranno influenzati dalla conservazione delle formanti.</string>
+    <string name="setting_preserve_vocal_formants_kara_warning">\nIl modello neurale che stai utilizzando unisce i cori di accompagnamento all\'output strumentale, quindi non saranno influenzati dalla conservazione delle formanti.</string>
     <string name="setting_pitch_shift_eco_title">Transposizione eco</string>
     <string name="setting_pitch_shift_eco_desc">Usa il motore Rubber Band R2 (Leggero) invece di R3 (Preciso) per ridurre il carico sulla CPU.</string>
     <string name="setting_use_latin_notation_title">Usa notazione latina</string>
