@@ -3,8 +3,11 @@ package org.francasio.sing.util
 import android.os.Handler
 import org.json.JSONObject
 import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
+import java.lang.reflect.WildcardType
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -44,7 +47,7 @@ internal class TrackLanguageResolver(
 
     /**
      * Returns the cached language for [songId], or starts one background lookup and returns
-     * null. Callers fall back to the lyrics language until the lookup completes.
+     * null. The translate button stays hidden until the metadata is resolved.
      */
     fun cachedOrRequest(classLoader: ClassLoader?, songId: String?): String? {
         val id = songId?.trim().orEmpty()
@@ -91,50 +94,94 @@ internal class TrackLanguageResolver(
 
     private fun fetchFromAppleCatalog(classLoader: ClassLoader, songId: String): String? {
         val holderClass = ReflectionUtils.findClass(HOLDER_CLASS, classLoader) ?: return null
-        val repository = ReflectionUtils.findField(holderClass, "instance")?.get(null) ?: return null
-        val mediaApi = ReflectionUtils.findField(repository.javaClass, "mediaApi")?.get(repository)
+        val repository = findRepository(holderClass) ?: return null
+        val mediaApi = ReflectionUtils.findMethod(repository.javaClass, "getMediaApi")
+            ?.invoke(repository)
             ?: return null
         val continuationClass = ReflectionUtils.findClass(CONTINUATION_CLASS, classLoader) ?: return null
-        val apiClass = mediaApi.javaClass
 
-        val token = invokeSuspendString(mediaApi, apiClass, "w0", continuationClass)
-            ?.trim()
-            ?.takeIf { it.startsWith("Bearer ") }
-            ?: return null
-        val storefront = invokeSuspendString(mediaApi, apiClass, "e0", continuationClass)
-            ?.trim()
-            ?.lowercase(Locale.ROOT)
-            ?.takeIf { STOREFRONT_REGEX.matches(it) }
+        val auth = findMediaApiAuth(mediaApi, continuationClass) ?: return null
+        val storefront = auth.storefront
             ?: Locale.getDefault().country.trim().lowercase(Locale.ROOT)
                 .takeIf { STOREFRONT_REGEX.matches(it) }
             ?: "us"
-        val userAgent = invokeNoArg(mediaApi, apiClass, "E0") as? String
-        val dsid = invokeNoArg(mediaApi, apiClass, "v0")
-            ?.toString()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && it != "0" }
-
         val body = httpGet(
             url = "$CATALOG_BASE/v1/catalog/$storefront/songs/$songId",
-            token = token,
-            userAgent = userAgent,
-            dsid = dsid
+            token = auth.token,
+            userAgent = DEFAULT_USER_AGENT
         )
         return parseAudioLocale(body)
     }
 
+    /**
+     * Finds the host's authenticated MediaApi repository without depending on its obfuscated
+     * implementation class or field names.
+     */
+    private fun findRepository(holderClass: Class<*>): Any? {
+        for (field in holderClass.declaredFields) {
+            if (!Modifier.isStatic(field.modifiers)) continue
+            if (field.type.name != REPOSITORY_CLASS) continue
+            try {
+                field.isAccessible = true
+                field.get(null)?.let { return it }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    private data class MediaApiAuth(val token: String, val storefront: String?)
+
+    /**
+     * Reads the bearer token and storefront from the host MediaApi implementation by method
+     * signature/result instead of R8-renamed method names. On this app version the two
+     * single-argument suspend methods that return `String` are the token and storefront lookups.
+     */
+    private fun findMediaApiAuth(mediaApi: Any, continuationClass: Class<*>): MediaApiAuth? {
+        var token: String? = null
+        var storefront: String? = null
+        for (method in mediaApi.javaClass.declaredMethods) {
+            if (!isContinuationStringMethod(method)) continue
+            val value = invokeSuspendString(mediaApi, method, continuationClass)?.trim() ?: continue
+            if (token == null && value.startsWith("Bearer ")) {
+                token = value
+            } else if (storefront == null) {
+                val normalized = value.lowercase(Locale.ROOT)
+                if (STOREFRONT_REGEX.matches(normalized)) storefront = normalized
+            }
+            if (token != null && storefront != null) break
+        }
+        val resolvedToken = token ?: return null
+        return MediaApiAuth(resolvedToken, storefront)
+    }
+
+    private fun isContinuationStringMethod(method: Method): Boolean {
+        if (Modifier.isStatic(method.modifiers)) return false
+        if (method.parameterCount != 1) return false
+        if (method.parameterTypes[0].name != CONTINUATION_CLASS) return false
+        if (method.returnType != Any::class.java) return false
+        return try {
+            val parameter = method.genericParameterTypes.firstOrNull() as? ParameterizedType
+                ?: return false
+            val argument = parameter.actualTypeArguments.firstOrNull() ?: return false
+            val bound = when (argument) {
+                is WildcardType -> argument.upperBounds.firstOrNull()
+                else -> argument
+            }
+            bound == String::class.java
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun invokeSuspendString(
         target: Any,
-        targetClass: Class<*>,
-        methodName: String,
+        method: Method,
         continuationClass: Class<*>
     ): String? {
-        val method = ReflectionUtils.findMethod(targetClass, methodName, continuationClass)
-            ?: return null
-        if (Modifier.isStatic(method.modifiers)) return null
-
+        method.isAccessible = true
         val result = HostContinuationResult()
-        val proxyLoader = continuationClass.classLoader ?: targetClass.classLoader
+        val proxyLoader = continuationClass.classLoader ?: target.javaClass.classLoader
             ?: javaClass.classLoader
         val continuation = Proxy.newProxyInstance(
             proxyLoader,
@@ -162,22 +209,14 @@ internal class TrackLanguageResolver(
         return value as? String
     }
 
-    private fun invokeNoArg(target: Any, targetClass: Class<*>, methodName: String): Any? =
-        try {
-            ReflectionUtils.findMethod(targetClass, methodName)?.invoke(target)
-        } catch (_: Throwable) {
-            null
-        }
-
-    private fun httpGet(url: String, token: String, userAgent: String?, dsid: String?): String? {
+    private fun httpGet(url: String, token: String, userAgent: String): String? {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = HTTP_TIMEOUT_MS
         connection.readTimeout = HTTP_TIMEOUT_MS
         connection.setRequestProperty("Authorization", token)
         connection.setRequestProperty("Accept", "application/json")
-        if (!userAgent.isNullOrBlank()) connection.setRequestProperty("User-Agent", userAgent)
-        if (!dsid.isNullOrBlank()) connection.setRequestProperty("X-Dsid", dsid)
+        connection.setRequestProperty("User-Agent", userAgent)
         return try {
             val status = connection.responseCode
             if (status !in 200..299) {
@@ -210,8 +249,11 @@ internal class TrackLanguageResolver(
     internal companion object {
         private const val HOLDER_CLASS =
             "com.apple.android.music.mediaapi.repository.MediaApiRepositoryHolder"
+        private const val REPOSITORY_CLASS =
+            "com.apple.android.music.mediaapi.repository.MediaApiRepository"
         private const val CONTINUATION_CLASS = "kotlin.coroutines.Continuation"
         private const val CATALOG_BASE = "https://amp-api.music.apple.com"
+        private const val DEFAULT_USER_AGENT = "AppleMusic Android"
         private const val CACHE_LIMIT = 128
         private const val NEGATIVE_CACHE_TTL_MS = 60_000L
         private const val HTTP_TIMEOUT_MS = 5_000
@@ -249,22 +291,18 @@ internal class TrackLanguageResolver(
         }
 
         /**
-         * Decides whether the player should offer translation. Catalog metadata is
-         * authoritative when present; the parser/TTML language is only the fallback.
+         * Decides whether the player should offer translation. The button stays hidden until
+         * catalog metadata confirms the track is in a different language from the target.
          */
         internal fun shouldOfferTranslation(
             trackLanguage: String?,
-            parserLanguage: String?,
-            ttmlLanguage: String?,
             targetLanguage: String,
             hasTranslation: Boolean
         ): Boolean {
             if (hasTranslation) return false
             val target = normalizeLanguage(targetLanguage) ?: return false
-            val track = normalizeLanguage(trackLanguage)
-            if (track != null) return track != target
-            return normalizeLanguage(parserLanguage) != target &&
-                normalizeLanguage(ttmlLanguage) != target
+            val track = normalizeLanguage(trackLanguage) ?: return false
+            return track != target
         }
     }
 }

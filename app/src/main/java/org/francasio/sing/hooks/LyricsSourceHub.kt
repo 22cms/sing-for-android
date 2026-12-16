@@ -154,12 +154,10 @@ class LyricsSourceHub(
             hostClassLoader ?: context?.classLoader,
             query.appleId
         )
-        // A song already sung in the system language needs no translation. Prefer Apple's
-        // catalog `audioLocale`; the parser/TTML language is only the fallback until it arrives.
+        // A song already sung in the system language needs no translation. Keep the button
+        // hidden until Apple's catalog `audioLocale` confirms the track needs one.
         return TrackLanguageResolver.shouldOfferTranslation(
             trackLanguage = trackLanguage,
-            parserLanguage = shown.language,
-            ttmlLanguage = LyricsTranslator.lyricsLanguage(shown.ttml),
             targetLanguage = language,
             hasTranslation = LyricsTranslator.hasTranslation(shown.ttml, language)
         )
