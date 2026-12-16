@@ -100,6 +100,7 @@ class SingXposedEntry : XposedModule() {
             registerHook = { executable, hooker -> hookMethod(executable, hooker = hooker) },
             respawnLyricsPage = { songInfo -> lyricsHooks.refreshLyricsPage(songInfo) },
             onExternalLoadReplaced = { lyricsHooks.onExternalLyricsLoadReplaced() },
+            onTrackLanguageResolved = { lyricsHooks.refreshTranslationVisibility() },
             logInfo = ::logInfo,
             logError = ::logError
         )

@@ -261,6 +261,11 @@ class LyricsPitchController(
         syncPitchControlAndTranslationsVisibility(preserveAlphaForFade = false)
     }
 
+    /** Re-checks the slot after track language metadata arrives, without touching loading state. */
+    fun refreshTranslateButtonVisibility() {
+        syncPitchControlAndTranslationsVisibility(preserveAlphaForFade = false)
+    }
+
     /**
      * A seek/skip makes the host repaint the player controls and can restart the karaoke badge's
      * own fade animation. Re-assert the key/shift label immediately and once more after the

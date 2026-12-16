@@ -16,6 +16,7 @@ import org.francasio.sing.lyrics.TtmlBuilder
 import org.francasio.sing.provider.SingSettings
 import org.francasio.sing.ui.LyricsSourceCard
 import org.francasio.sing.util.ModuleResources
+import org.francasio.sing.util.TrackLanguageResolver
 import java.lang.reflect.Executable
 import java.util.Locale
 
@@ -48,6 +49,8 @@ class LyricsSourceHub(
     private val respawnLyricsPage: (Any) -> Unit,
     /** Kept for callers that clear their own load state when saved lyrics are pushed. */
     private val onExternalLoadReplaced: () -> Unit = {},
+    /** Re-checks the in-player translate button after track language metadata arrives. */
+    private val onTrackLanguageResolved: () -> Unit = {},
     private val logInfo: (String) -> Unit,
     private val logError: (String, Throwable?) -> Unit
 ) {
@@ -59,6 +62,23 @@ class LyricsSourceHub(
     )
 
     private val card by lazy { LyricsSourceCard(moduleApkPath, logInfo, logError) }
+
+    @Volatile
+    private var hostClassLoader: ClassLoader? = null
+
+    private val trackLanguageResolver by lazy {
+        TrackLanguageResolver(
+            mainHandler = mainHandler,
+            logInfo = logInfo,
+            logError = logError,
+            onResolved = { songId, _ ->
+                val current = pipeline.currentQuery
+                if (current != null && current.appleId == songId) {
+                    onTrackLanguageResolved()
+                }
+            }
+        )
+    }
 
     private class InFlightFetch(
         val id: Long,
@@ -111,6 +131,7 @@ class LyricsSourceHub(
     }
 
     fun install(classLoader: ClassLoader) {
+        hostClassLoader = classLoader
         pipeline.install(classLoader)
         logInfo("Installed third-party lyrics source support")
     }
@@ -129,17 +150,19 @@ class LyricsSourceHub(
         if (!isOnline(context)) return false
         if (!LyricsTranslator.hasSync(shown.ttml)) return false
         val language = targetLanguage()
-        // A song already sung in the system language needs no translation. Apple hides its own
-        // button for exactly this case, using the language its parser reads from the document.
-        if (isLanguage(shown.language, language)) return false
-        if (isLanguage(LyricsTranslator.lyricsLanguage(shown.ttml), language)) return false
-        return !LyricsTranslator.hasTranslation(shown.ttml, language)
-    }
-
-    /** True when [value] is [language] or one of its regional variants. */
-    private fun isLanguage(value: String?, language: String): Boolean {
-        val code = value?.trim()?.replace('_', '-')?.substringBefore('-')?.lowercase()
-        return !code.isNullOrEmpty() && code != "und" && code == language
+        val trackLanguage = trackLanguageResolver.cachedOrRequest(
+            hostClassLoader ?: context?.classLoader,
+            query.appleId
+        )
+        // A song already sung in the system language needs no translation. Prefer Apple's
+        // catalog `audioLocale`; the parser/TTML language is only the fallback until it arrives.
+        return TrackLanguageResolver.shouldOfferTranslation(
+            trackLanguage = trackLanguage,
+            parserLanguage = shown.language,
+            ttmlLanguage = LyricsTranslator.lyricsLanguage(shown.ttml),
+            targetLanguage = language,
+            hasTranslation = LyricsTranslator.hasTranslation(shown.ttml, language)
+        )
     }
 
     /** Translates the words on screen; [onResult] gets true when a translated copy is saved. */

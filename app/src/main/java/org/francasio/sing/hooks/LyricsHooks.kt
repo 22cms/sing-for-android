@@ -116,6 +116,11 @@ class LyricsHooks(
         pitchController.refreshTranslateButton()
     }
 
+    /** Re-checks the in-player translate button after track language metadata arrives. */
+    fun refreshTranslationVisibility() {
+        pitchController.refreshTranslateButtonVisibility()
+    }
+
     /** Clears any pending English fallback state when another hook replaces a lyrics load. */
     fun onExternalLyricsLoadReplaced() {
         lyricsPipeline.cancelPendingLoad("third-party lyrics pushed directly")
