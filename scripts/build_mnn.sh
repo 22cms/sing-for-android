@@ -21,24 +21,48 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_DIR="${ROOT_DIR}/build-mnn"
 MNN_REPO_DIR="${WORK_DIR}/MNN"
+MNN_COMMIT="45a002ab19f9021e982ed153826586bb79e41837"
+MNN_PATCH="${SCRIPT_DIR}/mnn_patches.patch"
 
 mkdir -p "$WORK_DIR"
 
-# Clone MNN repo if not already present
+# Check out the exact MNN revision the offline patches were built against.
 if [ ! -d "$MNN_REPO_DIR/.git" ]; then
-    echo "Cloning Alibaba MNN (latest 3.6.x branch)..."
-    git clone --depth 1 https://github.com/alibaba/MNN.git "$MNN_REPO_DIR"
+    echo "Initializing Alibaba MNN at pinned commit ${MNN_COMMIT}..."
+    mkdir -p "$MNN_REPO_DIR"
+    git -C "$MNN_REPO_DIR" init -q
+    git -C "$MNN_REPO_DIR" remote add origin https://github.com/alibaba/MNN.git
 else
-    echo "MNN repository already cloned at $MNN_REPO_DIR"
+    echo "MNN repository already present at $MNN_REPO_DIR"
 fi
 
-# Apply MNN patches (crash-free NNAPI, layout-aware QNN transpose)
-if [ -f "$SCRIPT_DIR/mnn_patches.patch" ]; then
-    if git -C "$MNN_REPO_DIR" apply --check "$SCRIPT_DIR/mnn_patches.patch" 2>/dev/null; then
+if ! git -C "$MNN_REPO_DIR" cat-file -e "${MNN_COMMIT}^{commit}" 2>/dev/null; then
+    echo "Fetching pinned MNN commit ${MNN_COMMIT}..."
+    git -C "$MNN_REPO_DIR" fetch --depth 1 origin "$MNN_COMMIT"
+fi
+
+CURRENT_MNN_COMMIT="$(git -C "$MNN_REPO_DIR" rev-parse HEAD 2>/dev/null || true)"
+if [ "$CURRENT_MNN_COMMIT" != "$MNN_COMMIT" ]; then
+    if [ -n "$(git -C "$MNN_REPO_DIR" status --porcelain --untracked-files=no)" ]; then
+        echo "Error: $MNN_REPO_DIR has local modifications at ${CURRENT_MNN_COMMIT:-no commit}, expected pinned commit ${MNN_COMMIT}." >&2
+        echo "Commit, stash, or discard them before rebuilding." >&2
+        exit 1
+    fi
+    echo "Checking out pinned MNN commit ${MNN_COMMIT}..."
+    git -C "$MNN_REPO_DIR" checkout --detach -q "$MNN_COMMIT"
+fi
+
+# Apply MNN patches; fail loudly if the tree neither has them nor accepts them.
+if [ -f "$MNN_PATCH" ]; then
+    if git -C "$MNN_REPO_DIR" apply --check "$MNN_PATCH" 2>/dev/null; then
         echo "Applying patches to MNN..."
-        git -C "$MNN_REPO_DIR" apply "$SCRIPT_DIR/mnn_patches.patch"
-    else
+        git -C "$MNN_REPO_DIR" apply "$MNN_PATCH"
+    elif git -C "$MNN_REPO_DIR" apply --reverse --check "$MNN_PATCH" 2>/dev/null; then
         echo "MNN patches already applied."
+    else
+        echo "Error: $MNN_PATCH does not apply to MNN at ${MNN_COMMIT}." >&2
+        echo "The working tree probably has conflicting local changes." >&2
+        exit 1
     fi
 fi
 
