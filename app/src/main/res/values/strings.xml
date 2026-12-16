@@ -9,11 +9,19 @@
     <string name="whats_new_heading">What’s new in Sing for Android</string>
     <string name="whats_new_version">Version %1$s</string>
     <!-- Highlighted features for the current release (update for each major release) -->
-    <!--
-    <string name="whats_new_title_1" translatable="false">Layout Optimizations for Large Screens</string>
-    <string name="whats_new_desc_1" translatable="false">Sing for Android now uses your tablet\' screen real estate more wisely, instead of simply scaling the mobile UI.</string>
-    -->
-    <string name="minor_changes" translatable="false" formatted="false">• Improved Qualcomm Hexagon HTP support detection to support more SoCs. The list now also includes:\n    • Snapdragon 6 Gen 1 &amp; 3;\n    • Snapdragon 8s Gen 4;\n    • Snapdragon 8 (Elite) Gen 5;\n    • Snapdragon 8 Elite (Extreme) Gen 6;\n    • Snapdragon X2 Elite;\n    • Niche IoT / Edge AI Flagships (QCS8550, QCM6490, etc.)\n\n• Hide redundant "Recommended" badges in uncollapsed model cards</string>
+    <string name="whats_new_title_1" translatable="false">Complete UI overhaul</string>
+    <string name="whats_new_desc_1" translatable="false">A new Material You-inspired UI, carefully split into sections to find what you need more easily.</string>
+    <string name="whats_new_title_2" translatable="false">Real-time pitch shifting</string>
+    <string name="whats_new_desc_2" translatable="false">Powered by Rubber Band\'s R3 engine and Sing\'s stem separation, the new engine performs per-stem, high-quality pitch shifting. Formant preservation on vocal stems keeps the vocals\' natural timbre when lightly pitch-shifted.</string>
+    <string name="whats_new_title_3" translatable="false">New model family: Oppo Band-SCNet</string>
+    <string name="whats_new_desc_3" translatable="false">A lightweight, super-low latency model optimized for mid-range phones and GPU execution through MNN. ONNX versions are available for Qualcomm.</string>
+    <string name="whats_new_title_4" translatable="false">Improved hardware support</string>
+    <string name="whats_new_desc_4" translatable="false">Sing for Android now supports QDQ16-quantized models, enabling NPU acceleration on mid-range Snapdragon devices with a Hexagon HTP NPU (v68 or newer).</string>
+    <string name="whats_new_title_5" translatable="false">Real-time translation</string>
+    <string name="whats_new_desc_5" translatable="false">Press the Generate Translation button in the Lyrics view to quickly translate any song, even those missing a translation. Powered by Google Translate or Gemini.</string>
+    <string name="whats_new_title_6" translatable="false">Third-party lyrics sources</string>
+    <string name="whats_new_desc_6" translatable="false">Tap the three-dot menu while listening to a song in Now Playing to fetch lyrics from 10 third-party, community-driven sources. Even Spicy Lyrics!</string>
+    <string name="minor_changes" translatable="false" formatted="false">• Upgraded to ONNX Runtime 1.31 with QNN 2.8 and WebGPU plugin execution providers; QNN native libraries are now downloaded on demand.\n• Added MNN Low Precision mode, QNN context binary caching and MNN GPU backend state caching for faster model loads.\n• Improved Hexagon HTP detection via FastRPC, including HTP FP16 capability checks, and added support for more Qualcomm SoCs.\n• Added a one-time QDQ16 NPU upgrade prompt that switches to the QDQ16 model, forces NPU and runs a benchmark.\n• Added musical key detection from Apple\'s AudioAnalysis data, with Anglo-Saxon or Latin notation and an optional single-row pitch control layout.\n• Third-party lyrics: per-track saved source and cache, LRC → TTML conversion with word timing and background vocals, Spicy uploader credits and an optional Spicy Lyrics API key.\n• Lyrics translations are cached per track, can be undone, and are written into Apple\'s TTML sidecar.\n• The What\'s New sheet and update popup now also appear inside Apple Music.\n• Added a debug Flags screen (Info → Flags) to force SoC/HTP states, route model fetches to localhost and force the What\'s New sheet.\n• Adopted sentence case across the app, added German, Spanish, French and Portuguese translations and expanded Italian.\n• Fixed audio/playback glitches and crashes, hardened native DSP paths, improved lyrics fetching/parsing and made downloads more reliable.\n• Refreshed existing icons and added new ones for pitch shifting, lyrics sources, translation and hardware.</string>
     <string name="whats_new_minor_changes">Minor changes</string>
     <string name="whats_new_close">Close</string>
     <string name="update_available_heading">New update available</string>

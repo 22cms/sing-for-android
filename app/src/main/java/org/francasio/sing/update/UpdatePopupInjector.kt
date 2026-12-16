@@ -26,7 +26,9 @@ import org.francasio.sing.ui.ReleaseSheetMode
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
 import org.francasio.sing.util.ModuleResources
 import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -44,6 +46,7 @@ class UpdatePopupInjector(
 
     companion object {
         private const val TARGET_PACKAGE = "com.apple.android.music"
+        private const val MODULE_PACKAGE = "org.francasio.sing"
         private const val PROVIDER_URI = "content://org.francasio.sing.provider"
     }
 
@@ -204,17 +207,60 @@ class UpdatePopupInjector(
 
     private fun queryWhatsNewDue(app: Context): Boolean {
         if (whatsNewDismissedLocally) return false
+        // Package visibility can hide the module provider from the host app, so
+        // fall back to an ordered broadcast handled by the module app.
+        return queryWhatsNewViaProvider(app) ?: queryWhatsNewViaBroadcast(app)
+    }
+
+    private fun queryWhatsNewViaProvider(app: Context): Boolean? = try {
+        val bundle = app.contentResolver.call(
+            Uri.parse(PROVIDER_URI),
+            SingSettings.METHOD_GET_WHATS_NEW,
+            null,
+            null
+        )
+        bundle?.getBoolean(SingSettings.KEY_WHATS_NEW_SHOULD_SHOW, false)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun queryWhatsNewViaBroadcast(app: Context): Boolean {
+        val result = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        val responseReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                try {
+                    val extras = getResultExtras(true)
+                    result.set(extras.getBoolean(SingSettings.KEY_WHATS_NEW_SHOULD_SHOW, false))
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
         return try {
-            val bundle = app.contentResolver.call(
-                Uri.parse(PROVIDER_URI),
-                SingSettings.METHOD_GET_WHATS_NEW,
+            app.sendOrderedBroadcast(
+                Intent(WhatsNewStore.ACTION_QUERY_WHATS_NEW).apply {
+                    setPackage(MODULE_PACKAGE)
+                    addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                },
+                null,
+                responseReceiver,
+                mainHandler,
+                Activity.RESULT_CANCELED,
                 null,
                 null
             )
-            bundle?.getBoolean(SingSettings.KEY_WHATS_NEW_SHOULD_SHOW, false) == true
+            if (latch.await(5, TimeUnit.SECONDS)) {
+                result.get()
+            } else {
+                if (stateErrorLogged.compareAndSet(false, true)) {
+                    logInfo("Timed out reading what's new state from module app")
+                }
+                false
+            }
         } catch (t: Throwable) {
             if (stateErrorLogged.compareAndSet(false, true)) {
-                logError("Could not read what's new state from provider", t)
+                logError("Could not read what's new state from module app", t)
             }
             false
         }
@@ -285,11 +331,11 @@ class UpdatePopupInjector(
         val app = appContext
         if (app != null) {
             try {
-                app.contentResolver.call(
-                    Uri.parse(PROVIDER_URI),
-                    SingSettings.METHOD_MARK_WHATS_NEW_SEEN,
-                    null,
-                    null
+                app.sendBroadcast(
+                    Intent(WhatsNewStore.ACTION_WHATS_NEW_SEEN).apply {
+                        setPackage(MODULE_PACKAGE)
+                        addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                    }
                 )
             } catch (t: Throwable) {
                 logError("Could not mark what's new as seen", t)

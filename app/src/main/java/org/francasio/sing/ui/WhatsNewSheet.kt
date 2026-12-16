@@ -2,6 +2,7 @@ package org.francasio.sing.ui
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -21,8 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -66,13 +68,36 @@ import org.francasio.sing.update.UpdateInfo
 private data class WhatsNewFeature(val icon: Any, val title: Int, val description: Int)
 
 private val releaseFeatures = listOf<WhatsNewFeature>(
-    /**
-    * WhatsNewFeature(
-    *     Icons.Outlined.Dashboard,
-    *     R.string.whats_new_title_1,
-    *     R.string.whats_new_desc_1
-    * )
-    */
+    WhatsNewFeature(
+        Icons.Outlined.DashboardCustomize,
+        R.string.whats_new_title_1,
+        R.string.whats_new_desc_1
+    ),
+    WhatsNewFeature(
+        R.drawable.ic_tuningfork_excited,
+        R.string.whats_new_title_2,
+        R.string.whats_new_desc_2
+    ),
+    WhatsNewFeature(
+        R.drawable.ic_ai_models,
+        R.string.whats_new_title_3,
+        R.string.whats_new_desc_3
+    ),
+    WhatsNewFeature(
+        R.drawable.ic_cpu_sparkle,
+        R.string.whats_new_title_4,
+        R.string.whats_new_desc_4
+    ),
+    WhatsNewFeature(
+        R.drawable.ic_translate_add_badge,
+        R.string.whats_new_title_5,
+        R.string.whats_new_desc_5
+    ),
+    WhatsNewFeature(
+        R.drawable.ic_lyrics_plus_badge,
+        R.string.whats_new_title_6,
+        R.string.whats_new_desc_6
+    )
 )
 
 sealed interface ReleaseSheetMode {
@@ -100,6 +125,15 @@ fun ReleaseHighlightsSheet(
     var isConfirming by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val update = (mode as? ReleaseSheetMode.UpdateAvailable)?.update
+    val scrollState = rememberScrollState()
+    val showTopFade by remember {
+        derivedStateOf { scrollState.value > 0 }
+    }
+    val showBottomFade by remember {
+        derivedStateOf {
+            scrollState.maxValue != Int.MAX_VALUE && scrollState.value < scrollState.maxValue
+        }
+    }
 
     fun hideThen(action: () -> Unit) {
         if (isConfirming) return
@@ -180,86 +214,103 @@ fun ReleaseHighlightsSheet(
             }
 
             Spacer(modifier = Modifier.height(20.dp))
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                if (update != null) {
-                    Text(
-                        text = update.releaseNotes,
-                        color = TextSecondary,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp
-                    )
-                } else {
-                    val hasMajorChanges = releaseFeatures.isNotEmpty()
-                    if (hasMajorChanges) {
-                        releaseFeatures.forEach { feature -> FeatureRow(feature) }
-                        HorizontalDivider(color = TextSecondary.copy(alpha = 0.12f))
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    if (update != null) {
+                        Text(
+                            text = update.releaseNotes,
+                            color = TextSecondary,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp
+                        )
+                    } else {
+                        val hasMajorChanges = releaseFeatures.isNotEmpty()
+                        if (hasMajorChanges) {
+                            releaseFeatures.forEach { feature -> FeatureRow(feature) }
+                            HorizontalDivider(color = TextSecondary.copy(alpha = 0.12f))
+                        }
 
-                    val isPermaExpanded = !hasMajorChanges
-                    var isManuallyExpanded by remember { mutableStateOf(false) }
-                    val isExpanded = isPermaExpanded || isManuallyExpanded
-                    val arrowRotation by animateFloatAsState(
-                        targetValue = if (isExpanded) 180f else 0f,
-                        label = "minor_changes_arrow"
-                    )
+                        val isPermaExpanded = !hasMajorChanges
+                        var isManuallyExpanded by remember { mutableStateOf(false) }
+                        val isExpanded = isPermaExpanded || isManuallyExpanded
+                        val arrowRotation by animateFloatAsState(
+                            targetValue = if (isExpanded) 180f else 0f,
+                            label = "minor_changes_arrow"
+                        )
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateContentSize()
-                    ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (!isPermaExpanded) {
-                                        Modifier.clickable { isManuallyExpanded = !isManuallyExpanded }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .animateContentSize()
                         ) {
-                            Text(
-                                text = stringResource(R.string.whats_new_minor_changes),
-                                color = Primary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (!isPermaExpanded) {
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = Primary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .rotate(arrowRotation)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .then(
+                                        if (!isPermaExpanded) {
+                                            Modifier.clickable { isManuallyExpanded = !isManuallyExpanded }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.whats_new_minor_changes),
+                                    color = Primary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (!isPermaExpanded) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = Primary,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .rotate(arrowRotation)
+                                    )
+                                }
+                            }
+
+                            if (isExpanded) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.minor_changes),
+                                    color = TextSecondary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 21.sp
                                 )
                             }
                         }
-
-                        if (isExpanded) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.minor_changes),
-                                color = TextSecondary,
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp
-                            )
-                        }
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                if (showTopFade) {
+                    ScrollEdgeFade(
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        fromTop = true
+                    )
+                }
+                if (showBottomFade) {
+                    ScrollEdgeFade(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        fromTop = false
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -303,6 +354,26 @@ fun ReleaseHighlightsSheet(
             }
         }
     }
+}
+
+@Composable
+private fun ScrollEdgeFade(modifier: Modifier = Modifier, fromTop: Boolean) {
+    val edgeColor = SurfaceDark
+    val fadeColor = edgeColor.copy(alpha = 0f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .background(
+                Brush.verticalGradient(
+                    colors = if (fromTop) {
+                        listOf(edgeColor, fadeColor)
+                    } else {
+                        listOf(fadeColor, edgeColor)
+                    }
+                )
+            )
+    )
 }
 
 @Composable

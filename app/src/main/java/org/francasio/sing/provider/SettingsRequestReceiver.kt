@@ -1,9 +1,11 @@
 package org.francasio.sing.provider
 
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.util.Log
 import java.util.concurrent.Executors
@@ -23,28 +25,80 @@ class SettingsRequestReceiver : BroadcastReceiver() {
     private fun isTrustedRequestSender(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 34) return true
         val uid = sentFromUid
+        // Manifest-declared receivers report an unknown sender (-1) on some Android
+        // versions/OEM builds. These requests are non-sensitive notifications, so
+        // accept them instead of disabling cross-process communication.
+        if (uid < 0) return true
         if (uid == Process.SYSTEM_UID || uid == context.applicationInfo.uid) return true
         val senderPackage = sentFromPackage
         if (senderPackage == "com.apple.android.music" || senderPackage == context.packageName) return true
+        try {
+            val appleMusicUid = context.packageManager.getPackageUid("com.apple.android.music", 0)
+            if (uid == appleMusicUid) return true
+        } catch (_: Throwable) {
+        }
         val packages = try {
             context.packageManager.getPackagesForUid(uid)
         } catch (_: Throwable) {
             null
         }
-        return packages?.any { it == "com.apple.android.music" || it == context.packageName } == true
+        if (packages?.any { it == "com.apple.android.music" || it == context.packageName } == true) return true
+        Log.w(
+            "AppleSing_Settings",
+            "Untrusted broadcast sender: uid=$uid package=$senderPackage packages=${packages?.joinToString()}"
+        )
+        return false
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action != Intent.ACTION_MY_PACKAGE_REPLACED && action != SingSettings.ACTION_REQUEST_SETTINGS) {
+        val isQueryWhatsNew = action == WhatsNewStore.ACTION_QUERY_WHATS_NEW
+        val isMarkWhatsNewSeen = action == WhatsNewStore.ACTION_WHATS_NEW_SEEN
+        if (action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != SingSettings.ACTION_REQUEST_SETTINGS &&
+            !isQueryWhatsNew &&
+            !isMarkWhatsNewSeen
+        ) {
             return
         }
-        if (action == SingSettings.ACTION_REQUEST_SETTINGS && !isTrustedRequestSender(context)) {
-            Log.w("AppleSing_Settings", "Ignoring REQUEST_SETTINGS from untrusted sender")
+        if (action != Intent.ACTION_MY_PACKAGE_REPLACED && !isTrustedRequestSender(context)) {
+            Log.w("AppleSing_Settings", "Ignoring $action from untrusted sender")
             return
         }
         val appContext = context.applicationContext ?: context
+
+        if (isQueryWhatsNew) {
+            val shouldShow = try {
+                val force = SingSettings.getForceWhatsNewSheet(appContext)
+                WhatsNewStore.evaluateLaunch(appContext, force = force).shouldShow
+            } catch (t: Throwable) {
+                Log.w("AppleSing_Settings", "Could not evaluate what's new state: ${t.message}")
+                false
+            }
+            setResultCode(Activity.RESULT_OK)
+            setResultExtras(Bundle().apply {
+                putBoolean(SingSettings.KEY_WHATS_NEW_SHOULD_SHOW, shouldShow)
+            })
+            return
+        }
+
         val pendingResult = goAsync()
+
+        if (isMarkWhatsNewSeen) {
+            worker.execute {
+                try {
+                    WhatsNewStore.markSeen(appContext)
+                } catch (t: Throwable) {
+                    Log.w("AppleSing_Settings", "Failed to mark what's new as seen: ${t.message}")
+                } finally {
+                    try {
+                        pendingResult.finish()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            return
+        }
 
         if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             worker.execute {

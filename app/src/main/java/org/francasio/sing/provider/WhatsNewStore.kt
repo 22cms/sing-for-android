@@ -13,6 +13,8 @@ import org.francasio.sing.ui.WhatsNewRelease
  */
 internal object WhatsNewStore {
     const val ACTION_WHATS_NEW_DISMISSED = "org.francasio.sing.WHATS_NEW_DISMISSED"
+    const val ACTION_QUERY_WHATS_NEW = "org.francasio.sing.QUERY_WHATS_NEW"
+    const val ACTION_WHATS_NEW_SEEN = "org.francasio.sing.WHATS_NEW_SEEN"
     private const val TARGET_PACKAGE = "com.apple.android.music"
 
     data class LaunchState(

@@ -37,6 +37,8 @@
             <intent-filter>
                 <action android:name="org.francasio.sing.REQUEST_SETTINGS" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="org.francasio.sing.QUERY_WHATS_NEW" />
+                <action android:name="org.francasio.sing.WHATS_NEW_SEEN" />
             </intent-filter>
         </receiver>
 
