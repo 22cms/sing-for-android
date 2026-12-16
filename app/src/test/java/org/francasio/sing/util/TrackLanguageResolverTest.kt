@@ -1,5 +1,6 @@
 package org.francasio.sing.util
 
+import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackLanguageResolverTest {
+
+    private class SuspendSamples {
+        suspend fun token(): String = "Bearer test"
+        suspend fun storefront(): String = "it"
+        suspend fun count(): Int = 1
+    }
+
+    @Test
+    fun `suspend String methods are recognized through their super wildcard`() {
+        val methods = SuspendSamples::class.java.declaredMethods
+            .filter { !Modifier.isStatic(it.modifiers) }
+            .associateBy { it.name }
+
+        assertTrue(TrackLanguageResolver.isContinuationStringMethod(methods.getValue("token")))
+        assertTrue(TrackLanguageResolver.isContinuationStringMethod(methods.getValue("storefront")))
+        assertFalse(TrackLanguageResolver.isContinuationStringMethod(methods.getValue("count")))
+    }
 
     @Test
     fun `parseAudioLocale reads Apple catalog metadata`() {

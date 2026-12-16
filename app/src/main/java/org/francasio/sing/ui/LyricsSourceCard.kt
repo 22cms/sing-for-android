@@ -1,6 +1,8 @@
 package org.francasio.sing.ui
 
 import android.app.Activity
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import org.francasio.sing.lyrics.LyricsSource
 import org.francasio.sing.lyrics.LyricsSourceStore
 import org.francasio.sing.ui.theme.AppleMusicSingTheme
@@ -17,6 +19,7 @@ class LyricsSourceCard(
     private val logError: (String, Throwable?) -> Unit
 ) {
     private val host = HostComposeHost(moduleApkPath, logInfo, logError)
+    private var canTranslateState: MutableState<Boolean>? = null
 
     fun show(
         activity: Activity,
@@ -30,19 +33,29 @@ class LyricsSourceCard(
         onSelect: (LyricsSource, (LyricsSourceStore.Failure?) -> Unit) -> Unit,
         onRefresh: ((Boolean) -> Unit) -> Unit
     ) {
+        val translateState = mutableStateOf(canTranslate)
+        canTranslateState = translateState
         host.show(activity) {
             AppleMusicSingTheme(darkTheme = true, dynamicColor = false) {
                 LyricsSourceSheet(
                     selected = selected,
                     failures = failures,
                     translated = translated,
-                    canTranslate = canTranslate,
+                    canTranslate = translateState.value,
                     onTranslate = onTranslate,
                     onSelect = onSelect,
                     onRefresh = onRefresh,
-                    onDismiss = { host.dismiss() }
+                    onDismiss = {
+                        canTranslateState = null
+                        host.dismiss()
+                    }
                 )
             }
         }
+    }
+
+    /** Updates the sheet's translate button once track language metadata arrives. */
+    fun updateCanTranslate(canTranslate: Boolean) {
+        canTranslateState?.value = canTranslate
     }
 }

@@ -75,6 +75,8 @@ class LyricsSourceHub(
                 val current = pipeline.currentQuery
                 if (current != null && current.appleId == songId) {
                     onTrackLanguageResolved()
+                    val translated = LyricsSourceStore.isTranslated(current.key)
+                    card.updateCanTranslate(translated || canOfferTranslation())
                 }
             }
         )

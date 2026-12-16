@@ -141,7 +141,7 @@ internal class TrackLanguageResolver(
         var token: String? = null
         var storefront: String? = null
         for (method in mediaApi.javaClass.declaredMethods) {
-            if (!isContinuationStringMethod(method)) continue
+            if (!isContinuationStringMethod(method, continuationClass)) continue
             val value = invokeSuspendString(mediaApi, method, continuationClass)?.trim() ?: continue
             if (token == null && value.startsWith("Bearer ")) {
                 token = value
@@ -153,25 +153,6 @@ internal class TrackLanguageResolver(
         }
         val resolvedToken = token ?: return null
         return MediaApiAuth(resolvedToken, storefront)
-    }
-
-    private fun isContinuationStringMethod(method: Method): Boolean {
-        if (Modifier.isStatic(method.modifiers)) return false
-        if (method.parameterCount != 1) return false
-        if (method.parameterTypes[0].name != CONTINUATION_CLASS) return false
-        if (method.returnType != Any::class.java) return false
-        return try {
-            val parameter = method.genericParameterTypes.firstOrNull() as? ParameterizedType
-                ?: return false
-            val argument = parameter.actualTypeArguments.firstOrNull() ?: return false
-            val bound = when (argument) {
-                is WildcardType -> argument.upperBounds.firstOrNull()
-                else -> argument
-            }
-            bound == String::class.java
-        } catch (_: Throwable) {
-            false
-        }
     }
 
     private fun invokeSuspendString(
@@ -259,6 +240,35 @@ internal class TrackLanguageResolver(
         private const val HTTP_TIMEOUT_MS = 5_000
         private const val HOST_CALL_TIMEOUT_MS = 5_000L
         private val STOREFRONT_REGEX = Regex("^[a-z]{2}(?:[-_][a-z]{2})?$")
+
+        /**
+         * True for a Kotlin suspend method returning `String`: its only parameter is
+         * `Continuation<? super String>` and its JVM return type is `Object`. Kotlin compiles
+         * `in String` to a `? super String` wildcard whose bound is the lower bound, not the
+         * upper bound.
+         */
+        internal fun isContinuationStringMethod(
+            method: Method,
+            continuationClass: Class<*> = Class.forName(CONTINUATION_CLASS)
+        ): Boolean {
+            if (Modifier.isStatic(method.modifiers)) return false
+            if (method.parameterCount != 1) return false
+            if (method.parameterTypes[0].name != continuationClass.name) return false
+            if (method.returnType != Any::class.java) return false
+            return try {
+                val parameter = method.genericParameterTypes.firstOrNull() as? ParameterizedType
+                    ?: return false
+                val argument = parameter.actualTypeArguments.firstOrNull() ?: return false
+                when (argument) {
+                    is WildcardType ->
+                        argument.lowerBounds.any { it == String::class.java } ||
+                            argument.upperBounds.any { it == String::class.java }
+                    else -> argument == String::class.java
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
 
         /** Normalizes `it-IT` / `en_US` / `und` to a base language code, or null. */
         internal fun normalizeLanguage(value: String?): String? {

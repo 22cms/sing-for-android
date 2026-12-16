@@ -480,7 +480,10 @@ class LyricsPitchController(
         val view = pitchControlViewRef?.get()
         val host = translationsButtonRef?.get()
         val showPitch = shouldShowPitchControl()
-        val showTranslate = !showPitch && shouldOfferTranslation()
+        // Always check translation eligibility: it starts the catalog metadata lookup even while
+        // the pitch button owns the slot, so the sheet and a later toggle have the answer ready.
+        val canTranslate = shouldOfferTranslation()
+        val showTranslate = !showPitch && canTranslate
         if (showTranslate) isPitchUiExpanded = false
         if (view != null) {
             view.setTranslateMode(showTranslate)
