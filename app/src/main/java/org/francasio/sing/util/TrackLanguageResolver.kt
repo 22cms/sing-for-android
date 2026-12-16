@@ -8,8 +8,6 @@ import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
 import java.lang.reflect.WildcardType
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -191,27 +189,25 @@ internal class TrackLanguageResolver(
     }
 
     private fun httpGet(url: String, token: String, userAgent: String): String? {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connectTimeout = HTTP_TIMEOUT_MS
-        connection.readTimeout = HTTP_TIMEOUT_MS
-        connection.setRequestProperty("Authorization", token)
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", userAgent)
-        return try {
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                logInfo("Track language catalog request returned HTTP $status")
-                null
-            } else {
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }
-        } finally {
-            try {
-                connection.disconnect()
-            } catch (_: Throwable) {
-            }
+        val response = HttpFetch.execute(
+            HttpFetch.Request(
+                url = url,
+                method = "GET",
+                connectTimeoutMs = HTTP_TIMEOUT_MS,
+                readTimeoutMs = HTTP_TIMEOUT_MS,
+                headers = linkedMapOf(
+                    "Authorization" to token,
+                    "Accept" to "application/json",
+                    "User-Agent" to userAgent
+                ),
+                drainErrorStream = false
+            )
+        )
+        if (!response.isSuccessful) {
+            logInfo("Track language catalog request returned HTTP ${response.status}")
+            return null
         }
+        return response.text(Charsets.UTF_8)
     }
 
     private class HostContinuationResult {

@@ -1,9 +1,8 @@
 package org.francasio.sing.lyrics
 
+import org.francasio.sing.util.HttpFetch
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
 import java.util.zip.InflaterInputStream
@@ -1157,38 +1156,21 @@ object LyricsFetcher {
         headers: Map<String, String>,
         timeoutMs: Int
     ): HttpBytes {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", userAgent)
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
-            }
-            val status = connection.responseCode
-            val body = if (status in 200..299) {
-                connection.inputStream.use { it.readBytes() }
-            } else {
-                try {
-                    connection.errorStream?.use { stream ->
-                        val buffer = ByteArray(4096)
-                        while (stream.read(buffer) != -1) {
-                            // Drain the error body so the connection is fully consumed.
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-                null
-            }
-            HttpBytes(body, status)
+            val response = HttpFetch.execute(
+                HttpFetch.Request(
+                    url = url,
+                    method = "GET",
+                    connectTimeoutMs = timeoutMs,
+                    readTimeoutMs = timeoutMs,
+                    userAgent = userAgent,
+                    headers = headers,
+                    drainErrorStream = true
+                )
+            )
+            HttpBytes(response.body, response.status)
         } catch (_: Throwable) {
             HttpBytes(null, null)
-        } finally {
-            try {
-                connection?.disconnect()
-            } catch (_: Throwable) {
-            }
         }
     }
 

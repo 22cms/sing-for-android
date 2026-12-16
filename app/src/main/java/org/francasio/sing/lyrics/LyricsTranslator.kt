@@ -1,9 +1,8 @@
 package org.francasio.sing.lyrics
 
+import org.francasio.sing.util.HttpFetch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -1066,33 +1065,36 @@ object LyricsTranslator {
     private fun readText(
         url: String,
         method: String = "GET",
-        payload: String? = null
+        payload: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): String? {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-                if (payload != null) {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
+            val requestHeaders = if (headers.keys.any { it.equals("Accept", ignoreCase = true) }) {
+                headers
+            } else {
+                headers + ("Accept" to "application/json")
             }
-            if (payload != null) {
-                connection.outputStream.use { it.write(payload.toByteArray()) }
-            }
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val response = HttpFetch.execute(
+                HttpFetch.Request(
+                    url = url,
+                    method = method,
+                    connectTimeoutMs = TIMEOUT_MS,
+                    readTimeoutMs = TIMEOUT_MS,
+                    userAgent = USER_AGENT,
+                    headers = requestHeaders,
+                    body = payload?.toByteArray(Charsets.UTF_8),
+                    contentType = if (payload != null) {
+                        "application/json; charset=utf-8"
+                    } else {
+                        null
+                    },
+                    drainErrorStream = false
+                )
+            )
+            if (!response.isSuccessful) return null
+            response.text(Charsets.UTF_8)
         } catch (_: Throwable) {
             null
-        } finally {
-            try {
-                connection?.disconnect()
-            } catch (_: Throwable) {
-            }
         }
     }
 }

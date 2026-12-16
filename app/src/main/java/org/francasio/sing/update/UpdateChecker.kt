@@ -3,9 +3,8 @@ package org.francasio.sing.update
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import org.francasio.sing.util.HttpFetch
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 data class UpdateInfo(
     val currentVersion: String,
@@ -106,26 +105,30 @@ object UpdateChecker {
         org.francasio.sing.util.VersionUtils.compareVersions(left, right)
 
     private fun fetch(endpoint: String): String? {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = URL(endpoint).openConnection() as HttpURLConnection
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 8_000
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            connection.setRequestProperty("User-Agent", "Sing-for-Android")
-            if (connection.responseCode !in 200..299) {
-                Log.w(TAG, "Update endpoint returned HTTP ${connection.responseCode}")
+            val response = HttpFetch.execute(
+                HttpFetch.Request(
+                    url = endpoint,
+                    method = "GET",
+                    connectTimeoutMs = 5_000,
+                    readTimeoutMs = 8_000,
+                    headers = mapOf(
+                        "Accept" to "application/vnd.github+json",
+                        "X-GitHub-Api-Version" to "2022-11-28",
+                        "User-Agent" to "Sing-for-Android"
+                    ),
+                    drainErrorStream = false
+                )
+            )
+            if (!response.isSuccessful) {
+                Log.w(TAG, "Update endpoint returned HTTP ${response.status}")
                 null
             } else {
-                connection.inputStream.bufferedReader().use { it.readText() }
+                response.text(Charsets.UTF_8)
             }
         } catch (t: Throwable) {
             Log.d(TAG, "Update check unavailable: ${t.message}")
             null
-        } finally {
-            connection?.disconnect()
         }
     }
 }
